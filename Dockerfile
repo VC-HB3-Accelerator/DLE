@@ -3,7 +3,7 @@
 # This software is proprietary and confidential.
 # For licensing inquiries: info@hb3-accelerator.com
 
-FROM node:20-slim
+FROM node:22-slim
 WORKDIR /app
 
 # Установка системных зависимостей для корректной работы нативных модулей

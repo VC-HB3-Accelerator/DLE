@@ -793,6 +793,10 @@
         "actionSendUser": "Отправить как сообщение пользователя",
         "actionInline": "Показать ответ в чате",
         "actionAssistant": "Ответ ассистента",
+        "actionOpenLink": "Открыть ссылку",
+        "branchUrl": "Ссылка",
+        "branchUrlHint": "/blog или https://…",
+        "branchNewTab": "Открывать в новой вкладке",
         "confirmDelete": "Удалить это системное сообщение?",
         "saved": "Сохранено"
       }

@@ -294,55 +294,76 @@ app.use((req, res, next) => {
   next();
 });
 
-// Настройка парсеров (импорт контактов до 100k строк — большой JSON)
-app.use(express.json({ limit: '256mb' }));
-app.use(express.urlencoded({ extended: true, limit: '256mb' }));
+// Парсеры тела: 256 МБ только для импорта (контакты до 100k строк, товары) и только вошедшим
+const BIG_BODY_PATH_PREFIXES = ['/api/users/import', '/api/store/products/import'];
+const jsonDefault = express.json({ limit: '10mb' });
+const jsonBig = express.json({ limit: '256mb' });
+const urlencodedDefault = express.urlencoded({ extended: true, limit: '10mb' });
+const urlencodedBig = express.urlencoded({ extended: true, limit: '256mb' });
+const isBigBodyRequest = (req) =>
+  Boolean(req.session?.authenticated) && BIG_BODY_PATH_PREFIXES.some((p) => req.path.startsWith(p));
+app.use((req, res, next) => (isBigBodyRequest(req) ? jsonBig : jsonDefault)(req, res, next));
+app.use((req, res, next) => (isBigBodyRequest(req) ? urlencodedBig : urlencodedDefault)(req, res, next));
 
-// Режим работы уже определен выше (при настройке trust proxy)
+// Rate limiting. req.ip — адрес клиента из X-Forwarded-For nginx (trust proxy 1).
+// Пре-рендер и внутренние сервисы ходят напрямую (localhost / сеть Docker) — их не ограничиваем.
+const isInternalIp = (ip = '') => {
+  const v4 = String(ip).replace(/^::ffff:/, '');
+  return v4 === '::1' || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(v4);
+};
+const rateLimitKey = (req) => (req.session?.authenticated && req.session?.userId
+  ? `user:${req.session.userId}`
+  : `ip:${req.ip}`);
 
-// Rate limiting
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 минут
-  max: isProduction ? 1000 : 10000, // 1000 запросов в продакшне, 10000 в dev
+// Не считаем чтение и безвредные POST каждой страницы (метрики скорости, чтение данных DLE)
+const API_LIMIT_FREE_POSTS = new Set(['/vitals', '/blockchain/read-dle-info']);
+const apiWriteLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: (req) => (req.session?.authenticated ? 3000 : 300),
+  keyGenerator: rateLimitKey,
+  skip: (req) => req.method === 'GET'
+    || req.method === 'HEAD'
+    || req.method === 'OPTIONS'
+    || API_LIMIT_FREE_POSTS.has(req.path)
+    || isInternalIp(req.ip),
   message: {
     error: 'Слишком много запросов, попробуйте позже',
     retryAfter: '15 минут'
   },
   standardHeaders: true,
   legacyHeaders: false,
-  // Настраиваем trust proxy правильно: 1 означает доверять одному прокси (nginx)
-  trustProxy: isProduction ? 1 : false, // В продакшне доверяем nginx, в dev - нет
 });
+app.use('/api', apiWriteLimiter);
 
-// Применяем rate limiting ко всем запросам (временно отключено для тестирования)
-// app.use(limiter);
-
-// Строгий rate limiting для чувствительных эндпоинтов (отключено - лимиты убраны)
+// Строгий rate limiting для изменения настроек; чтение не считаем — каждая страница делает 9–12 GET /api/settings
 const strictLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 минут
-  max: 1000000, // Очень большой лимит (практически без ограничений)
+  windowMs: 15 * 60 * 1000,
+  limit: 300,
+  keyGenerator: rateLimitKey,
+  skip: (req) => req.method === 'GET'
+    || req.method === 'HEAD'
+    || req.method === 'OPTIONS'
+    || isInternalIp(req.ip),
   message: {
     error: 'Превышен лимит попыток, попробуйте позже',
     retryAfter: '15 минут'
   },
   standardHeaders: true,
   legacyHeaders: false,
-  // Настраиваем trust proxy правильно: 1 означает доверять одному прокси (nginx)
-  trustProxy: isProduction ? 1 : false, // В продакшне доверяем nginx, в dev - нет
 });
 
-// Мягкий rate limiting для RPC настроек (отключено - лимиты убраны)
+// Rate limiting для RPC настроек
 const rpcSettingsLimiter = rateLimit({
-  windowMs: 1 * 60 * 1000, // 1 минута
-  max: 1000000, // Очень большой лимит (практически без ограничений)
+  windowMs: 1 * 60 * 1000,
+  limit: 120,
+  keyGenerator: rateLimitKey,
+  skip: (req) => isInternalIp(req.ip),
   message: {
     error: 'Слишком много запросов к RPC настройкам, попробуйте позже',
     retryAfter: '1 минута'
   },
   standardHeaders: true,
   legacyHeaders: false,
-  // Настраиваем trust proxy правильно: 1 означает доверять одному прокси (nginx)
-  trustProxy: isProduction ? 1 : false, // В продакшне доверяем nginx, в dev - нет
 });
 
 // Статическая раздача загруженных файлов (для dev и prod)

@@ -16,18 +16,51 @@
     :class="{
       'chat-container--embedded': embedded,
       'chat-container--composer-only': hideMessages,
+      'chat-container--landing': showLanding,
     }"
   >
+    <div v-if="showLanding && hasWelcomeBody" class="chat-landing">
+      <div class="chat-landing__welcome">
+        <h1 v-if="welcomeTitle" class="chat-landing__title">{{ welcomeTitle }}</h1>
+        <!-- eslint-disable-next-line vue/no-v-html -->
+        <div v-if="welcomeContentHtml" class="chat-landing__content" v-html="welcomeContentHtml" />
+        <div v-if="welcomeButtonBranches.length" class="chat-landing__buttons">
+          <component
+            :is="branchHref(branch) ? 'a' : 'button'"
+            v-for="branch in welcomeButtonBranches"
+            :key="'btn-' + branch.id"
+            v-bind="branchAttrs(branch)"
+            class="chat-landing__branch"
+            @click="onWelcomeBranch(branch, $event)"
+          >
+            {{ branch.label }}
+          </component>
+        </div>
+        <div v-if="welcomeTextBranches.length" class="chat-landing__texts">
+          <component
+            :is="branchHref(branch) ? 'a' : 'button'"
+            v-for="branch in welcomeTextBranches"
+            :key="'txt-' + branch.id"
+            v-bind="branchAttrs(branch)"
+            class="chat-landing__text"
+            @click="onWelcomeBranch(branch, $event)"
+          >
+            {{ branch.label }}
+          </component>
+        </div>
+      </div>
+    </div>
+
     <!-- Блок истории сообщений -->
     <div
-      v-show="!hideMessages"
+      v-show="!hideMessages && !showLanding"
       ref="messagesContainer"
       class="chat-messages"
       :style="panelWidthStyle(messagesWidth)"
       @scroll="handleScroll"
     >
       <div class="chat-messages-inner">
-      <div v-for="message in messages" :key="message.id" :class="['message-wrapper', { 'selected-message': selectedMessageIds.includes(message.id), 'message-wrapper--selectable': props.canSelectMessages }]">
+      <div v-for="message in threadMessages" :key="message.id" :class="['message-wrapper', { 'selected-message': selectedMessageIds.includes(message.id), 'message-wrapper--selectable': props.canSelectMessages }]">
         <label
           v-if="props.canSelectMessages"
           class="admin-select-label"
@@ -292,6 +325,7 @@
               class="chat-attach-input"
               type="file"
               tabindex="-1"
+              :aria-label="slotTitle('file')"
               accept=".txt,.pdf,.jpg,.jpeg,.png,.gif,.webp,.mp3,.wav,.ogg,.webm,.m4a,.mp4,.avi,.mov,.docx,.xlsx,.pptx,.odt,.ods,.odp,.zip,.rar,.7z,audio/*,video/*,image/*"
               @change="onAttachInputChange"
             />
@@ -304,13 +338,16 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
+import { ref, computed, watch, nextTick, onMounted, onUnmounted, defineAsyncComponent } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
+import DOMPurify from 'dompurify';
+import { marked } from 'marked';
 import Message from './Message.vue';
 import VoiceMessageBubble from './chat/VoiceMessageBubble.vue';
 import VideoNoteBubble from './chat/VideoNoteBubble.vue';
-import VoiceCallModal from './chat/VoiceCallModal.vue';
+const VoiceCallModal = defineAsyncComponent(() => import('./chat/VoiceCallModal.vue'));
 import api from '@/api/axios';
 import { useAuthContext } from '@/composables/useAuth';
 import { cloneDefaultCaps } from '@/shared/chatRoleCaps.js';
@@ -323,7 +360,8 @@ import {
   isMediaTooLarge
 } from '@/shared/mediaLimits.js';
 
-const { t } = useI18n();
+const { t, locale: i18nLocale } = useI18n();
+const router = useRouter();
 const { isAuthenticated, userAccessLevel } = useAuthContext();
 const chatCaps = ref(cloneDefaultCaps());
 
@@ -351,6 +389,8 @@ const props = defineProps({
   embedded: { type: Boolean, default: false }, // Встроенный режим: лента сверху, ввод снизу
   clearOnSend: { type: Boolean, default: true }, // очищать поле после emit send-message
   hideMessages: { type: Boolean, default: false }, // только композер (режим оркестратора)
+  centerWhenEmpty: { type: Boolean, default: true },
+  welcome: { type: Object, default: null },
 });
 
 const emit = defineEmits([
@@ -361,6 +401,77 @@ const emit = defineEmits([
   'toggle-ai-orchestrator',
   'remove-consent-messages', // Событие для удаления системных сообщений о согласиях
 ]);
+
+const threadMessages = computed(() => (
+  (props.messages || []).filter((message) => !message?.cmsEphemeral)
+));
+
+const showLanding = computed(() => (
+  props.centerWhenEmpty
+  && !props.hideMessages
+  && !props.isLoading
+  && threadMessages.value.length === 0
+));
+
+function welcomeLocaleBlock() {
+  const map = props.welcome?.i18n;
+  if (!map || typeof map !== 'object') return { locale: 'ru', block: null };
+  const loc = String(i18nLocale.value || 'ru').toLowerCase().startsWith('en') ? 'en' : 'ru';
+  if (map[loc]) return { locale: loc, block: map[loc] };
+  if (map.ru) return { locale: 'ru', block: map.ru };
+  if (map.en) return { locale: 'en', block: map.en };
+  const first = Object.keys(map)[0];
+  return first ? { locale: first, block: map[first] } : { locale: loc, block: null };
+}
+
+const welcomeTitle = computed(() => String(welcomeLocaleBlock().block?.title || '').trim());
+const welcomeContent = computed(() => String(welcomeLocaleBlock().block?.content || '').trim());
+const welcomeContentHtml = computed(() => {
+  if (!welcomeContent.value || welcomeContent.value === welcomeTitle.value) return '';
+  return DOMPurify.sanitize(marked.parse(welcomeContent.value));
+});
+const welcomeBranches = computed(() => {
+  const branches = welcomeLocaleBlock().block?.branches;
+  return Array.isArray(branches) ? branches : [];
+});
+const welcomeButtonBranches = computed(() => welcomeBranches.value.filter((branch) => branch.ui !== 'text'));
+const welcomeTextBranches = computed(() => welcomeBranches.value.filter((branch) => branch.ui === 'text'));
+const hasWelcomeBody = computed(() => (
+  Boolean(props.welcome)
+  && (welcomeTitle.value || welcomeContent.value || welcomeBranches.value.length)
+));
+
+function branchHref(branch) {
+  return branch?.action === 'open_link' ? String(branch.url || '').trim() : '';
+}
+
+function branchAttrs(branch) {
+  const href = branchHref(branch);
+  if (!href) return { type: 'button' };
+  return branch.new_tab ? { href, target: '_blank', rel: 'noopener' } : { href };
+}
+
+function sameSitePath(href) {
+  try {
+    const url = new URL(href, window.location.origin);
+    return url.origin === window.location.origin ? `${url.pathname}${url.search}${url.hash}` : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+function onWelcomeBranch(branch, event) {
+  const href = branchHref(branch);
+  if (href) {
+    if (branch.new_tab || event?.ctrlKey || event?.metaKey || event?.shiftKey || event?.button > 0) return;
+    const path = sameSitePath(href);
+    if (!path) return;
+    event?.preventDefault();
+    router.push(path);
+    return;
+  }
+  handleCmsBranch({ payload: branch.payload || branch.label || '', branch });
+}
 
 const messagesContainer = ref(null);
 const messageInputRef = ref(null);
@@ -1369,6 +1480,96 @@ function toggleAiOrchestrator() {
   grid-row: 1;
 }
 
+.chat-container--landing {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+}
+
+.chat-landing {
+  width: 100%;
+  max-width: var(--chat-column-width);
+  box-sizing: border-box;
+  padding: 0 8px;
+}
+
+.chat-landing__welcome {
+  text-align: center;
+}
+
+.chat-landing__title {
+  margin: 0;
+  font-size: 1.75rem;
+  font-weight: 600;
+  line-height: 1.3;
+  color: #111827;
+}
+
+.chat-landing__content {
+  margin-top: 10px;
+  font-size: 15px;
+  line-height: 1.5;
+  color: #374151;
+}
+
+.chat-landing__content :deep(p) {
+  margin: 0 0 0.5em;
+}
+
+.chat-landing__content :deep(p:last-child) {
+  margin-bottom: 0;
+}
+
+.chat-landing__buttons,
+.chat-landing__texts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.chat-landing__texts {
+  flex-direction: column;
+  align-items: center;
+}
+
+.chat-landing__branch {
+  padding: 6px 14px;
+  border: none;
+  border-radius: 6px;
+  background: var(--color-primary, #111827);
+  color: #fff;
+  font: inherit;
+  line-height: normal;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+a.chat-landing__branch:hover,
+a.chat-landing__branch:visited {
+  color: #fff;
+}
+
+.chat-landing__text {
+  border: none;
+  background: transparent;
+  color: var(--color-primary, #1a1a1a);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.chat-container--landing .chat-input {
+  width: 100%;
+  max-width: var(--chat-column-width);
+  position: relative;
+  bottom: auto;
+}
+
 .chat-messages {
   grid-row: 1;
   width: 100% !important;
@@ -1976,6 +2177,12 @@ function toggleAiOrchestrator() {
     width: 100% !important;
     max-width: 100%;
     background: #fff;
+  }
+
+  .chat-container--landing .chat-input {
+    position: relative;
+    bottom: auto;
+    z-index: auto;
   }
 
   .chat-container .chat-messages {

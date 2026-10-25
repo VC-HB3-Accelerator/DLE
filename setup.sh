@@ -422,6 +422,17 @@ import_images() {
       exit 1
     fi
   done
+
+  # postgres.tar есть только в архивах с собственным образом Postgres; без него compose соберёт docker/postgres
+  if [ -f "docker-data/images/postgres.tar" ]; then
+    print_blue "Импорт postgres.tar..."
+    if docker load -i "docker-data/images/postgres.tar"; then
+      print_green "✅ postgres.tar импортирован"
+    else
+      print_red "❌ Ошибка импорта postgres.tar"
+      exit 1
+    fi
+  fi
   
   print_green "✅ Все образы импортированы"
 

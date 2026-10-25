@@ -1,4 +1,4 @@
-FROM node:20-slim
+FROM node:22-slim
 
 # Устанавливаем необходимые пакеты с обработкой ошибок сети
 RUN echo 'Acquire::Retries "10";' > /etc/apt/apt.conf.d/80-retries && \
@@ -7,6 +7,7 @@ RUN echo 'Acquire::Retries "10";' > /etc/apt/apt.conf.d/80-retries && \
     for i in 1 2 3 4 5; do \
         apt-get update && break || sleep 15; \
     done && \
+    apt-get upgrade -y && \
     apt-get install -y --no-install-recommends \
         openssh-client \
         sshpass \

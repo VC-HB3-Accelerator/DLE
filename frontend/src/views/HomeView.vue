@@ -29,6 +29,7 @@
             :currentUserId="auth.userId.value"
             v-model:newMessage="newMessage"
             v-model:attachments="attachments"
+            :welcome="cmsWelcome"
             @send-message="handleSendMessage"
             @load-more="loadMessages"
             @remove-consent-messages="handleRemoveConsentMessages"
@@ -42,6 +43,7 @@
             :currentUserId="auth.userId.value"
             v-model:newMessage="newMessage"
             v-model:attachments="attachments"
+            :welcome="cmsWelcome"
             @send-message="handleSendMessage"
             @load-more="loadMessages"
             @remove-consent-messages="handleRemoveConsentMessages"
@@ -106,6 +108,7 @@
 
   const {
     messages,
+    cmsWelcome,
     newMessage,
     attachments,
     isLoading,

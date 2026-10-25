@@ -96,6 +96,22 @@ function normalizeChannels(raw) {
   return out.length ? out : ['web'];
 }
 
+const BRANCH_ACTIONS = ['send_user_message', 'inline', 'assistant_reply', 'open_link'];
+const FRONTEND_URL = String(process.env.FRONTEND_URL || '').trim().replace(/\/$/, '');
+
+/** Ссылка кнопки: путь сайта «/…» или http(s)://… — иначе пусто (javascript: и т.п. не пропускаем) */
+function normalizeBranchUrl(raw) {
+  const url = String(raw || '').trim().slice(0, 2048);
+  if (/^\/(?!\/)/.test(url)) return url;
+  return /^https?:\/\/[^\s/]+/i.test(url) ? url : '';
+}
+
+/** Для Telegram и письма путь «/…» нужен полным адресом; без FRONTEND_URL — пусто, ссылкой не делаем */
+function absoluteBranchUrl(url) {
+  if (!url || !url.startsWith('/')) return url || '';
+  return FRONTEND_URL ? `${FRONTEND_URL}${url}` : '';
+}
+
 function normalizeI18n(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ru: { title: '', summary: '', content: '', branches: [] } };
@@ -108,14 +124,15 @@ function normalizeI18n(raw) {
           const ragHint = ['company', 'product', 'partner', 'investor'].includes(String(b.rag_hint || '').trim().toLowerCase())
             ? String(b.rag_hint).trim().toLowerCase()
             : null;
+          const url = normalizeBranchUrl(b.url);
+          const action = BRANCH_ACTIONS.includes(b.action) ? b.action : 'send_user_message';
           return {
             id: String(b.id || `b${idx}`).slice(0, 64),
             ui: b.ui === 'text' ? 'text' : 'button',
             label: String(b.label || '').slice(0, 256),
-            action: ['send_user_message', 'inline', 'assistant_reply'].includes(b.action)
-              ? b.action
-              : 'send_user_message',
+            action: action === 'open_link' && !url ? 'send_user_message' : action,
             payload: String(b.payload != null ? b.payload : b.label || ''),
+            ...(url ? { url, new_tab: b.new_tab === true } : {}),
             ...(ragHint ? { rag_hint: ragHint } : {})
           };
         })
@@ -596,7 +613,9 @@ function formatWelcomeText(msg, { locale = 'ru', channel = 'web' } = {}) {
   if (channel === 'email' && branches.length) {
     text += '\n\n';
     branches.forEach((b, i) => {
-      text += `${i + 1}. ${b.label || b.payload}\n`;
+      const href = b.action === 'open_link' ? absoluteBranchUrl(b.url) : '';
+      const link = href ? ` — ${href}` : '';
+      text += `${i + 1}. ${b.label || b.payload}${link}\n`;
     });
   }
   if (channel === 'telegram' && branches.length) {
@@ -623,10 +642,13 @@ function telegramInlineKeyboard(msg, locale = 'ru') {
   const { branches } = formatWelcomeText(msg, { locale, channel: 'telegram' });
   const buttons = branches
     .filter((b) => b.ui === 'button' || b.ui === 'text')
-    .map((b) => [{
-      text: String(b.label || '').slice(0, 64),
-      callback_data: `sysmsg:${msg.slug}:${b.id}`.slice(0, 64),
-    }]);
+    .map((b) => {
+      const text = String(b.label || '').slice(0, 64);
+      const href = b.action === 'open_link' ? absoluteBranchUrl(b.url) : '';
+      return [href
+        ? { text, url: href }
+        : { text, callback_data: `sysmsg:${msg.slug}:${b.id}`.slice(0, 64) }];
+    });
   return buttons.length ? buttons : null;
 }
 

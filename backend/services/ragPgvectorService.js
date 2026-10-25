@@ -59,7 +59,7 @@ async function ensureSchema() {
   } catch (err) {
     schemaReady = false;
     logger.error(
-      '[ragPgvector] Нет расширения vector. Нужен образ pgvector/pgvector:pg16. %s',
+      '[ragPgvector] Нет расширения vector. Нужен образ Postgres с pgvector (docker/postgres). %s',
       err.message
     );
     return false;

@@ -8,7 +8,10 @@ services:
   postgres:
     # RAG (миграция 144): нужен бинарь расширения vector. Образ = Postgres 16 + pgvector.
     # Смена с postgres:16 на существующем volume безопасна в пределах major 16 (новые минорные).
-    image: pgvector/pgvector:pg16
+    image: digital_legal_entitydle-postgres:latest
+    build:
+      context: ./docker/postgres
+      dockerfile: Dockerfile
     container_name: dapp-postgres
     restart: unless-stopped
     networks:
@@ -247,7 +250,7 @@ services:
 
   # Gitea — репозитории (доступ через nginx: https://${DOMAIN}/gitea/, SSH на порту 2222)
   gitea:
-    image: gitea/gitea:1.24
+    image: gitea/gitea:28.2
     container_name: dapp-gitea
     restart: unless-stopped
     networks:
@@ -314,20 +317,7 @@ services:
       retries: 5
       start_period: 30s
 
-  webssh-agent:
-    image: digital_legal_entitydle-webssh-agent:latest
-    container_name: dapp-webssh-agent
-    restart: unless-stopped
-    volumes:
-      - ~/.ssh:/root/.ssh:ro
-      - /var/run/docker.sock:/var/run/docker.sock:rw
-    # 🆕 Исправленный проброс портов - только локальный доступ для безопасности
-    ports:
-      - "127.0.0.1:3000:3000"
-    environment:
-      - NODE_ENV=production
-    depends_on:
-      - backend
+  # webssh-agent на боевом сервере не нужен: он разворачивает VDS с локальной машины (docker.sock, ~/.ssh, без авторизации)
 
 
 # 🆕 Явное определение Docker сети для обеспечения связи между контейнерами

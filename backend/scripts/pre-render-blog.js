@@ -17,6 +17,7 @@ const https = require('https');
 const { initDbPool, getQuery } = require('../db');
 const { extractCoverFromHtml, buildCoverHtml, resolveSocialPreviewImage, resolveSocialPreviewVideo, parsePageSeo } = require('../utils/blogCoverUtils');
 const { ensureOgShareJpeg, ensureDefaultOgShareJpeg } = require('../utils/ogSharePoster');
+const { sanitizeCmsHtml, jsonLdString } = require('../utils/sanitizeCmsHtml');
 const { getNotice } = require('../services/sidebarNoticeService');
 
 // URL бэкенда для запроса статей (тот же контейнер)
@@ -212,7 +213,7 @@ function applySeoToAppShell(template, seo) {
     .replace(/<script\s+type=["']application\/ld\+json["'][\s\S]*?<\/script>\s*/gi, '');
 
   const jsonLdBlock = jsonLd
-    ? `\n  <script type="application/ld+json">${JSON.stringify(jsonLd)}</script>`
+    ? `\n  <script type="application/ld+json">${jsonLdString(jsonLd)}</script>`
     : '';
 
   const ogImageTag = ogImageMetaTags({ ogImage, ogImageType, ogImageWidth, ogImageHeight });
@@ -555,7 +556,7 @@ async function buildArticleHtml(article, baseUrl, appShellTemplate, pathPrefix =
   const canonical = `${baseUrl}${pathPrefix}/${encodeURIComponent(slug)}`;
   const title = article.title || 'Статья';
   const description = article.summary || title;
-  const content = article.content != null ? String(article.content) : '';
+  const content = article.content != null ? await sanitizeCmsHtml(String(article.content)) : '';
   const dateLabel = formatArticleDate(article.created_at);
   const category = article.category ? String(article.category).trim() : '';
   const cover = article.cover_url
@@ -660,7 +661,7 @@ async function buildArticleHtml(article, baseUrl, appShellTemplate, pathPrefix =
   <meta name="twitter:title" content="${escapeHtml(title)}">
   <meta name="twitter:description" content="${escapeHtml(description)}">${ogImage ? `\n  <meta name="twitter:image" content="${escapeHtml(ogImage)}">` : ''}
   <meta name="robots" content="index, follow">
-  <script type="application/ld+json">${JSON.stringify(jsonLd)}</script>
+  <script type="application/ld+json">${jsonLdString(jsonLd)}</script>
 </head>
 <body>${articleInnerHtml}</body>
 </html>`;

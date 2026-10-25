@@ -1,5 +1,5 @@
 # Этап 1: Сборка frontend
-FROM node:20-slim AS frontend-builder
+FROM node:22-slim AS frontend-builder
 WORKDIR /app
 
 # Копируем файлы зависимостей
@@ -21,7 +21,7 @@ RUN yarn build
 FROM nginx:alpine
 
 # Устанавливаем curl для healthcheck
-RUN apk add --no-cache curl
+RUN apk upgrade --no-cache && apk add --no-cache curl
 
 # Копируем собранный frontend из первого этапа
 COPY --from=frontend-builder /app/dist/ /usr/share/nginx/html/

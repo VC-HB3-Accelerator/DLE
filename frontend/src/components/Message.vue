@@ -38,26 +38,29 @@
     <!-- CMS ветки: кнопки + текстовые вопросы -->
     <div v-if="cmsBranches.length" class="cms-branches">
       <div v-if="buttonBranches.length" class="cms-branches__buttons">
-        <button
+        <!-- «Открыть ссылку» — настоящая ссылка (её видят боты), остальные действия — кнопка в чат -->
+        <component
+          :is="branchHref(branch) ? 'a' : 'button'"
           v-for="branch in buttonBranches"
           :key="'btn-' + branch.id"
-          type="button"
+          v-bind="branchAttrs(branch)"
           class="system-btn"
-          @click="onBranchClick(branch)"
+          @click="onBranchClick(branch, $event)"
         >
           {{ branch.label }}
-        </button>
+        </component>
       </div>
       <div v-if="textBranches.length" class="cms-branches__texts">
-        <button
+        <component
+          :is="branchHref(branch) ? 'a' : 'button'"
           v-for="branch in textBranches"
           :key="'txt-' + branch.id"
-          type="button"
+          v-bind="branchAttrs(branch)"
           class="cms-branch-text"
-          @click="onBranchClick(branch)"
+          @click="onBranchClick(branch, $event)"
         >
           {{ branch.label }}
-        </button>
+        </component>
       </div>
     </div>
     
@@ -175,6 +178,7 @@
 <script setup>
 import { defineProps, computed, ref, watch, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { useRouter } from 'vue-router';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import eventBus from '../utils/eventBus';
@@ -185,6 +189,7 @@ import { detectAttachmentKind } from '@/shared/mediaLimits.js';
 
 const { t, locale: i18nLocale } = useI18n();
 const auth = useAuthContext();
+const router = useRouter();
 
 const props = defineProps({
   message: {
@@ -228,7 +233,36 @@ const cmsBranches = computed(() => {
 const buttonBranches = computed(() => cmsBranches.value.filter((b) => b.ui !== 'text'));
 const textBranches = computed(() => cmsBranches.value.filter((b) => b.ui === 'text'));
 
-function onBranchClick(branch) {
+function branchHref(branch) {
+  return branch?.action === 'open_link' ? String(branch.url || '').trim() : '';
+}
+
+function branchAttrs(branch) {
+  const href = branchHref(branch);
+  if (!href) return { type: 'button' };
+  return branch.new_tab ? { href, target: '_blank', rel: 'noopener' } : { href };
+}
+
+/** Ссылка на этот же сайт — переход роутером, без перезагрузки; чужой сайт и «в новой вкладке» — браузером */
+function sameSitePath(href) {
+  try {
+    const url = new URL(href, window.location.origin);
+    return url.origin === window.location.origin ? `${url.pathname}${url.search}${url.hash}` : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+function onBranchClick(branch, event) {
+  const href = branchHref(branch);
+  if (href) {
+    if (branch.new_tab || event?.ctrlKey || event?.metaKey || event?.shiftKey || event?.button > 0) return;
+    const path = sameSitePath(href);
+    if (!path) return;
+    event?.preventDefault();
+    router.push(path);
+    return;
+  }
   const payload = branch.payload || branch.label || '';
   if (!payload) return;
   emit('cms-branch', { payload, branch, message: props.message });
@@ -821,6 +855,16 @@ function copyEmail(email) {
   cursor: pointer;
   font-size: 1em;
   transition: background 0.2s;
+}
+/* Кнопка-ссылка — та же высота, что у <button> (line-height: normal) */
+a.system-btn {
+  display: inline-block;
+  line-height: normal;
+  text-decoration: none;
+}
+a.system-btn:hover,
+a.system-btn:visited {
+  color: #fff;
 }
 .system-btn:hover {
   background: var(--color-primary-dark);

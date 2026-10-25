@@ -88,7 +88,7 @@ INSERT INTO system_messages (
           "ui": "button",
           "label": "Инвесторам",
           "action": "send_user_message",
-          "payload": "Хочу узнать об инвестициях / Stage A"
+          "payload": "Хочу узнать об инвестициях в фонд"
         },
         {
           "id": "partners",
@@ -117,7 +117,7 @@ INSERT INTO system_messages (
           "ui": "button",
           "label": "For investors",
           "action": "send_user_message",
-          "payload": "I want to learn about investing / Stage A"
+          "payload": "I want to learn about investing in the fund"
         },
         {
           "id": "partners",

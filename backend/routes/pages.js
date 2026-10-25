@@ -15,6 +15,7 @@ const router = express.Router();
 const db = require('../db');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const multer = require('multer');
 const ragPgvectorService = require('../services/ragPgvectorService');
 const logger = require('../utils/logger');
@@ -270,16 +271,57 @@ const legalDir = path.join(uploadsRoot, 'legal');
 if (!fs.existsSync(legalDir)) {
   try { fs.mkdirSync(legalDir, { recursive: true }); } catch (e) {}
 }
+// SVG и HTML не принимаем: /uploads раздаётся с нашего домена без CSP
+const LEGAL_UPLOAD_EXT_BY_MIME = {
+  'application/pdf': '.pdf',
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+};
+const LEGAL_UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
 const storage = multer.diskStorage({
   destination: function (req, file, cb) {
     cb(null, legalDir);
   },
   filename: function (req, file, cb) {
-    const safeName = Date.now() + '-' + (file.originalname || 'file');
-    cb(null, safeName);
+    cb(null, `${crypto.randomUUID()}${LEGAL_UPLOAD_EXT_BY_MIME[file.mimetype]}`);
   }
 });
-const upload = multer({ storage });
+const upload = multer({
+  storage,
+  limits: { fileSize: LEGAL_UPLOAD_MAX_BYTES, files: 1 },
+  fileFilter: function (req, file, cb) {
+    if (LEGAL_UPLOAD_EXT_BY_MIME[file.mimetype]) return cb(null, true);
+    const err = new Error('Допустимы только PDF и изображения PNG, JPEG, WebP, GIF');
+    err.status = 400;
+    return cb(err);
+  },
+});
+
+// Файл принимаем только от вошедшего; при любом ответе с ошибкой — удаляем
+function legalFileUpload(req, res, next) {
+  const contentType = req.headers['content-type'] || '';
+  if (!contentType.includes('multipart/form-data')) return next();
+  if (!req.session?.authenticated || !req.session?.userId) {
+    return res.status(401).json({ error: 'Требуется аутентификация' });
+  }
+  return upload.single('file')(req, res, (err) => {
+    if (err) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({ error: 'Файл больше 20 МБ' });
+      }
+      return res.status(err.status || 400).json({ error: err.message || 'Ошибка загрузки файла' });
+    }
+    if (req.file?.path) {
+      const uploadedPath = req.file.path;
+      res.on('finish', () => {
+        if (res.statusCode >= 400) fs.unlink(uploadedPath, () => {});
+      });
+    }
+    return next();
+  });
+}
 
 function stripHtml(html) {
   if (!html) return '';
@@ -708,18 +750,8 @@ async function fetchGiteaDocsMarkdownPaths() {
   }
 }
 
-// Middleware для условной обработки multer (только для multipart/form-data)
-const conditionalUpload = (req, res, next) => {
-  const contentType = req.headers['content-type'] || '';
-  if (contentType.includes('multipart/form-data')) {
-    return upload.single('file')(req, res, next);
-  }
-  // Для JSON запросов пропускаем multer
-  next();
-};
-
 // Создать страницу (только для админа)
-router.post('/', conditionalUpload, async (req, res) => {
+router.post('/', legalFileUpload, async (req, res) => {
   console.log('[pages] POST /: Начало обработки запроса на создание страницы');
   console.log('[pages] POST /: Content-Type:', req.headers['content-type']);
   console.log('[pages] POST /: req.body тип:', typeof req.body);
@@ -1652,7 +1684,7 @@ router.post('/:id/reindex', async (req, res) => {
 });
 
 // Редактировать страницу по id
-router.patch('/:id', upload.single('file'), async (req, res) => {
+router.patch('/:id', legalFileUpload, async (req, res) => {
   console.log('[pages] PATCH /:id: Начало обработки запроса на обновление страницы ID:', req.params.id);
   try {
     const writeCtx = await assertPageWriteAccess(req, res, { pageId: req.params.id });

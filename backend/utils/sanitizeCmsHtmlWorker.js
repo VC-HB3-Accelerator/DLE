@@ -1,0 +1,39 @@
+/**
+ * Copyright (c) 2024-2026 Тарабанов Александр Викторович
+ * All rights reserved.
+ *
+ * Поток санитизации HTML CMS: DOMPurify + jsdom (запускается из utils/sanitizeCmsHtml.js).
+ */
+
+const { parentPort, workerData } = require('worker_threads');
+const createDOMPurify = require('dompurify');
+const { JSDOM } = require('jsdom');
+
+const { config, windowMaxUses } = workerData;
+
+let purifierWindow = null;
+let purifier = null;
+let uses = 0;
+
+// Окно jsdom тормозит с каждым sanitize — пересоздаём; утечку памяти снимает перезапуск потока
+function getPurifier() {
+  if (purifier && uses >= windowMaxUses) {
+    purifierWindow.close();
+    purifier = null;
+  }
+  if (!purifier) {
+    purifierWindow = new JSDOM('').window;
+    purifier = createDOMPurify(purifierWindow);
+    uses = 0;
+  }
+  uses += 1;
+  return purifier;
+}
+
+parentPort.on('message', ({ id, html }) => {
+  try {
+    parentPort.postMessage({ id, html: getPurifier().sanitize(html, config) });
+  } catch (error) {
+    parentPort.postMessage({ id, error: error.message || String(error) });
+  }
+});

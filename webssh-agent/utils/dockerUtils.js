@@ -41,7 +41,7 @@ const exportDockerImages = async (sendWebSocketLog) => {
   sendWebSocketLog('info', '📦 Начинаем экспорт Docker образов...', 'export_images', 60);
   
   const images = [
-    { name: 'postgres:16', file: 'dapp-postgres.tar' },
+    { name: 'digital_legal_entitydle-postgres:latest', file: 'dapp-postgres.tar' },
     { name: 'digital_legal_entitydle-ollama:latest', file: 'dapp-ollama.tar' },
     { name: 'digital_legal_entitydle-backend:latest', file: 'dapp-backend.tar' },
     { name: 'digital_legal_entitydle-frontend:latest', file: 'dapp-frontend.tar' },

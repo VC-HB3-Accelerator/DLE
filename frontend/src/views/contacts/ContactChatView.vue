@@ -46,6 +46,8 @@
     <ChatInterface
       embedded
       :hideMessages="orchestratorMode && canUseOrchestrator"
+      :center-when-empty="!broadcastDraftMode"
+      :welcome="isOwnCard ? cmsWelcome : null"
       :messages="messages"
       :isLoading="isLoadingMessages"
       :attachments="chatAttachments"
@@ -77,6 +79,7 @@ import MediaAgentStudio from '@/components/content/MediaAgentStudio.vue';
 import messagesService from '@/services/messagesService.js';
 import { notifyStoreCabinetAsk } from '@/services/storeService.js';
 import { fetchContactAiMode, saveContactAiMode } from '@/services/mediaAgentService';
+import { fetchWebWelcome } from '@/composables/useCmsWelcome';
 import { useAuthContext } from '@/composables/useAuth';
 import { usePermissions } from '@/composables/usePermissions';
 import { useContactDetailsContext } from '@/composables/useContactDetails';
@@ -90,8 +93,9 @@ const { userId: currentUserId } = useAuthContext();
 const { contact, userId, isCreateMode } = useContactDetailsContext();
 const { websocketService } = websocketServiceModule;
 
-const isLoadingMessages = ref(false);
+const isLoadingMessages = ref(true);
 const messages = ref([]);
+const cmsWelcome = ref(null);
 const chatAttachments = ref([]);
 const chatNewMessage = ref('');
 const conversationId = ref(null);
@@ -191,7 +195,10 @@ async function saveBroadcastDraft() {
   }
 }
 async function loadMessages() {
-  if (!contact.value?.id) return;
+  if (!contact.value?.id) {
+    isLoadingMessages.value = false;
+    return;
+  }
 
   isLoadingMessages.value = true;
   try {
@@ -355,12 +362,25 @@ async function handleSendMessage({ message, attachments = [], silent = false }) 
   }
 }
 
+async function loadCmsWelcome() {
+  if (!isOwnCard.value) {
+    cmsWelcome.value = null;
+    return;
+  }
+  try {
+    const { welcome } = await fetchWebWelcome();
+    cmsWelcome.value = welcome;
+  } catch (_) {
+    cmsWelcome.value = null;
+  }
+}
+
 async function bootstrap() {
   if (isCreateMode.value) {
     router.replace({ name: 'contact-profile', params: { id: 'new' } });
     return;
   }
-  await Promise.all([loadMessages(), loadOrchestratorPrefs()]);
+  await Promise.all([loadMessages(), loadOrchestratorPrefs(), loadCmsWelcome()]);
   await loadBroadcastDraft();
   await maybeSendStoreAsk();
 }
@@ -416,6 +436,10 @@ onBeforeUnmount(async () => {
   if (broadcastDraftMode.value && draftDirty.value) {
     await saveBroadcastDraft();
   }
+});
+
+watch(isOwnCard, () => {
+  loadCmsWelcome();
 });
 
 watch(userId, async () => {

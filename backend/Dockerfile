@@ -8,7 +8,7 @@
 # This software is proprietary and confidential.
 # For licensing inquiries: info@hb3-accelerator.com
 
-FROM node:20-slim
+FROM node:22-slim
 
 # Добавляем метки для авторских прав
 LABEL maintainer="Тарабанов Александр Викторович <info@hb3-accelerator.com>"
@@ -30,6 +30,7 @@ RUN set -eux; \
     find /etc/apt -type f \( -name '*.list' -o -name '*.sources' \) -exec \
         sed -i 's|http://deb.debian.org|https://deb.debian.org|g; s|http://security.debian.org|https://security.debian.org|g' {} +; \
     apt-get update; \
+    apt-get upgrade -y; \
     apt-get install -y --no-install-recommends \
         python3 \
         make \
@@ -43,10 +44,10 @@ RUN set -eux; \
     apt-get install -f -y || true; \
     rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/80-retries
 
-# Актуальный Docker CLI + Compose v2 (для update.sh / apply-here через /var/run/docker.sock).
+# Актуальный Docker CLI + Compose (для update.sh / apply-here через /var/run/docker.sock).
 # Пакет docker.io из Debian слишком старый (API 1.41) для Docker Engine 29 (min API 1.44).
-COPY --from=docker:27-cli /usr/local/bin/docker /usr/local/bin/docker
-COPY --from=docker/compose-bin:v2.29.7 /docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
+COPY --from=docker:29-cli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker:29-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
 RUN chmod +x /usr/local/bin/docker /usr/local/lib/docker/cli-plugins/docker-compose \
     && docker version --format 'client={{.Client.Version}}' || true
 

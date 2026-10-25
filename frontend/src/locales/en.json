@@ -791,6 +791,10 @@
         "actionSendUser": "Send as user message",
         "actionInline": "Show inline in chat",
         "actionAssistant": "Assistant reply",
+        "actionOpenLink": "Open link",
+        "branchUrl": "Link",
+        "branchUrlHint": "/blog or https://…",
+        "branchNewTab": "Open in a new tab",
         "confirmDelete": "Delete this system message?",
         "saved": "Saved"
       }

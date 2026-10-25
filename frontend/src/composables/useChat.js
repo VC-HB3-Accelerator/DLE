@@ -15,7 +15,7 @@ import api from '../api/axios';
 import { getFromStorage, setToStorage, removeFromStorage } from '../utils/storage';
 import { generateUniqueId } from '../utils/helpers';
 import websocketModule from '../services/websocketService';
-import systemMessagesService from '../services/systemMessagesService';
+import { fetchWebWelcome } from './useCmsWelcome';
 import { i18n } from '@/locales/index.js';
 import { detectAttachmentKind } from '@/shared/mediaLimits.js';
 
@@ -34,12 +34,13 @@ function initGuestId() {
 
 export function useChat(auth) {
   const messages = ref([]);
+  const cmsWelcome = ref(null);
   const newMessage = ref('');
   const attachments = ref([]); // Теперь это массив File объектов
   const userLanguage = computed(() => (
     String(i18n.global.locale?.value || 'en').toLowerCase().startsWith('ru') ? 'ru' : 'en'
   ));
-  const isLoading = ref(false); // Общая загрузка (например, при отправке)
+  const isLoading = ref(Boolean(auth.isAuthenticated?.value));
   const hasUserSentMessage = ref(getFromStorage('hasUserSentMessage') === true);
 
   const messageLoading = ref({
@@ -206,73 +207,36 @@ export function useChat(auth) {
     }
   };
 
-  /** Счётчик, чтобы устаревший гостевой /published не вставил welcome уже после логина. */
+  /** Счётчик, чтобы устаревший гостевой /published не подставил welcome уже после логина. */
   let cmsInjectGeneration = 0;
-  const CMS_SHOWN_KEY = 'dle_cms_welcome_shown';
 
   function stripCmsEphemeral() {
     messages.value = messages.value.filter((m) => !m.cmsEphemeral);
   }
 
-  /** Ephemeral CMS welcome — не в историю БД. Гостям — да; существующим user — нет (бэкенд). */
+  /** Приветствие не кладём в ленту: на пустом чате это заголовок над полем. Аудиторию решает /published. */
   const injectCmsSystemMessages = async () => {
     const generation = ++cmsInjectGeneration;
     const startedAsGuest = !auth.isAuthenticated.value;
     try {
-      const response = await systemMessagesService.getPublishedSystemMessages({ channel: 'web' });
+      const { viewer, welcome } = await fetchWebWelcome();
       if (generation !== cmsInjectGeneration) return;
 
-      // Ответ «как для гостя», а сессия уже есть — устаревший/кэшированный ответ, не вставляем.
-      if (auth.isAuthenticated.value && response?.viewer?.isGuest) {
+      if (auth.isAuthenticated.value && viewer?.isGuest) {
         stripCmsEphemeral();
+        cmsWelcome.value = null;
         return;
       }
-      // Запрос стартовал гостем, к ответу уже вошли — не дублируем welcome после входа.
       if (startedAsGuest && auth.isAuthenticated.value) {
         stripCmsEphemeral();
+        cmsWelcome.value = null;
         return;
       }
-      // Гость уже видел в этой вкладке → после входа не второй раз (ТЗ P0).
-      if (auth.isAuthenticated.value) {
-        try {
-          if (sessionStorage.getItem(CMS_SHOWN_KEY)) {
-            stripCmsEphemeral();
-            return;
-          }
-        } catch (_) { /* ignore */ }
-      }
 
-      const items = Array.isArray(response?.items) ? response.items : [];
-      const welcome = items.find((m) => m.kind === 'welcome') || items[0];
       stripCmsEphemeral();
-      if (!welcome) return;
-
-      // Держим сверху ленты: иначе watch-сортировка по timestamp утащит «сейчас» вниз после логина.
-      const oldestTs = messages.value.reduce((min, m) => {
-        const t = new Date(m.timestamp || m.created_at || 0).getTime();
-        return Number.isFinite(t) && t > 0 && t < min ? t : min;
-      }, Date.now());
-
-      messages.value.unshift({
-        id: `cms-${welcome.id}`,
-        cmsEphemeral: true,
-        persist_to_history: false,
-        sender_type: 'system',
-        role: 'system',
-        systemMessageId: welcome.id,
-        slug: welcome.slug,
-        kind: welcome.kind,
-        importance: welcome.importance,
-        i18n: welcome.i18n,
-        reply_type: welcome.reply_type,
-        timestamp: new Date(oldestTs - 1000).toISOString(),
-        content: welcome.i18n?.ru?.content || welcome.i18n?.en?.content || '',
-      });
-      try {
-        sessionStorage.setItem(CMS_SHOWN_KEY, String(welcome.id));
-      } catch (_) { /* ignore */ }
+      cmsWelcome.value = welcome || null;
     } catch (error) {
-      // тихо: админка/миграция ещё могут отсутствовать
+      if (generation === cmsInjectGeneration) cmsWelcome.value = null;
     }
   };
 
@@ -565,7 +529,7 @@ export function useChat(auth) {
  watch(() => auth.isAuthenticated.value, (isAuth, wasAuth) => {
      if (!isAuth && wasAuth) { // Если пользователь разлогинился
          cmsInjectGeneration += 1;
-         try { sessionStorage.removeItem(CMS_SHOWN_KEY); } catch (_) { /* ignore */ }
+         cmsWelcome.value = null;
          messages.value = [];
          messageLoading.value.offset = 0;
          messageLoading.value.hasMoreMessages = false;
@@ -576,6 +540,7 @@ export function useChat(auth) {
      } else if (isAuth && !wasAuth) { // Если пользователь вошел
          // Сразу снимаем гостевой welcome; актуальный inject — только после history + API с сессией.
          cmsInjectGeneration += 1;
+         cmsWelcome.value = null;
          stripCmsEphemeral();
          setTimeout(() => setupChatWebSocket(), 100);
      }
@@ -704,6 +669,7 @@ export function useChat(auth) {
 
   return {
     messages,
+    cmsWelcome,
     newMessage,     // v-model
     attachments,    // v-model
     isLoading,

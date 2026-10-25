@@ -5,7 +5,9 @@
 
 services:
   postgres:
-    image: pgvector/pgvector:pg16
+    build:
+      context: ./docker/postgres
+      dockerfile: Dockerfile
     container_name: dapp-postgres
     restart: unless-stopped
     dns:
@@ -278,7 +280,7 @@ services:
   # Gitea — самохостируемый Git-сервис для репозиториев DLE (БД в том же postgres).
   # Перед первым запуском: ./scripts/setup-gitea-db.sh
   gitea:
-    image: gitea/gitea:1.24
+    image: gitea/gitea:28.2
     container_name: dapp-gitea
     restart: unless-stopped
     dns:
@@ -309,8 +311,7 @@ services:
       - gitea_data:/data
       - /etc/timezone:/etc/timezone:ro
       - /etc/localtime:/etc/localtime:ro
-    ports:
-      - "3001:3000"   # Веб-интерфейс (3000 занят webssh-agent)
+    # Порт наружу не публикуется — доступ только через nginx /gitea/
 
   # WebSSH Agent для настройки VDS
   webssh-agent:

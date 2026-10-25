@@ -2,7 +2,7 @@
  * DEPRECATED 2026-08-03 — Parent A HV soft-retired.
  * Canonical contour: MultiTest (`deploy-3-testnets-with-bridges.js`).
  * Snapshot: `scripts/contracts-data/archive/hv-sepolia-deploy.json`
- * Audit: `data-room/stage-a/AUDIT-DEPLOYMENTS-RETIRE-Parent-A.ru.md`
+ * Audit file removed with the early-round folder.
  *
  * Ключ: secrets.PRIVATE_KEY или process.env.PRIVATE_KEY
  * RPC: rpcProviderService chain 11155111 или SEPOLIA_RPC_URL

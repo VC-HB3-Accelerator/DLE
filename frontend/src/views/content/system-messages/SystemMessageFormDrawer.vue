@@ -176,11 +176,11 @@
                 <span>{{ t('content.systemMessages.form.branchLabel') }}</span>
                 <input v-model="branch.label" type="text" />
               </label>
-              <label class="sm-branch-field">
+              <label v-if="branch.action !== 'open_link'" class="sm-branch-field">
                 <span>{{ t('content.systemMessages.form.branchPayload') }}</span>
                 <input v-model="branch.payload" type="text" />
               </label>
-              <label class="sm-branch-field">
+              <label v-if="branch.action !== 'open_link'" class="sm-branch-field">
                 <span>{{ t('content.systemMessages.form.branchAssignTags') }}</span>
                 <select v-model="branch.rag_hint">
                   <option value="">—</option>
@@ -196,8 +196,23 @@
                   <option value="send_user_message">{{ t('content.systemMessages.form.actionSendUser') }}</option>
                   <option value="inline">{{ t('content.systemMessages.form.actionInline') }}</option>
                   <option value="assistant_reply">{{ t('content.systemMessages.form.actionAssistant') }}</option>
+                  <option value="open_link">{{ t('content.systemMessages.form.actionOpenLink') }}</option>
                 </select>
               </label>
+              <template v-if="branch.action === 'open_link'">
+                <label class="sm-branch-field">
+                  <span>{{ t('content.systemMessages.form.branchUrl') }}</span>
+                  <input
+                    v-model.trim="branch.url"
+                    type="text"
+                    :placeholder="t('content.systemMessages.form.branchUrlHint')"
+                  />
+                </label>
+                <label class="sm-branch-check">
+                  <input v-model="branch.new_tab" type="checkbox" />
+                  <span>{{ t('content.systemMessages.form.branchNewTab') }}</span>
+                </label>
+              </template>
               <button type="button" class="btn text sm sm-branch-remove" @click="removeBranch(idx)">
                 {{ t('common.delete') }}
               </button>
@@ -362,6 +377,8 @@ function addBranch() {
       action: 'send_user_message',
       payload: '',
       rag_hint: '',
+      url: '',
+      new_tab: false,
       _key: `${id}-${loc}`,
     });
   }
@@ -628,6 +645,13 @@ async function onDelete() {
   border: 1px solid var(--color-border, #ccc);
   border-radius: 6px;
   font: inherit;
+}
+.sm-branch-check {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  cursor: pointer;
 }
 .sm-branch-remove {
   align-self: flex-end;
