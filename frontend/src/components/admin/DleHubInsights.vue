@@ -3,95 +3,94 @@
   All rights reserved.
 
   Сводка аналитики на карточке DLE хаба `/management`:
-  кворум, запас/холдеры, адрес сети и баланс казны — отдельно по каждой сети книги.
+  сеть/адрес/кворум — сразу из props; запас/холдеры/казна — отдельные запросы в фоне.
 -->
 
 <template>
   <div v-if="dleAddress && insightChains.length" class="dle-insights" :aria-busy="isLoading">
-    <div v-if="isLoading" class="dle-insights__loading">
-      <UiGlyph name="sync" :spin="true" :size="18" />
-      <span>{{ t('smartcontracts.management.insights.loading') }}</span>
-    </div>
-
-    <template v-else>
-      <div class="dle-insights__nets">
-        <section v-for="col in columnsView" :key="`net-${col.chainId}`" class="dle-insights__panel">
-          <h4 class="dle-insights__title">{{ col.name }}</h4>
-          <a
-            v-if="col.address"
-            :href="`${explorerBase(col.chainId)}/address/${col.address}`"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="dle-insights__addr"
-            :title="col.address"
-            @click.stop
-          >
-            {{ shortenHash(col.address) }}
-            <UiGlyph name="external-link" :size="16" />
-          </a>
-          <p v-else class="dle-insights__muted">Адрес ещё не записан (деплой не завершён)</p>
-          <div class="dle-insights__rings">
-            <div class="dle-insights__dial">
-              <p class="dle-insights__dial-caption">{{ t('smartcontracts.management.insights.quorum') }}</p>
-              <div class="dle-insights__ring-wrap">
-                <svg class="dle-insights__ring" viewBox="0 0 36 36" aria-hidden="true">
-                  <circle class="dle-insights__ring-track" cx="18" cy="18" r="15.915" />
-                  <circle
-                    class="dle-insights__ring-value dle-insights__ring-value--quorum"
-                    cx="18"
-                    cy="18"
-                    r="15.915"
-                    pathLength="100"
-                    :stroke-dasharray="`${quorumPct} ${100 - quorumPct}`"
-                  />
-                </svg>
-                <span class="dle-insights__ring-center">{{ quorumPct }}%</span>
-              </div>
-            </div>
-
-            <div class="dle-insights__dial">
-              <p class="dle-insights__dial-caption">{{ t('smartcontracts.management.insights.holderShare') }}</p>
-              <div v-if="col.geom.length" class="dle-insights__ring-wrap">
-                <svg
-                  class="dle-insights__ring"
-                  viewBox="0 0 36 36"
-                  role="img"
-                  :aria-label="t('smartcontracts.management.insights.holderShare')"
-                >
-                  <circle class="dle-insights__ring-track" cx="18" cy="18" r="15.915" />
-                  <circle
-                    v-for="slice in col.geom"
-                    :key="slice.key"
-                    class="dle-insights__ring-value"
-                    cx="18"
-                    cy="18"
-                    r="15.915"
-                    pathLength="100"
-                    :stroke="slice.color"
-                    :stroke-dasharray="slice.dash"
-                    :stroke-dashoffset="slice.dashOffset"
-                  />
-                </svg>
-                <span class="dle-insights__ring-center dle-insights__ring-center--supply">{{ col.compactSupply }}</span>
-              </div>
-              <p v-else class="dle-insights__muted">{{ t('smartcontracts.analytics.noHoldersData') }}</p>
+    <div class="dle-insights__nets">
+      <section v-for="col in columnsView" :key="`net-${col.chainId}`" class="dle-insights__panel">
+        <h4 class="dle-insights__title">{{ col.name }}</h4>
+        <a
+          v-if="col.address"
+          :href="`${explorerBase(col.chainId)}/address/${col.address}`"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="dle-insights__addr"
+          :title="col.address"
+          @click.stop
+        >
+          {{ shortenHash(col.address) }}
+          <UiGlyph name="external-link" :size="16" />
+        </a>
+        <p v-else class="dle-insights__muted">Адрес ещё не записан (деплой не завершён)</p>
+        <div class="dle-insights__rings">
+          <div class="dle-insights__dial">
+            <p class="dle-insights__dial-caption">{{ t('smartcontracts.management.insights.quorum') }}</p>
+            <div class="dle-insights__ring-wrap">
+              <svg class="dle-insights__ring" viewBox="0 0 36 36" aria-hidden="true">
+                <circle class="dle-insights__ring-track" cx="18" cy="18" r="15.915" />
+                <circle
+                  class="dle-insights__ring-value dle-insights__ring-value--quorum"
+                  cx="18"
+                  cy="18"
+                  r="15.915"
+                  pathLength="100"
+                  :stroke-dasharray="`${quorumPct} ${100 - quorumPct}`"
+                />
+              </svg>
+              <span class="dle-insights__ring-center">{{ quorumPct }}%</span>
             </div>
           </div>
 
-          <p class="dle-insights__sub">{{ t('smartcontracts.analytics.treasuryTitle') }}</p>
-          <p v-if="col.treasuryError" class="dle-insights__muted">{{ col.treasuryError }}</p>
-          <p v-else-if="col.treasury.length === 0" class="dle-insights__muted">
-            {{ t('smartcontracts.analytics.treasuryNoTokens') }}
-          </p>
-          <ul v-else class="dle-insights__tokens">
-            <li v-for="tok in col.treasury" :key="tok.key" class="dle-insights__token">
-              <span class="dle-insights__token-symbol">{{ tok.symbol || '—' }}</span>
-              <span class="dle-insights__token-bal">{{ tok.balanceHuman }}</span>
-            </li>
-          </ul>
-        </section>
-      </div>
-    </template>
+          <div class="dle-insights__dial">
+            <p class="dle-insights__dial-caption">{{ t('smartcontracts.management.insights.holderShare') }}</p>
+            <div v-if="isLoading && !col.ready" class="dle-insights__soft-load" role="status">
+              <UiGlyph name="sync" :spin="true" :size="16" />
+            </div>
+            <div v-else-if="col.geom.length" class="dle-insights__ring-wrap">
+              <svg
+                class="dle-insights__ring"
+                viewBox="0 0 36 36"
+                role="img"
+                :aria-label="t('smartcontracts.management.insights.holderShare')"
+              >
+                <circle class="dle-insights__ring-track" cx="18" cy="18" r="15.915" />
+                <circle
+                  v-for="slice in col.geom"
+                  :key="slice.key"
+                  class="dle-insights__ring-value"
+                  cx="18"
+                  cy="18"
+                  r="15.915"
+                  pathLength="100"
+                  :stroke="slice.color"
+                  :stroke-dasharray="slice.dash"
+                  :stroke-dashoffset="slice.dashOffset"
+                />
+              </svg>
+              <span class="dle-insights__ring-center dle-insights__ring-center--supply">{{ col.compactSupply }}</span>
+            </div>
+            <p v-else class="dle-insights__muted">{{ t('smartcontracts.analytics.noHoldersData') }}</p>
+          </div>
+        </div>
+
+        <p class="dle-insights__sub">{{ t('smartcontracts.analytics.treasuryTitle') }}</p>
+        <p v-if="isLoading && !col.ready" class="dle-insights__muted" role="status">
+          {{ t('smartcontracts.management.insights.loading') }}
+        </p>
+        <p v-else-if="col.treasuryError" class="dle-insights__muted">{{ col.treasuryError }}</p>
+        <p v-else-if="col.treasury.length === 0" class="dle-insights__muted">
+          {{ t('smartcontracts.analytics.treasuryNoTokens') }}
+        </p>
+        <ul v-else class="dle-insights__tokens">
+          <li v-for="tok in col.treasury" :key="tok.key" class="dle-insights__token">
+            <span class="dle-insights__token-symbol">{{ tok.symbol || '—' }}</span>
+            <span class="dle-insights__token-bal">{{ tok.balanceHuman }}</span>
+          </li>
+        </ul>
+      </section>
+    </div>
   </div>
 </template>
 
@@ -108,13 +107,11 @@ const props = defineProps({
   tokenSymbol: { type: String, default: '' },
 });
 
-const emit = defineEmits(['loading', 'loaded']);
-
 let loadGen = 0;
 
 const { t, locale } = useI18n();
 
-const isLoading = ref(true);
+const isLoading = ref(false);
 const columns = ref([]);
 
 const HOLDER_COLORS = ['#2563eb', '#14b8a6', '#fd7e14', '#8b5cf6', '#e11d48'];
@@ -150,6 +147,19 @@ const columnsView = computed(() => columns.value.map((col) => {
     geom: holderGeomFor(slices),
   };
 }));
+
+function skeletonColumns(nets) {
+  return nets.map((n) => ({
+    chainId: n.chainId,
+    address: n.address,
+    name: getChainName(n.chainId),
+    treasury: [],
+    treasuryError: '',
+    holders: [],
+    supply: 0,
+    ready: false,
+  }));
+}
 
 function holderSlicesFor(col) {
   const sorted = [...(col.holders || [])].sort(
@@ -256,14 +266,15 @@ function formatCompactSupply(amount) {
 async function loadInsights() {
   const gen = ++loadGen;
   const nets = insightChains.value;
-  emit('loading', props.dleAddress);
   if (!props.dleAddress || !nets.length) {
     if (gen !== loadGen) return;
     columns.value = [];
     isLoading.value = false;
-    emit('loaded', props.dleAddress);
     return;
   }
+
+  // Первый кадр: сеть + адрес + кворум из props, без ожидания RPC
+  columns.value = skeletonColumns(nets);
   isLoading.value = true;
 
   try {
@@ -314,6 +325,7 @@ async function loadInsights() {
         treasuryError,
         holders: holdersRes?.data?.success ? (holdersRes.data.data.holders || []) : [],
         supply: supplyRes?.data?.success ? (Number(supplyRes.data.data.totalSupply) || 0) : 0,
+        ready: true,
       };
     });
   } catch (error) {
@@ -327,11 +339,11 @@ async function loadInsights() {
       treasuryError: t('smartcontracts.analytics.treasuryEmpty'),
       holders: [],
       supply: 0,
+      ready: true,
     }));
   } finally {
     if (gen !== loadGen) return;
     isLoading.value = false;
-    emit('loaded', props.dleAddress);
   }
 }
 
@@ -347,16 +359,6 @@ watch(loadKey, loadInsights, { immediate: true });
 .dle-insights,
 .dle-insights__nets {
   display: contents;
-}
-
-.dle-insights__loading {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  min-height: 4rem;
-  grid-column: 1 / -1;
-  color: var(--theme-text-muted, #666);
-  font-size: 0.85rem;
 }
 
 .dle-insights__panel {
@@ -418,26 +420,19 @@ watch(loadKey, loadInsights, { immediate: true });
   text-align: center;
 }
 
-.dle-insights__sub {
-  margin: auto 0 0.2rem;
-  font-size: 0.72rem;
-  font-weight: 600;
-  color: var(--theme-text-muted, #666);
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
-}
-
-.dle-insights__meta {
-  margin: 0 0 0.25rem;
-  font-size: 0.8rem;
-  color: var(--color-dark, #1f2937);
-}
-
 .dle-insights__ring-wrap {
   position: relative;
-  width: 5.5rem;
-  height: 5.5rem;
-  flex-shrink: 0;
+  width: 4.5rem;
+  height: 4.5rem;
+}
+
+.dle-insights__soft-load {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 4.5rem;
+  height: 4.5rem;
+  color: var(--theme-text-muted, #666);
 }
 
 .dle-insights__ring {
@@ -455,11 +450,11 @@ watch(loadKey, loadInsights, { immediate: true });
 .dle-insights__ring-value {
   fill: none;
   stroke-width: 3.2;
-  stroke-linecap: butt;
+  stroke-linecap: round;
 }
 
 .dle-insights__ring-value--quorum {
-  stroke: #fd7e14;
+  stroke: var(--color-primary, #4a7c59);
 }
 
 .dle-insights__ring-center {
@@ -468,21 +463,31 @@ watch(loadKey, loadInsights, { immediate: true });
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 1rem;
+  font-size: 0.78rem;
   font-weight: 700;
   color: var(--color-dark, #1f2937);
+  pointer-events: none;
 }
 
 .dle-insights__ring-center--supply {
-  font-size: 0.72rem;
-  line-height: 1.15;
+  font-size: 0.62rem;
+  line-height: 1.1;
   text-align: center;
-  padding: 0 0.4rem;
+  padding: 0 0.2rem;
+}
+
+.dle-insights__sub {
+  margin: 0.25rem 0 0.15rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--theme-text-muted, #666);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .dle-insights__muted {
   margin: 0;
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   color: var(--theme-text-muted, #666);
 }
 
@@ -490,20 +495,16 @@ watch(loadKey, loadInsights, { immediate: true });
   list-style: none;
   margin: 0;
   padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
 }
 
 .dle-insights__token {
   display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0.2rem 0;
-  border-bottom: 1px solid #eef0f3;
-  min-width: 0;
+  justify-content: space-between;
+  gap: 0.5rem;
   font-size: 0.8rem;
-}
-
-.dle-insights__token:last-child {
-  border-bottom: none;
 }
 
 .dle-insights__token-symbol {
@@ -512,10 +513,7 @@ watch(loadKey, loadInsights, { immediate: true });
 }
 
 .dle-insights__token-bal {
-  margin-left: auto;
+  color: var(--theme-text-muted, #666);
   font-variant-numeric: tabular-nums;
-  color: var(--color-primary, #4a7c59);
-  font-weight: 600;
 }
-
 </style>

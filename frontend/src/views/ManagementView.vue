@@ -47,29 +47,19 @@
         </div>
 
         <div v-else class="dles-grid">
-          <div 
-            v-for="dle in deployedDles" 
-            :key="dle.dleAddress" 
+          <div
+            v-for="dle in deployedDles"
+            :key="dle.dleAddress"
             class="dle-card"
-            :class="{ 'dle-card--busy': isDleCardPending(dle) }"
             @click="openDleManagement(dle.dleAddress)"
           >
-            <div
-              v-if="isDleCardPending(dle)"
-              class="dle-card__veil"
-              role="status"
-              aria-live="polite"
-            >
-              <UiGlyph name="sync" :spin="true" :size="28" />
-              <p>{{ t('smartcontracts.management.loadingDles') }}</p>
-            </div>
             <div class="dle-card__fill">
             <div class="dle-header">
               <div class="dle-title-section">
-                <img 
-                  v-if="dle.logoURI" 
-                  :src="dle.logoURI" 
-                  :alt="dle.name" 
+                <img
+                  v-if="dle.logoURI"
+                  :src="dle.logoURI"
+                  :alt="dle.name"
                   class="dle-logo"
                   @error="handleLogoError"
                 />
@@ -113,13 +103,12 @@
                 </div>
               </div>
             </section>
+            <!-- Паспорт из индекса /dle-v2 сразу; RPC read-dle-info — фон с chainId; insights без veil -->
             <DleHubInsights
               :dle-address="dle.dleAddress"
               :networks="dle.insightNetworks || []"
               :quorum-percentage="dle.quorumPercentage"
               :token-symbol="dle.symbol"
-              @loading="markInsightsLoading"
-              @loaded="markInsightsLoaded"
             />
             </div>
             <div class="dle-card-more">
@@ -145,7 +134,7 @@
 </template>
 
 <script setup>
-import { defineProps, defineEmits, ref, onMounted } from 'vue';
+import { defineProps, defineEmits, ref, onMounted, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import BaseLayout from '../components/BaseLayout.vue';
@@ -208,24 +197,36 @@ const router = useRouter();
 // Состояние для DLE
 const deployedDles = ref([]);
 const isLoadingDles = ref(true);
-const insightsPending = ref({});
+/** Сброс при уходе — фоновый read-dle-info не пишет в размонтированный view */
+let loadGeneration = 0;
 
-function markInsightsLoading(address) {
-  if (!address || insightsPending.value[address] === true) return;
-  insightsPending.value = { ...insightsPending.value, [address]: true };
+function resolveDleAddress(dle) {
+  return (
+    dle?.dleAddress ||
+    (Array.isArray(dle?.deployedNetworks) && dle.deployedNetworks[0]?.address) ||
+    (Array.isArray(dle?.networks) && dle.networks[0]?.address) ||
+    null
+  );
 }
 
-function markInsightsLoaded(address) {
-  if (!address || insightsPending.value[address] === false) return;
-  insightsPending.value = { ...insightsPending.value, [address]: false };
+/** chainId из индекса деплоя — без него read-dle-info сканирует все RPC-сети */
+function resolveDleChainId(dle) {
+  const primary = Number(dle?.currentChainId ?? dle?.chainId);
+  if (Number.isFinite(primary) && primary > 0) return primary;
+  const fromNet = dle?.deployedNetworks?.[0] || dle?.networks?.[0] || dle?.insightNetworks?.[0];
+  const cid = Number(fromNet?.chainId);
+  return Number.isFinite(cid) && cid > 0 ? cid : null;
 }
 
-function isDleCardPending(dle) {
-  if (!dle?.insightNetworks?.length) return false;
-  return insightsPending.value[dle.dleAddress] !== false;
+function replaceDeployedDle(enriched) {
+  const address = enriched?.dleAddress;
+  if (!address) return;
+  const index = deployedDles.value.findIndex((d) => d.dleAddress === address);
+  if (index < 0) return;
+  const next = deployedDles.value.slice();
+  next[index] = enriched;
+  deployedDles.value = next;
 }
-
-
 
 // Функции для открытия страниц управления
 const openProposals = () => {
@@ -271,77 +272,88 @@ const openSettings = () => {
   router.push('/management/settings');
 };
 
-// Загрузка деплоированных DLE из блокчейна
+/**
+ * В DLE GET /dle-v2 — лёгкий индекс деплоя (имя/локация уже есть).
+ * Карточки сразу; RPC read-dle-info с chainId — в фоне (без блокировки UI/auth).
+ */
+async function enrichDleFromBlockchain(dle) {
+  const dleAddress = resolveDleAddress(dle);
+  if (!dleAddress) return null;
+
+  const chainId = resolveDleChainId(dle);
+  const payload = { dleAddress };
+  if (chainId != null) payload.chainId = chainId;
+
+  try {
+    const blockchainResponse = await api.post('/blockchain/read-dle-info', payload);
+    if (!blockchainResponse.data.success) {
+      return withInsightNetworks({ ...dle, dleAddress });
+    }
+
+    const blockchainData = blockchainResponse.data.data;
+    return withInsightNetworks({
+      ...dle,
+      dleAddress,
+      name: blockchainData.name || dle.name,
+      symbol: blockchainData.symbol || dle.symbol,
+      location: blockchainData.location || dle.location,
+      coordinates: blockchainData.coordinates || dle.coordinates,
+      jurisdiction: blockchainData.jurisdiction || dle.jurisdiction,
+      okvedCodes: blockchainData.okvedCodes || dle.okvedCodes,
+      kpp: blockchainData.kpp || dle.kpp,
+      totalSupply: blockchainData.totalSupply,
+      partnerBalances: blockchainData.partnerBalances || [],
+      logoURI: blockchainData.logoURI || dle.logoURI || '',
+      participantCount: blockchainData.participantCount || 0,
+      quorumPercentage: blockchainData.quorumPercentage ?? dle.quorumPercentage,
+      creationTimestamp: blockchainData.creationTimestamp || dle.creationTimestamp,
+    });
+  } catch (error) {
+    return withInsightNetworks({ ...dle, dleAddress });
+  }
+}
+
+async function enrichDeployedDlesInBackground(dles, generation) {
+  await Promise.all(
+    dles.map(async (dle) => {
+      const enriched = await enrichDleFromBlockchain(dle);
+      if (generation !== loadGeneration || !enriched) return;
+      replaceDeployedDle(enriched);
+    })
+  );
+}
+
 async function loadDeployedDles() {
+  const generation = ++loadGeneration;
   isLoadingDles.value = true;
   try {
     const response = await api.get('/dle-v2');
 
+    if (generation !== loadGeneration) return;
+
     if (response.data.success) {
-      const dlesFromApi = response.data.data || [];
-
-      if (dlesFromApi.length === 0) {
-        deployedDles.value = [];
-        return;
-      }
-
-      // Для каждого DLE читаем актуальные данные из блокчейна
-      const dlesWithBlockchainData = await Promise.all(
-        dlesFromApi.map(async (dle) => {
-          try {
-            // Используем адрес из deployedNetworks если dleAddress null
-            const dleAddress = dle.dleAddress || (dle.deployedNetworks && dle.deployedNetworks.length > 0 ? dle.deployedNetworks[0].address : null);
-
-            if (!dleAddress) {
-              return null;
-            }
-
-            const blockchainResponse = await api.post('/blockchain/read-dle-info', {
-              dleAddress: dleAddress
-            });
-
-            if (blockchainResponse.data.success) {
-              const blockchainData = blockchainResponse.data.data;
-
-              // Объединяем данные из API с данными из блокчейна
-              const combinedDle = {
-                ...dle,
-                // Данные из блокчейна (приоритет)
-                name: blockchainData.name || dle.name,
-                symbol: blockchainData.symbol || dle.symbol,
-                location: blockchainData.location || dle.location,
-                coordinates: blockchainData.coordinates || dle.coordinates,
-                jurisdiction: blockchainData.jurisdiction || dle.jurisdiction,
-                okvedCodes: blockchainData.okvedCodes || dle.okvedCodes,
-                kpp: blockchainData.kpp || dle.kpp,
-                // Информация о токенах из блокчейна
-                totalSupply: blockchainData.totalSupply,
-                partnerBalances: blockchainData.partnerBalances || [], // Информация о партнерах
-                logoURI: blockchainData.logoURI || '', // URL логотипа
-                // Количество участников (держателей токенов)
-                participantCount: blockchainData.participantCount || 0
-              };
-
-              return withInsightNetworks(combinedDle);
-            } else {
-              return withInsightNetworks(dle);
-            }
-          } catch (error) {
-            return withInsightNetworks(dle);
-          }
+      const cards = (response.data.data || [])
+        .map((dle) => {
+          const dleAddress = resolveDleAddress(dle);
+          if (!dleAddress) return null;
+          return withInsightNetworks({ ...dle, dleAddress });
         })
-      );
+        .filter(Boolean);
 
-      deployedDles.value = dlesWithBlockchainData.filter(Boolean);
+      deployedDles.value = cards;
+      void enrichDeployedDlesInBackground(cards, generation);
     } else {
       console.error('[ManagementView] Ошибка при загрузке DLE:', response.data.message);
       deployedDles.value = [];
     }
   } catch (error) {
+    if (generation !== loadGeneration) return;
     console.error('[ManagementView] Ошибка при загрузке DLE:', error);
     deployedDles.value = [];
   } finally {
-    isLoadingDles.value = false;
+    if (generation === loadGeneration) {
+      isLoadingDles.value = false;
+    }
   }
 }
 
@@ -389,6 +401,10 @@ function openDleManagement(dleAddress) {
 
 onMounted(() => {
   loadDeployedDles();
+});
+
+onUnmounted(() => {
+  loadGeneration += 1;
 });
 </script>
 
@@ -506,37 +522,10 @@ onMounted(() => {
   box-sizing: border-box;
 }
 
-.dle-card:hover:not(.dle-card--placeholder):not(.dle-card--busy) {
+.dle-card:hover:not(.dle-card--placeholder) {
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
   transform: translateY(-2px);
   cursor: pointer;
-}
-
-.dle-card--busy {
-  min-height: 14rem;
-  cursor: default;
-}
-
-.dle-card--busy .dle-card__fill {
-  visibility: hidden;
-}
-
-.dle-card__veil {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 0.75rem;
-  background: #fff;
-  border-radius: inherit;
-  color: var(--theme-text-muted, #666);
-}
-
-.dle-card__veil p {
-  margin: 0;
 }
 
 .dle-card--placeholder {
