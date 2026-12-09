@@ -5,8 +5,6 @@
 **Navigation:** [← README](../README.md) · [AI agents](ai-assistant.md) · [Blockchain for business](blockchain-for-business.md) · [Security](security.md) · [service terms](../legal.en/service-terms.md)
 
 **Audience:** entrepreneur / owner / COO  
-**Corpus:** [`data-room/Source_Documents/ru/os-dle-presentation.md`](../data-room/Source_Documents/ru/os-dle-presentation.md) (Russian master)
-
 ---
 
 ## One-line essence

@@ -353,9 +353,6 @@ Andreessen Horowitz:
 
 VC HB3 Accelerator:
 
-- [корпус компании](../data-room/Source_Documents/ru/company-presentation.md);
-- [корпус управления фондом](../data-room/Source_Documents/ru/governance.md);
-- [единый корпус дисклеймеров](../data-room/Source_Documents/ru/DISCLAIMERS.md);
 - [условия обслуживания ОС DLE](../legal.ru/service-terms.md).
 
 ## Поисковые ключи

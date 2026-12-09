@@ -5,8 +5,6 @@
 **Навигация:** [← README.ru](../README.ru.md) · [ИИ-агенты](ai-assistant.md) · [Блокчейн для бизнеса](blockchain-for-business.md) · [Безопасность](security.md) · [условия приобретения](../legal.ru/service-terms.md)
 
 **Аудитория:** предприниматель / собственник / операционный директор  
-**Корпус:** [`data-room/Source_Documents/ru/os-dle-presentation.md`](../data-room/Source_Documents/ru/os-dle-presentation.md)
-
 ---
 
 ## Суть одной строкой

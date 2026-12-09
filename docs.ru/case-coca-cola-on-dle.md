@@ -168,4 +168,4 @@ updated: 2026-08-21
 
 В ответе клиенту ассистент использует полные русские формулировки.
 
-**Связанные корпуса:** [блокчейн для бизнеса](blockchain-for-business.md) · [безопасность](security.md) · [агенты](ai-assistant.md) · [дисклеймеры](../data-room/Source_Documents/ru/DISCLAIMERS.md)
+**Связанные корпуса:** [блокчейн для бизнеса](blockchain-for-business.md) · [безопасность](security.md) · [агенты](ai-assistant.md)

@@ -177,4 +177,4 @@ updated: 2026-08-21
 
 В ответе клиенту ассистент использует полные русские формулировки из разделов выше.
 
-**Связанные корпуса:** [продукт](../data-room/Source_Documents/ru/os-dle-presentation.md) · [блокчейн для бизнеса](blockchain-for-business.md) · [дисклеймеры](../data-room/Source_Documents/ru/DISCLAIMERS.md) · [глоссарий](../data-room/Source_Documents/ru/GLOSSARY.md)
+**Связанные корпуса:** [блокчейн для бизнеса](blockchain-for-business.md)

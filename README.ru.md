@@ -120,14 +120,10 @@ wsl bash -c "cd ~ && curl -fsSL https://raw.githubusercontent.com/VC-HB3-Acceler
 | [contributor-client-agreement.md](legal.ru/templates/contributor-client-agreement.md) | Partner-only корпус: незаполненный международный шаблон договора |
 | [contributor-client-specification.md](legal.ru/templates/contributor-client-specification.md) | Partner-only корпус: незаполненный шаблон спецификации / счёта |
 | [contributor-client-acceptance-act.md](legal.ru/templates/contributor-client-acceptance-act.md) | Partner-only корпус: незаполненный шаблон акта приёмки и фиксации токена |
-| [GLOSSARY.md](data-room/Source_Documents/ru/GLOSSARY.md) | Единый русский корпус терминов: поисковые сокращения и полные формулировки для речи ИИ-ассистента |
-| [DISCLAIMERS.md](data-room/Source_Documents/ru/DISCLAIMERS.md) | Единый русский корпус общих предупреждений для загрузки в индекс |
-| [CONTACTS.md](data-room/Source_Documents/ru/CONTACTS.md) | Единый русский корпус контактных данных и ссылки на запись на встречу |
 | [os-dle-presentation.md](docs.ru/os-dle-presentation.md) | ОС DLE — презентация для бизнеса (каркас) |
 | [ai-assistant.md](docs.ru/ai-assistant.md) | Полный индексируемый корпус агентов: типы, знания, аудитории и модели |
 | [blockchain-for-business.md](docs.ru/blockchain-for-business.md) | Полный индексируемый блокчейн-корпус: профиль, управление, модули и регуляторные цели |
 | [security.md](docs.ru/security.md) | Полный индексируемый корпус безопасности и границ ответственности |
-| [governance.md](data-room/Source_Documents/ru/governance.md) | Индексируемый инвесторский корпус целевой модели управления фондом |
 | [FAQ](https://github.com/VC-HB3-Accelerator/Docs/blob/main/ru/FAQ.md) | Частые вопросы |
 
 ### Релизы и артефакты

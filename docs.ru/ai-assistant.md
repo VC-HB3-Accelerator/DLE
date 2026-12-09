@@ -216,4 +216,4 @@ updated: 2026-08-21
 
 В ответе клиенту ассистент использует полные русские формулировки из разделов выше.
 
-**Связанные корпуса:** [продукт](../data-room/Source_Documents/ru/os-dle-presentation.md) · [безопасность](security.md) · [глоссарий](../data-room/Source_Documents/ru/GLOSSARY.md) · [контакты](../data-room/Source_Documents/ru/CONTACTS.md)
+**Связанные корпуса:** [безопасность](security.md)
