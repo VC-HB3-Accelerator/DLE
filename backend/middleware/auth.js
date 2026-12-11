@@ -73,7 +73,8 @@ async function requireAdmin(req, res, next) {
     }
 
     if (req.session.address) {
-      const userAccessLevel = await authService.getUserAccessLevel(req.session.address);
+      // Секреты/admin — всегда свежий баланс
+      const userAccessLevel = await authService.getUserAccessLevel(req.session.address, { fresh: true });
       if (userAccessLevel.level === ROLES.EDITOR) {
         req.session.userAccessLevel = userAccessLevel;
         return next();
@@ -147,7 +148,7 @@ async function checkRole(req, res, next) {
 
     // Если есть адрес кошелька - проверяем токены
     if (req.session.address) {
-      req.session.userAccessLevel = await authService.getUserAccessLevel(req.session.address);
+      req.session.userAccessLevel = await authService.getUserAccessLevel(req.session.address, { fresh: true });
       await req.session.save();
     }
 

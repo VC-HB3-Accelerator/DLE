@@ -107,6 +107,8 @@
             </button>
           </div>
         </form>
+
+        <StoreExternalSourcesBlock />
       </div>
     </div>
   </BaseLayout>
@@ -118,6 +120,7 @@ import { useI18n } from 'vue-i18n';
 import BaseLayout from '../../components/BaseLayout.vue';
 import PageCloseButton from '@/components/PageCloseButton.vue';
 import StoreAdminNav from '../../components/store/StoreAdminNav.vue';
+import StoreExternalSourcesBlock from '../../components/store/StoreExternalSourcesBlock.vue';
 import { usePermissions } from '../../composables/usePermissions';
 import { isNativePayToken } from '../../utils/storePayTransfer';
 import { fetchStoreSettings, fetchTreasuryTokens, discoverStoreBook, saveStoreSettings } from '../../services/storeService';

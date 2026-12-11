@@ -369,7 +369,7 @@ router.post('/verify', async (req, res) => {
 
     // СРАЗУ проверяем уровень доступа пользователя
     logger.info(`[verify] Checking access level for address: ${normalizedAddress}`);
-    let userAccessLevel = await authService.getUserAccessLevel(normalizedAddress);
+    let userAccessLevel = await authService.getUserAccessLevel(normalizedAddress, { fresh: true });
     logger.info(`[verify] Access level determined: ${userAccessLevel.level} (${userAccessLevel.tokenCount} tokens)`);
 
     let userId;
@@ -466,7 +466,7 @@ router.post('/verify', async (req, res) => {
     const missingConsents = consentCheck.missingConsents;
 
     // Возвращаем успешный ответ
-    userAccessLevel = await authService.getUserAccessLevel(normalizedAddress);
+    userAccessLevel = await authService.getUserAccessLevel(normalizedAddress, { fresh: true });
     return res.json({
       success: true,
       userId,
@@ -910,7 +910,7 @@ router.get('/check-access', requireAuth, async (req, res) => {
     const address = req.session.address;
 
     if (address) {
-      const userAccessLevel = await authService.getUserAccessLevel(address);
+      const userAccessLevel = await authService.getUserAccessLevel(address, { fresh: true });
 
       // Обновляем сессию
       req.session.userAccessLevel = userAccessLevel;

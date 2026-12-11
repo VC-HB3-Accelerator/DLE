@@ -19,7 +19,7 @@
         <span>{{ $t('settings.rpc.chainId') }}</span>
         <span></span>
       </div>
-      <div v-for="(rpc, index) in rpcConfigs" :key="rpc.networkId" class="rpc-entry">
+      <div v-for="(rpc, index) in rpcConfigs" :key="rpc.id || `${rpc.networkId}-${index}`" class="rpc-entry">
         <span class="rpc-cell" :title="String(rpc.networkId)">{{ rpc.networkId }}</span>
         <span class="rpc-cell rpc-cell--url" :title="rpc.rpcUrlDisplay || rpc.rpcUrl">{{ rpc.rpcUrlDisplay || rpc.rpcUrl }}</span>
         <span class="rpc-cell">{{ rpc.chainId || '—' }}</span>
@@ -27,10 +27,10 @@
           <button
             type="button"
             class="btn btn-secondary btn-sm"
-            @click="testRpc(rpc)"
-            :disabled="testingRpc && testingRpcId === rpc.networkId"
+            @click="testRpc(rpc, index)"
+            :disabled="testingRpc && testingRowKey === rowKey(rpc, index)"
           >
-            {{ testingRpc && testingRpcId === rpc.networkId ? t('settings.rpc.testing') : t('settings.rpc.test') }}
+            {{ testingRpc && testingRowKey === rowKey(rpc, index) ? t('settings.rpc.testing') : t('settings.rpc.test') }}
           </button>
           <button type="button" class="btn btn-danger btn-sm" @click="removeRpc(index)">
             {{ $t('common.delete') }}
@@ -88,6 +88,11 @@ const emit = defineEmits(['update', 'test']);
 
 const showTestModal = ref(false);
 const testResult = ref({});
+const testingRowKey = ref('');
+
+function rowKey(rpc, index) {
+  return rpc.id != null ? `id:${rpc.id}` : `${rpc.networkId}:${rpc.rpcUrl}:${index}`;
+}
 
 const {
   networkGroups,
@@ -95,8 +100,7 @@ const {
   validateAndPrepareNetworkConfig,
   resetNetworkEntry,
   testRpcConnection,
-  testingRpc,
-  testingRpcId
+  testingRpc
 } = useBlockchainNetworks();
 
 async function addRpc() {
@@ -106,12 +110,13 @@ async function addRpc() {
     return;
   }
   const { networkId, rpcUrl, chainId } = result.networkConfig;
-  if (props.rpcConfigs.some(rpc => rpc.networkId === networkId)) {
+  const trimmedUrl = String(rpcUrl || '').trim();
+  if (props.rpcConfigs.some(rpc => rpc.networkId === networkId && String(rpc.rpcUrl || '').trim() === trimmedUrl)) {
     alert(t('settings.security.rpcExists', { networkId }));
     return;
   }
   try {
-    await api.post('/settings/rpc', { networkId, rpcUrl, chainId });
+    await api.post('/settings/rpc', { networkId, rpcUrl: trimmedUrl, chainId });
     emit('update');
     resetNetworkEntry();
   } catch (e) {
@@ -124,27 +129,36 @@ async function removeRpc(index) {
   if (!rpc) return;
   if (!confirm(t('settings.rpc.confirmDelete', { networkId: rpc.networkId }))) return;
   try {
-    await api.delete(`/settings/rpc/${rpc.networkId}`);
+    if (rpc.id != null) {
+      await api.delete(`/settings/rpc/id/${rpc.id}`);
+    } else {
+      await api.delete(`/settings/rpc/${rpc.networkId}`);
+    }
     emit('update');
   } catch (e) {
     alert(t('settings.rpc.deleteError', { error: e.response?.data?.error || e.message }));
   }
 }
 
-async function testRpc(rpc) {
+async function testRpc(rpc, index) {
   if (!rpc.networkId || !rpc.rpcUrl) {
     alert(t('settings.rpc.testRequiresBoth'));
     return;
   }
-  const result = await testRpcConnection(rpc.networkId, rpc.rpcUrl);
-  testResult.value = {
-    success: Boolean(result.success),
-    networkId: rpc.networkId,
-    blockNumber: result.blockNumber,
-    message: result.message,
-    error: result.error || ''
-  };
-  showTestModal.value = true;
+  testingRowKey.value = rowKey(rpc, index);
+  try {
+    const result = await testRpcConnection(rpc.networkId, rpc.rpcUrl);
+    testResult.value = {
+      success: Boolean(result.success),
+      networkId: rpc.networkId,
+      blockNumber: result.blockNumber,
+      message: result.message,
+      error: result.error || ''
+    };
+    showTestModal.value = true;
+  } finally {
+    testingRowKey.value = '';
+  }
 }
 </script>
 

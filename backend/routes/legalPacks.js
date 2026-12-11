@@ -17,7 +17,7 @@ async function requireEditor(req, res) {
     res.status(403).json({ error: 'Требуется подключение кошелька' });
     return null;
   }
-  const userAccessLevel = await authService.getUserAccessLevel(req.session.address);
+  const userAccessLevel = await authService.getUserAccessLevel(req.session.address, { fresh: true });
   if (!userAccessLevel.hasAccess || userAccessLevel.level !== 'editor') {
     res.status(403).json({ error: 'Требуются права редактора' });
     return null;

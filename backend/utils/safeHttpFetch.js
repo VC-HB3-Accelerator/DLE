@@ -21,35 +21,53 @@ const ALLOWED_CONTENT_TYPES = [
   'application/xhtml+xml',
   'text/plain'
 ];
+const BLOCKED_IPS = new net.BlockList();
+
+[
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.88.99.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+].forEach(([address, prefix]) => BLOCKED_IPS.addSubnet(address, prefix, 'ipv4'));
+
+[
+  ['::', 128],
+  ['::1', 128],
+  ['64:ff9b::', 96],
+  ['fc00::', 7],
+  ['fe80::', 10],
+  ['ff00::', 8],
+  ['2001:db8::', 32],
+].forEach(([address, prefix]) => BLOCKED_IPS.addSubnet(address, prefix, 'ipv6'));
 
 function isPrivateOrLocalIp(ip) {
-  const addr = String(ip || '').trim().toLowerCase();
+  const addr = String(ip || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!addr) return true;
-
-  if (addr === '::1' || addr === '0.0.0.0') return true;
-  if (addr.startsWith('fc') || addr.startsWith('fd') || addr.startsWith('fe80:')) return true;
-
-  if (net.isIPv4(addr)) {
-    const parts = addr.split('.').map(Number);
-    const [a, b] = parts;
-    if (a === 10) return true;
-    if (a === 127) return true;
-    if (a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-    return false;
-  }
-
+  if (net.isIPv4(addr)) return BLOCKED_IPS.check(addr, 'ipv4');
   if (net.isIPv6(addr)) {
-    if (addr === '::' || addr === '::1') return true;
-    if (addr.startsWith('::ffff:')) {
-      return isPrivateOrLocalIp(addr.slice(7));
+    const dottedMapped = addr.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (dottedMapped) return isPrivateOrLocalIp(dottedMapped[1]);
+    const hexMapped = addr.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (hexMapped) {
+      const high = Number.parseInt(hexMapped[1], 16);
+      const low = Number.parseInt(hexMapped[2], 16);
+      return isPrivateOrLocalIp(
+        `${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`
+      );
     }
-    return true; // conservative: block raw IPv6 literals unless public check added later
+    return BLOCKED_IPS.check(addr, 'ipv6');
   }
-
   return true;
 }
 
@@ -114,19 +132,24 @@ async function resolveAndAssertPublic(hostname) {
   return records.map((r) => r.address);
 }
 
-function contentTypeAllowed(contentType) {
+function contentTypeAllowed(contentType, allowed = ALLOWED_CONTENT_TYPES) {
   const ct = String(contentType || '').toLowerCase().split(';')[0].trim();
   if (!ct) return true; // some servers omit it
-  return ALLOWED_CONTENT_TYPES.some((allowed) => ct === allowed || ct.startsWith(`${allowed}`));
+  return allowed.some((item) => ct === item || ct.startsWith(`${item}`));
 }
 
-function fetchOnce(parsedUrl, { timeoutMs, maxBytes, method = 'GET' }) {
+const DEFAULT_ACCEPT = 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1';
+
+function fetchOnce(parsedUrl, { timeoutMs, maxBytes, method = 'GET', allowedContentTypes, accept }) {
   const lib = parsedUrl.protocol === 'https:' ? https : http;
   const headers = {
     'User-Agent': 'DLE-ContactSiteParser/1.0 (+https://hb3-accelerator.com; safe-text-fetch)',
-    Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1',
+    Accept: accept || DEFAULT_ACCEPT,
     'Accept-Language': 'ru,en;q=0.8'
   };
+  const contentTypes = Array.isArray(allowedContentTypes) && allowedContentTypes.length
+    ? allowedContentTypes
+    : ALLOWED_CONTENT_TYPES;
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -171,7 +194,7 @@ function fetchOnce(parsedUrl, { timeoutMs, maxBytes, method = 'GET' }) {
           return;
         }
 
-        if (!contentTypeAllowed(contentType)) {
+        if (!contentTypeAllowed(contentType, contentTypes)) {
           res.resume();
           settle(reject, new Error(`Unsupported Content-Type: ${contentType || 'unknown'}`));
           return;
@@ -252,7 +275,12 @@ async function safeFetchText(url, options = {}) {
     const parsed = assertSafeUrl(current);
     await resolveAndAssertPublic(parsed.hostname);
 
-    const result = await fetchOnce(parsed, { timeoutMs, maxBytes });
+    const result = await fetchOnce(parsed, {
+      timeoutMs,
+      maxBytes,
+      allowedContentTypes: options.allowedContentTypes,
+      accept: options.accept,
+    });
     if (result.kind === 'body') {
       return {
         url: result.finalUrl,

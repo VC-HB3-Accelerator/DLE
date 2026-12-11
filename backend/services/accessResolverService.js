@@ -158,13 +158,13 @@ async function lookupEmailRules(primaryEmail) {
   return { emailRole: ROLES.USER, domainAdmin: false, domain: null };
 }
 
-async function resolveTokenRole(userId) {
+async function resolveTokenRole(userId, { fresh = false } = {}) {
   const wallet = await getLinkedWallet(userId);
   if (!wallet) {
     return { tokenRole: ROLES.USER, hasWallet: false, wallet: null, accessLevel: null };
   }
   const authService = require('./auth-service');
-  const accessLevel = await authService.getUserAccessLevel(wallet);
+  const accessLevel = await authService.getUserAccessLevel(wallet, { fresh });
   const tokenRole = normalizeRole(accessLevel?.level || ROLES.USER);
   return { tokenRole, hasWallet: true, wallet, accessLevel };
 }
@@ -179,10 +179,12 @@ async function hasDomainViewPermission(role) {
 
 /**
  * @param {number|null|undefined} userId
+ * @param {{ fresh?: boolean }} [options] fresh — обойти кэш balanceOf (мутации / recompute)
  * @returns {Promise<object>}
  */
-async function resolveAccess(userId) {
+async function resolveAccess(userId, options = {}) {
   await ensureTables();
+  const fresh = options.fresh === true;
 
   if (!userId) {
     return {
@@ -196,7 +198,7 @@ async function resolveAccess(userId) {
     };
   }
 
-  const { tokenRole, hasWallet } = await resolveTokenRole(userId);
+  const { tokenRole, hasWallet } = await resolveTokenRole(userId, { fresh });
   const primaryEmail = await identityService.getPrimaryIdentityValue(userId, 'email');
   const emailRules = await lookupEmailRules(primaryEmail);
   const domain = emailRules.domain;
@@ -250,7 +252,8 @@ async function resolveAccess(userId) {
  */
 async function recompute(userId) {
   if (!userId) return resolveAccess(null);
-  const access = await resolveAccess(userId);
+  // Пересчёт роли в БД — всегда свежий баланс
+  const access = await resolveAccess(userId, { fresh: true });
   try {
     const { rows } = await db.getQuery()(
       `UPDATE users SET role = $1 WHERE id = $2 RETURNING id, role`,
@@ -494,7 +497,7 @@ function parseProfileOwnerId(raw) {
  * own + чужой :id → 403 (даже при импорте); public лента/магазин этим helper не пользуются.
  * @returns {Promise<{ ok: boolean, status?: number, error?: string, profileId: number|null, access: object|null }>}
  */
-async function assertCanAccessProfileOwnedData(viewerUserId, profileIdRaw) {
+async function assertCanAccessProfileOwnedData(viewerUserId, profileIdRaw, options = {}) {
   const profileId = parseProfileOwnerId(profileIdRaw);
   if (!profileId) {
     return { ok: false, status: 400, error: 'Invalid owner', profileId: null, access: null };
@@ -502,7 +505,7 @@ async function assertCanAccessProfileOwnedData(viewerUserId, profileIdRaw) {
   if (!viewerUserId) {
     return { ok: false, status: 401, error: 'Unauthorized', profileId, access: null };
   }
-  const access = await resolveAccess(viewerUserId);
+  const access = await resolveAccess(viewerUserId, { fresh: options.fresh === true });
   if (!access || access.dataScope === 'none') {
     return { ok: false, status: 403, error: 'Forbidden', profileId, access };
   }

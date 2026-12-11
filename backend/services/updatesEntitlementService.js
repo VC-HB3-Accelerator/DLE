@@ -96,22 +96,31 @@ async function buildNetworkMap() {
 }
 
 async function resolveTreasuryAddress(dleContract, chainId) {
-  const rpcUrl = await rpcProviderService.getRpcUrlByChainId(chainId);
-  if (!rpcUrl) {
+  const rpcUrls = await rpcProviderService.getRpcUrlsByChainId(chainId);
+  if (!rpcUrls.length) {
     const err = new Error(`RPC URL missing for chainId ${chainId}`);
     err.code = 'rpc_error';
     throw err;
   }
 
   return withRetries(async () => {
-    const provider = createProvider(rpcUrl);
-    const dle = new ethers.Contract(dleContract, DLE_ABI, provider);
-    const slot = await withTimeout(
-      resolveBookSlot(dle, 'treasury'),
-      RPC_TIMEOUT_MS,
-      'getModuleAddress'
+    return rpcProviderService.withRpcFailover(
+      { chainId, rpcUrls },
+      async (rpcUrl) => {
+        const provider = createProvider(rpcUrl);
+        try {
+          const dle = new ethers.Contract(dleContract, DLE_ABI, provider);
+          const slot = await withTimeout(
+            resolveBookSlot(dle, 'treasury'),
+            RPC_TIMEOUT_MS,
+            'getModuleAddress'
+          );
+          return String(slot.moduleAddress);
+        } finally {
+          if (typeof provider.destroy === 'function') provider.destroy();
+        }
+      }
     );
-    return String(slot.moduleAddress);
   });
 }
 
@@ -126,20 +135,29 @@ function parseMinBalanceWei(minBalance) {
 }
 
 async function readTokenBalance(tokenAddress, holder, chainId) {
-  const rpcUrl = await rpcProviderService.getRpcUrlByChainId(chainId);
-  if (!rpcUrl) {
+  const rpcUrls = await rpcProviderService.getRpcUrlsByChainId(chainId);
+  if (!rpcUrls.length) {
     const err = new Error(`RPC URL missing for chainId ${chainId}`);
     err.code = 'rpc_error';
     throw err;
   }
 
   return withRetries(async () => {
-    const provider = createProvider(rpcUrl);
-    const token = new ethers.Contract(tokenAddress, ERC20_ABI, provider);
-    const balance = await withTimeout(
-      token.balanceOf(holder),
-      RPC_TIMEOUT_MS,
-      'balanceOf'
+    const balance = await rpcProviderService.withRpcFailover(
+      { chainId, rpcUrls },
+      async (rpcUrl) => {
+        const provider = createProvider(rpcUrl);
+        try {
+          const token = new ethers.Contract(tokenAddress, ERC20_ABI, provider);
+          return await withTimeout(
+            token.balanceOf(holder),
+            RPC_TIMEOUT_MS,
+            'balanceOf'
+          );
+        } finally {
+          if (typeof provider.destroy === 'function') provider.destroy();
+        }
+      }
     );
     return BigInt(balance.toString());
   });

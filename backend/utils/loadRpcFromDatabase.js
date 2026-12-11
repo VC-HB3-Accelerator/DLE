@@ -4,6 +4,7 @@
  */
 
 // Убрано - не нужен для загрузки RPC
+const { rpcUrlForLog } = require('./rpcUrlForLog');
 
 /**
  * Загружает RPC URL из базы данных и устанавливает их в переменные окружения
@@ -37,39 +38,39 @@ async function loadRpcFromDatabase() {
       switch (chainId) {
         case 1: // Ethereum Mainnet
           process.env.MAINNET_RPC_URL = rpcUrl;
-          console.log(`[RPC Loader] Установлен MAINNET_RPC_URL: ${rpcUrl}`);
+          console.log(`[RPC Loader] Установлен MAINNET_RPC_URL: ${rpcUrlForLog(rpcUrl)}`);
           break;
         case 11155111: // Sepolia
           process.env.SEPOLIA_RPC_URL = rpcUrl;
-          console.log(`[RPC Loader] Установлен SEPOLIA_RPC_URL: ${rpcUrl}`);
+          console.log(`[RPC Loader] Установлен SEPOLIA_RPC_URL: ${rpcUrlForLog(rpcUrl)}`);
           break;
         case 17000: // Holesky
           process.env.HOLESKY_RPC_URL = rpcUrl;
-          console.log(`[RPC Loader] Установлен HOLESKY_RPC_URL: ${rpcUrl}`);
+          console.log(`[RPC Loader] Установлен HOLESKY_RPC_URL: ${rpcUrlForLog(rpcUrl)}`);
           break;
         case 421614: // Arbitrum Sepolia
           process.env.ARBITRUM_SEPOLIA_RPC_URL = rpcUrl;
-          console.log(`[RPC Loader] Установлен ARBITRUM_SEPOLIA_RPC_URL: ${rpcUrl}`);
+          console.log(`[RPC Loader] Установлен ARBITRUM_SEPOLIA_RPC_URL: ${rpcUrlForLog(rpcUrl)}`);
           break;
         case 84532: // Base Sepolia
           process.env.BASE_SEPOLIA_RPC_URL = rpcUrl;
-          console.log(`[RPC Loader] Установлен BASE_SEPOLIA_RPC_URL: ${rpcUrl}`);
+          console.log(`[RPC Loader] Установлен BASE_SEPOLIA_RPC_URL: ${rpcUrlForLog(rpcUrl)}`);
           break;
         case 42161: // Arbitrum One
           process.env.ARBITRUM_ONE_RPC_URL = rpcUrl;
-          console.log(`[RPC Loader] Установлен ARBITRUM_ONE_RPC_URL: ${rpcUrl}`);
+          console.log(`[RPC Loader] Установлен ARBITRUM_ONE_RPC_URL: ${rpcUrlForLog(rpcUrl)}`);
           break;
         case 8453: // Base
           process.env.BASE_RPC_URL = rpcUrl;
-          console.log(`[RPC Loader] Установлен BASE_RPC_URL: ${rpcUrl}`);
+          console.log(`[RPC Loader] Установлен BASE_RPC_URL: ${rpcUrlForLog(rpcUrl)}`);
           break;
         case 137: // Polygon
           process.env.POLYGON_RPC_URL = rpcUrl;
-          console.log(`[RPC Loader] Установлен POLYGON_RPC_URL: ${rpcUrl}`);
+          console.log(`[RPC Loader] Установлен POLYGON_RPC_URL: ${rpcUrlForLog(rpcUrl)}`);
           break;
         case 56: // BSC
           process.env.BSC_RPC_URL = rpcUrl;
-          console.log(`[RPC Loader] Установлен BSC_RPC_URL: ${rpcUrl}`);
+          console.log(`[RPC Loader] Установлен BSC_RPC_URL: ${rpcUrlForLog(rpcUrl)}`);
           break;
         default:
           console.log(`[RPC Loader] Неизвестный chain_id ${chainId}, пропускаем`);

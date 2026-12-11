@@ -25,8 +25,13 @@ async function getUserRole(req) {
   }
 
   try {
+    // Уже посчитали в этом запросе (requirePermission / loadViewerAccess) — не второй вызов
+    if (req.viewerAccess?.role) {
+      return req.viewerAccess.role || 'user';
+    }
     const accessResolver = require('../services/accessResolverService');
-    const access = await accessResolver.resolveAccess(userId);
+    const access = await accessResolver.resolveAccess(userId, { fresh: requestWantsFreshAccess(req) });
+    req.viewerAccess = access;
     return access.role || 'user';
   } catch (error) {
     logger.error('[Permissions] Error getting user role:', error);
@@ -116,11 +121,16 @@ function attachPermissionChecker(req, res, next) {
   });
 }
 
+function requestWantsFreshAccess(req) {
+  const method = String(req?.method || 'GET').toUpperCase();
+  return method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+}
+
 async function loadViewerAccess(req) {
   const userId = req.session?.userId || req.user?.id;
   if (!userId) return null;
   const accessResolver = require('../services/accessResolverService');
-  return accessResolver.resolveAccess(userId);
+  return accessResolver.resolveAccess(userId, { fresh: requestWantsFreshAccess(req) });
 }
 
 function requireViewerAccess() {

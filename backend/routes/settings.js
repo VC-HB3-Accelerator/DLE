@@ -281,15 +281,21 @@ router.get('/rpc', async (req, res, next) => {
       // Для админов возвращаем полные данные
       res.json({ success: true, data: rpcConfigs });
     } else {
-      // Для обычных пользователей и гостей возвращаем ограниченные данные для ОТОБРАЖЕНИЯ,
-      // но с полными данными для функциональности (тестирование RPC)
-      const limitedConfigs = rpcConfigs.map(config => ({
-        network_id: config.network_id,
-        rpc_url: config.rpc_url, // Передаем реальный URL для функциональности
-        rpc_url_display: 'Скрыто', // Для отображения в UI
-        chain_id: config.chain_id,
-        _isLimited: true
-      }));
+      // Для не-админов и гостей приватный RPC URL (с ключом провайдера) не отдаём:
+      // только публичный запасной адрес для сети, если он есть.
+      const limitedConfigs = rpcConfigs.map((config) => {
+        const publicRpcUrl = rpcProviderService.getPublicRpcFallback(config.chain_id);
+        return {
+          network_id: config.network_id,
+          rpc_url: publicRpcUrl,
+          rpc_url_display: publicRpcUrl || 'Публичный RPC не настроен',
+          chain_id: config.chain_id,
+          name: config.name,
+          description: config.description,
+          _isLimited: true,
+          rpc_source: publicRpcUrl ? 'public_fallback' : 'unavailable',
+        };
+      });
       res.json({ success: true, data: limitedConfigs });
     }
   } catch (error) {
@@ -310,15 +316,27 @@ router.post('/rpc', requireAuth, requirePermission(PERMISSIONS.MANAGE_SETTINGS),
       await rpcProviderService.saveAllRpcProviders(rpcConfigs);
       return res.json({ success: true, message: 'RPC провайдеры успешно сохранены (bulk)' });
     }
-    // Иначе — одиночный режим (старый)
+    // Иначе — одиночный режим (поддерживает несколько разных RPC URL на одну сеть)
     const { networkId, rpcUrl, chainId } = req.body;
     if (!networkId || !rpcUrl) {
       return res.status(400).json({ success: false, error: 'networkId и rpcUrl обязательны' });
     }
-    await rpcProviderService.upsertRpcProvider({ networkId, rpcUrl, chainId });
+    await rpcProviderService.addRpcProvider({ networkId, rpcUrl, chainId });
     res.json({ success: true, message: 'RPC провайдер сохранён' });
   } catch (error) {
     logger.error('Ошибка при сохранении RPC:', error);
+    next(error);
+  }
+});
+
+// Удаление одного RPC по id строки (когда у одной сети несколько RPC URL)
+router.delete('/rpc/id/:id', requireAuth, requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    await rpcProviderService.deleteRpcProviderById(id);
+    res.json({ success: true, message: 'RPC провайдер удалён' });
+  } catch (error) {
+    logger.error('Ошибка при удалении RPC по id:', error);
     next(error);
   }
 });
@@ -370,6 +388,7 @@ router.post('/auth-tokens', requireAuth, requirePermission(PERMISSIONS.MANAGE_SE
     
     // После сохранения токенов перепроверяем баланс ВСЕХ авторизованных пользователей
     const authService = require('../services/auth-service');
+    authService.clearAccessLevelCache();
     try {
       await authService.recheckAllUsersAdminStatus();
       logger.info('Балансы всех пользователей перепроверены после сохранения токенов');
@@ -417,6 +436,7 @@ router.post('/auth-token', requireAuth, requirePermission(PERMISSIONS.MANAGE_SET
     
     // После добавления токена перепроверяем баланс ВСЕХ авторизованных пользователей
     const authService = require('../services/auth-service');
+    authService.clearAccessLevelCache();
     try {
       await authService.recheckAllUsersAdminStatus();
       logger.info('Балансы всех пользователей перепроверены после добавления токена');
@@ -450,6 +470,7 @@ router.delete('/auth-token/:address/:network', requireAuth, requirePermission(PE
     }
 
     const authService = require('../services/auth-service');
+    authService.clearAccessLevelCache();
     try {
       await authService.recheckAllUsersAdminStatus();
       logger.info('Балансы всех пользователей перепроверены после удаления токена');

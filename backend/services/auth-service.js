@@ -30,8 +30,30 @@ const { broadcastContactsUpdate } = require('../wsHub');
 
 const ERC20_ABI = ['function balanceOf(address owner) view returns (uint256)'];
 
+/** Короткий кэш balanceOf (UX) + single-flight. Мутации — { fresh: true }. */
+const ACCESS_LEVEL_CACHE_TTL_MS = Number(process.env.ACCESS_LEVEL_CACHE_TTL_MS || 4 * 60 * 1000);
+const accessLevelCache = new Map(); // addressLower → { at, value }
+const accessLevelInflight = new Map(); // addressLower → Promise
+
+function normalizeWalletKey(address) {
+  try {
+    return ethers.getAddress(String(address || '')).toLowerCase();
+  } catch {
+    return String(address || '').trim().toLowerCase();
+  }
+}
+
 class AuthService {
   constructor() {}
+
+  /** Сброс кэша баланса (после смены auth_tokens / тестов). */
+  clearAccessLevelCache(address = null) {
+    if (!address) {
+      accessLevelCache.clear();
+      return;
+    }
+    accessLevelCache.delete(normalizeWalletKey(address));
+  }
 
   // Проверка подписи SIWE
   // Используем SiweMessage для правильной проверки SIWE подписей
@@ -556,15 +578,49 @@ class AuthService {
 
 
   /**
-   * Определяет уровень доступа пользователя на основе количества токенов
+   * Определяет уровень доступа пользователя на основе количества токенов.
+   * Кэш 4 минуты + склейка параллельных запросов; { fresh: true } — без кэша (мутации, вход).
    * @param {string} address - Адрес кошелька
+   * @param {{ fresh?: boolean }} [options]
    * @returns {Promise<{level: string, tokenCount: number, hasAccess: boolean}>}
    */
-  async getUserAccessLevel(address) {
+  async getUserAccessLevel(address, options = {}) {
     if (!address) {
       return { level: ROLES.USER, tokenCount: 0, hasAccess: false };
     }
 
+    const fresh = options.fresh === true;
+    const key = normalizeWalletKey(address);
+    if (!fresh) {
+      const hit = accessLevelCache.get(key);
+      if (hit && Date.now() - hit.at < ACCESS_LEVEL_CACHE_TTL_MS) {
+        return hit.value;
+      }
+      const pending = accessLevelInflight.get(key);
+      if (pending) return pending;
+    } else {
+      // Не ждать чужой inflight: нужен именно новый balanceOf
+      accessLevelCache.delete(key);
+    }
+
+    const compute = this._fetchUserAccessLevel(address).then((value) => {
+      accessLevelCache.set(key, { at: Date.now(), value });
+      return value;
+    });
+
+    if (!fresh) {
+      accessLevelInflight.set(key, compute);
+      compute
+        .finally(() => {
+          if (accessLevelInflight.get(key) === compute) accessLevelInflight.delete(key);
+        })
+        .catch(() => {});
+    }
+    return compute;
+  }
+
+  /** Прямой расчёт уровня по балансам всех токенов из auth_tokens (без кэша). */
+  async _fetchUserAccessLevel(address) {
     logger.info(`Checking access level for address: ${address}`);
 
     try {
@@ -600,25 +656,32 @@ class AuthService {
       const tokenBalances = [];
 
       for (const token of tokens) {
-        const resolved = await rpcService.resolveRpcForNetwork(token.network);
+        const resolved = await rpcService.resolveRpcUrlsForNetwork(token.network);
         const chainId = resolved.chainId;
-        const rpcUrl = resolved.rpcUrl;
-        if (!rpcUrl) {
+        const rpcUrls = resolved.rpcUrls || [];
+        if (!rpcUrls.length) {
           logger.warn(`[getUserAccessLevel] Нет RPC для сети: ${token.network}`);
           continue;
         }
         
         try {
-          const provider = new ethers.JsonRpcProvider(rpcUrl);
-          const tokenContract = new ethers.Contract(token.address, ERC20_ABI, provider);
-          
-          // Получаем баланс с таймаутом
-          const balancePromise = tokenContract.balanceOf(address);
-          const timeoutPromise = new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('Timeout')), 5000) // Увеличиваем таймаут до 5 секунд
+          // Получаем баланс с таймаутом и переключением на следующий RPC при сетевой ошибке
+          const rawBalance = await rpcService.withRpcFailover(
+            { chainId, rpcUrls },
+            async (rpcUrl) => {
+              const provider = new ethers.JsonRpcProvider(rpcUrl);
+              try {
+                const tokenContract = new ethers.Contract(token.address, ERC20_ABI, provider);
+                const balancePromise = tokenContract.balanceOf(address);
+                const timeoutPromise = new Promise((_, reject) =>
+                  setTimeout(() => reject(new Error('Timeout')), 5000)
+                );
+                return await Promise.race([balancePromise, timeoutPromise]);
+              } finally {
+                if (typeof provider.destroy === 'function') provider.destroy();
+              }
+            }
           );
-          
-          const rawBalance = await Promise.race([balancePromise, timeoutPromise]);
           const balance = ethers.formatUnits(rawBalance, 18);
           
           tokenBalances.push({

@@ -11,6 +11,7 @@
  */
 
 const encryptedDb = require('./encryptedDatabaseService');
+const { rpcUrlForLog } = require('../utils/rpcUrlForLog');
 
 function normalizeNetworkId(networkId) {
   if (!networkId || typeof networkId !== 'string') return networkId;
@@ -61,8 +62,39 @@ async function upsertRpcProvider(cfg) {
   }
 }
 
+async function addRpcProvider(cfg) {
+  const normId = normalizeNetworkId(cfg.networkId);
+  const url = String(cfg.rpcUrl || '').trim();
+  const chainId = cfg.chainId || expectedChainIdForNetworkId(normId) || null;
+  const all = (await getAllRpcProviders()) || [];
+  const exact = all.find(
+    (p) => normalizeNetworkId(p.network_id) === normId && String(p.rpc_url || '').trim() === url
+  );
+  if (exact && exact.id != null) {
+    await encryptedDb.saveData('rpc_providers', {
+      rpc_url: url,
+      chain_id: chainId
+    }, { id: exact.id });
+    return exact.id;
+  }
+  await encryptedDb.saveData('rpc_providers', {
+    network_id: normId,
+    rpc_url: url,
+    chain_id: chainId
+  });
+  return null;
+}
+
 async function deleteRpcProvider(networkId) {
   await encryptedDb.deleteData('rpc_providers', { network_id: networkId });
+}
+
+async function deleteRpcProviderById(id) {
+  const numId = Number(id);
+  if (!Number.isInteger(numId) || numId <= 0) {
+    throw new Error('Некорректный ID RPC провайдера');
+  }
+  await encryptedDb.deleteData('rpc_providers', { id: numId });
 }
 
 async function resolveRpcForNetwork(network) {
@@ -114,22 +146,172 @@ function providersForChain(all, chainId) {
   return (all || []).filter((p) => Number(p.chain_id) === cid && p.rpc_url);
 }
 
-async function getRpcUrlByChainId(chainId) {
+/** chainId → последний удачный RPC (чтобы не платить timeout на мёртвом #1 каждый раз). */
+const preferredRpcByChain = new Map();
+const PREFERRED_RPC_TTL_MS = 5 * 60 * 1000;
+
+function rememberPreferredRpc(chainId, rpcUrl) {
   const cid = Number(chainId);
+  if (!Number.isInteger(cid) || cid <= 0 || !rpcUrl) return;
+  preferredRpcByChain.set(cid, { url: String(rpcUrl), until: Date.now() + PREFERRED_RPC_TTL_MS });
+}
+
+function orderRpcUrls(chainId, urls) {
+  const list = [...new Set((urls || []).filter(Boolean).map(String))];
+  if (list.length <= 1) return list;
+  const cid = Number(chainId);
+  const pref = Number.isInteger(cid) ? preferredRpcByChain.get(cid) : null;
+  if (!pref || pref.until <= Date.now() || !list.includes(pref.url)) return list;
+  return [pref.url, ...list.filter((u) => u !== pref.url)];
+}
+
+function uniqueRpcUrls(providers) {
+  const out = [];
+  const seen = new Set();
+  for (const p of providers || []) {
+    const url = p && p.rpc_url ? String(p.rpc_url).trim() : '';
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    out.push(url);
+  }
+  return out;
+}
+
+function collectRpcErrorText(error) {
+  const parts = [];
+  let cur = error;
+  for (let depth = 0; cur && depth < 5; depth += 1) {
+    if (typeof cur === 'string') {
+      parts.push(cur);
+      break;
+    }
+    if (cur.code) parts.push(String(cur.code));
+    if (cur.shortMessage) parts.push(String(cur.shortMessage));
+    if (cur.message) parts.push(String(cur.message));
+    cur = cur.cause;
+  }
+  return parts.join(' ').toLowerCase();
+}
+
+function isRetryableRpcError(error) {
+  const msg = collectRpcErrorText(error);
+  if (!msg) return false;
+  return (
+    msg.includes('timeout')
+    || msg.includes('timed out')
+    || msg.includes('fetch failed')
+    || msg.includes('bad port')
+    || msg.includes('econnrefused')
+    || msg.includes('enotfound')
+    || msg.includes('etimedout')
+    || msg.includes('econnreset')
+    || msg.includes('eai_again')
+    || msg.includes('und_err_connect')
+    || msg.includes('network')
+    || msg.includes('503')
+    || msg.includes('502')
+    || msg.includes('429')
+    || msg.includes('bad response')
+    || msg.includes('server error')
+  );
+}
+
+/**
+ * Все RPC URL из БД для chain_id (порядок как в БД, без дублей).
+ * Публичные адреса сюда не добавляются: без своей записи сеть не настроена.
+ * @returns {Promise<string[]>}
+ */
+async function getRpcUrlsByChainId(chainId) {
+  const cid = Number(chainId);
+  if (!Number.isInteger(cid) || cid <= 0) return [];
   const all = (await getAllRpcProviders()) || [];
   const matched = providersForChain(all, cid);
+  return orderRpcUrls(cid, uniqueRpcUrls(matched));
+}
+
+async function getRpcUrlByChainId(chainId) {
+  const cid = Number(chainId);
+  const urls = await getRpcUrlsByChainId(cid);
   console.log(
-    `[RPC Service] Поиск RPC URL для chain_id: ${chainId}; в БД провайдеров: ${all.length}, для этой сети: ${matched.length}`
+    `[RPC Service] Поиск RPC URL для chain_id: ${chainId}; кандидатов: ${urls.length}`
   );
-  if (!Number.isInteger(cid) || cid <= 0) {
-    return null;
-  }
-  if (matched.length > 0) {
-    console.log(`[RPC Service] Берём RPC URL #1 из ${matched.length} для chain_id ${cid}`);
-    return matched[0].rpc_url;
+  if (urls.length > 0) {
+    console.log(`[RPC Service] Берём RPC URL #1 из ${urls.length} для chain_id ${cid}`);
+    return urls[0];
   }
   console.log(`[RPC Service] RPC URL для chain_id ${cid} не найден`);
   return null;
+}
+
+/**
+ * Несколько URL для сети токена (по network_id и/или chain_id той же сети).
+ * @returns {Promise<{ rpcUrls: string[], chainId: number|null, networkId: string|null }>}
+ */
+async function resolveRpcUrlsForNetwork(network) {
+  const single = await resolveRpcForNetwork(network);
+  const cid = single.chainId != null ? Number(single.chainId) : null;
+  let urls = [];
+  if (Number.isInteger(cid) && cid > 0) {
+    urls = await getRpcUrlsByChainId(cid);
+  }
+  if (single.rpcUrl && !urls.includes(single.rpcUrl)) {
+    urls = [single.rpcUrl, ...urls];
+  }
+  return {
+    rpcUrls: orderRpcUrls(cid, urls),
+    chainId: Number.isInteger(cid) && cid > 0 ? cid : null,
+    networkId: single.networkId || null,
+  };
+}
+
+/**
+ * Выполнить fn(rpcUrl) по списку URL; при timeout/сети — следующий; удачный URL кэшируется.
+ * @template T
+ * @param {{ chainId?: number|null, network?: string|null, rpcUrls?: string[] }} opts
+ * @param {(rpcUrl: string) => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+async function withRpcFailover(opts, fn) {
+  let chainId = opts && opts.chainId != null ? Number(opts.chainId) : null;
+  if (!Number.isInteger(chainId) || chainId <= 0) chainId = null;
+  let urls = Array.isArray(opts && opts.rpcUrls) ? opts.rpcUrls.filter(Boolean) : [];
+
+  if (!urls.length && opts && opts.network) {
+    const resolved = await resolveRpcUrlsForNetwork(opts.network);
+    urls = resolved.rpcUrls || [];
+    if (!chainId && resolved.chainId) chainId = resolved.chainId;
+  }
+  if (!urls.length && chainId) {
+    urls = await getRpcUrlsByChainId(chainId);
+  }
+  urls = orderRpcUrls(chainId, urls);
+  if (!urls.length) {
+    throw new Error(chainId ? `RPC URL missing for chainId ${chainId}` : 'RPC URL missing');
+  }
+
+  let lastError = null;
+  for (let i = 0; i < urls.length; i += 1) {
+    const rpcUrl = urls[i];
+    try {
+      const result = await fn(rpcUrl);
+      rememberPreferredRpc(chainId, rpcUrl);
+      if (i > 0) {
+        console.warn(
+          `[RPC Service] failover ok chain=${chainId || '?'} after ${i} fail(s) → ${rpcUrlForLog(rpcUrl)}`
+        );
+      }
+      return result;
+    } catch (error) {
+      lastError = error;
+      const retry = i < urls.length - 1 && isRetryableRpcError(error);
+      console.warn(
+        `[RPC Service] RPC fail chain=${chainId || '?'} url=${rpcUrlForLog(rpcUrl)}: ${error.message || error}`
+        + (retry ? ' → next' : '')
+      );
+      if (!retry) throw error;
+    }
+  }
+  throw lastError || new Error('RPC failover exhausted');
 }
 
 /** Совпадает с useBlockchainNetworks.js / dleAttachService NETWORK_CHAIN_FALLBACK. */
@@ -161,6 +343,29 @@ const EXPECTED_CHAIN_BY_NETWORK_ID = {
   localhost: 31337,
   ganache: 1337,
 };
+
+const PUBLIC_RPC_BY_CHAIN_ID = Object.freeze({
+  1: 'https://ethereum.publicnode.com',
+  10: 'https://mainnet.optimism.io',
+  25: 'https://evm.cronos.org',
+  56: 'https://bsc-dataseed.binance.org',
+  100: 'https://rpc.gnosischain.com',
+  137: 'https://polygon-bor-rpc.publicnode.com',
+  250: 'https://rpcapi.fantom.network',
+  8453: 'https://mainnet.base.org',
+  42161: 'https://arb1.arbitrum.io/rpc',
+  42220: 'https://forno.celo.org',
+  43114: 'https://api.avax.network/ext/bc/C/rpc',
+  17000: 'https://ethereum-holesky.publicnode.com',
+  84532: 'https://sepolia.base.org',
+  421614: 'https://sepolia-rollup.arbitrum.io/rpc',
+  11155111: 'https://ethereum-sepolia-rpc.publicnode.com',
+});
+
+function getPublicRpcFallback(chainId) {
+  const cid = Number(chainId);
+  return Number.isInteger(cid) ? PUBLIC_RPC_BY_CHAIN_ID[cid] || null : null;
+}
 
 function expectedChainIdForNetworkId(networkId) {
   const key = normalizeNetworkId(String(networkId || ''));
@@ -234,13 +439,20 @@ module.exports = {
   getAllRpcProviders,
   saveAllRpcProviders,
   upsertRpcProvider,
+  addRpcProvider,
   deleteRpcProvider,
+  deleteRpcProviderById,
   getRpcUrlByNetworkId,
   getRpcUrlByChainId,
+  getRpcUrlsByChainId,
   getVerifiedRpcUrlByChainId,
+  getPublicRpcFallback,
   expectedChainIdForNetworkId,
   RpcChainMismatchError,
   resolveRpcForNetwork,
+  resolveRpcUrlsForNetwork,
+  withRpcFailover,
+  isRetryableRpcError,
   getEtherscanApiUrlByChainId,
   normalizeNetworkId,
 }; 

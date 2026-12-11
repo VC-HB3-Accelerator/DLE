@@ -94,6 +94,7 @@ async function loadSettings() {
     const rpcResponse = await api.get('/settings/rpc');
     if (rpcResponse.data?.success) {
       securitySettings.rpcConfigs = (rpcResponse.data.data || []).map((rpc) => ({
+        id: rpc.id,
         networkId: rpc.network_id,
         rpcUrl: rpc.rpc_url,
         rpcUrlDisplay: rpc.rpc_url_display,

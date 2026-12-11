@@ -11,19 +11,6 @@
       'catalog-filters--toolbar': hideLabels,
     }"
   >
-    <div v-if="hintVisible" class="catalog-filters__hint" role="status">
-      <p class="catalog-filters__hint-text">{{ t('catalogFilters.cascadeHint') }}</p>
-      <button
-        type="button"
-        class="catalog-filters__hint-close"
-        :title="t('catalogFilters.cascadeHintClose')"
-        :aria-label="t('catalogFilters.cascadeHintClose')"
-        @click="dismissHint"
-      >
-        ×
-      </button>
-    </div>
-
     <div class="catalog-filters__bar">
       <label v-if="modelValue?.section && loading" class="catalog-filters__field">
         <span v-if="!hideLabels" class="catalog-filters__label">{{ t('common.loading') }}</span>
@@ -129,23 +116,12 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'change']);
 
 const { t, locale } = useI18n();
-const HINT_STORAGE_KEY = 'catalog-filters-cascade-hint-dismissed';
 const loading = ref(false);
 const filtersReady = ref(false);
 const sections = ref([]);
 const filters = ref([]);
 const filterLinks = ref({});
 const activeSectionMeta = ref(null);
-const hintVisible = ref(true);
-
-function dismissHint() {
-  hintVisible.value = false;
-  try {
-    localStorage.setItem(HINT_STORAGE_KEY, '1');
-  } catch {
-    /* ignore */
-  }
-}
 
 const selection = computed(() => props.modelValue || emptyCatalogSelection());
 
@@ -292,11 +268,6 @@ async function load() {
 
 watch(() => selection.value.section, () => load());
 onMounted(() => {
-  try {
-    if (localStorage.getItem(HINT_STORAGE_KEY) === '1') hintVisible.value = false;
-  } catch {
-    /* ignore */
-  }
   load();
 });
 </script>
@@ -312,44 +283,6 @@ onMounted(() => {
 }
 .catalog-filters--toolbar {
   flex: 1 1 auto;
-}
-.catalog-filters__hint {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  width: 100%;
-  box-sizing: border-box;
-  padding: 10px 12px;
-  border: 1px solid var(--color-border, #d1d5db);
-  border-radius: var(--radius-lg, 8px);
-  background: color-mix(in srgb, var(--color-light, #f3f4f6) 70%, white);
-  color: var(--color-dark, #111);
-}
-.catalog-filters__hint-text {
-  flex: 1 1 auto;
-  min-width: 0;
-  margin: 0;
-  font-size: var(--font-size-sm);
-  line-height: 1.4;
-}
-.catalog-filters__hint-close {
-  flex: 0 0 auto;
-  width: 28px;
-  height: 28px;
-  margin: -2px -4px 0 0;
-  padding: 0;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: inherit;
-  font-size: 1.35rem;
-  line-height: 1;
-  cursor: pointer;
-  opacity: 0.7;
-}
-.catalog-filters__hint-close:hover {
-  opacity: 1;
-  background: color-mix(in srgb, var(--color-dark, #111) 8%, transparent);
 }
 .catalog-filters__bar {
   display: flex;

@@ -280,7 +280,7 @@ class EmailAuth {
         if (linkedWallet && linkedWallet.provider_id) {
           logger.info(`[checkEmailVerification] Found linked wallet ${linkedWallet.provider_id} for user ${finalUserId}. Checking user role...`);
           const authService = require('./auth-service');
-          const userAccessLevel = await authService.getUserAccessLevel(linkedWallet.provider_id);
+          const userAccessLevel = await authService.getUserAccessLevel(linkedWallet.provider_id, { fresh: true });
           const { ROLES } = require('/app/shared/permissions');
           // Используем роль из userAccessLevel, которая уже правильно определена с учетом порогов
           userRole = userAccessLevel.level;

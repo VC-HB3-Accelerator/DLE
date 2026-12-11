@@ -12,6 +12,7 @@ const { PERMISSIONS, hasPermission } = require('../shared/permissions');
 const store = require('../services/storeService');
 const storeV2 = require('../services/storeSectionsCheckout');
 const storeReviews = require('../services/storeReviewsService');
+const storeExternal = require('../services/storeExternalSourcesService');
 
 function sendError(res, error) {
   const status = error.status || 500;
@@ -95,7 +96,7 @@ router.post('/resolve-token', requireAuth, requirePermission(PERMISSIONS.MANAGE_
 router.get('/catalog', async (req, res) => {
   try {
     const reserved = new Set([
-      'section_id', 'section', 'slug', 'catalog_section', 'owner', 'created_by',
+      'section_id', 'section', 'slug', 'catalog_section', 'owner', 'created_by', 'include_external',
     ]);
     const facets = {};
     if (req.query.catalog_section) facets.section = req.query.catalog_section;
@@ -111,7 +112,21 @@ router.get('/catalog', async (req, res) => {
       facets,
       createdBy: req.query.owner || req.query.created_by || null,
     });
-    res.json({ products });
+    // внешние витрины показываем только в общем каталоге (без фильтров раздела/фасетов/владельца)
+    // include_external=0 — служебный режим: так источник отдаёт только свои карточки (без рекурсии)
+    const hasLocalFilters = Object.keys(facets).length > 0
+      || Boolean(req.query.section_id || req.query.section || req.query.slug
+        || req.query.owner || req.query.created_by);
+    let out = products;
+    if (req.query.include_external !== '0' && !hasLocalFilters) {
+      try {
+        const external = await storeExternal.listPublicExternalProducts();
+        out = [...products, ...external];
+      } catch (extErr) {
+        logger.warn('[store] external catalog skipped:', extErr.message);
+      }
+    }
+    res.json({ products: out });
   } catch (error) {
     sendError(res, error);
   }
@@ -128,6 +143,51 @@ router.get('/catalog/:id', async (req, res) => {
       console.warn('[store] recordProductView:', viewErr.message);
     }
     res.json({ product });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+// --- внешние витрины (этап 1): подключение чужого DLE-магазина, см. TZ_STORE_EXTERNAL_SOURCES ---
+router.get('/external-sources', requireAuth, requirePermission(PERMISSIONS.MANAGE_LEGAL_DOCS), async (req, res) => {
+  try {
+    const sources = await storeExternal.listSourcesForEditor();
+    res.json({ sources });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+router.post('/external-sources', requireAuth, requirePermission(PERMISSIONS.MANAGE_LEGAL_DOCS), async (req, res) => {
+  try {
+    const source = await storeExternal.createSource(req.body || {}, { ownHost: req.get('host') });
+    res.status(201).json({ source });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+router.patch('/external-sources/:id', requireAuth, requirePermission(PERMISSIONS.MANAGE_LEGAL_DOCS), async (req, res) => {
+  try {
+    const source = await storeExternal.updateSource(req.params.id, req.body || {});
+    res.json({ source });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+router.post('/external-sources/:id/sync', requireAuth, requirePermission(PERMISSIONS.MANAGE_LEGAL_DOCS), async (req, res) => {
+  try {
+    const source = await storeExternal.syncSource(req.params.id);
+    res.json({ source });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+router.delete('/external-sources/:id', requireAuth, requirePermission(PERMISSIONS.MANAGE_LEGAL_DOCS), async (req, res) => {
+  try {
+    res.json(await storeExternal.deleteSource(req.params.id));
   } catch (error) {
     sendError(res, error);
   }

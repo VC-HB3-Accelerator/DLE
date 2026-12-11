@@ -49,6 +49,15 @@
             <span v-if="cartCount" class="storefront__badge">{{ cartCount }}</span>
           </router-link>
           <router-link
+            v-if="isEditor"
+            class="storefront__icon-btn"
+            :to="{ name: 'content-store-settings' }"
+            :title="t('store.editor.settingsTitle')"
+            :aria-label="t('store.editor.settingsTitle')"
+          >
+            <el-icon :size="18"><Menu /></el-icon>
+          </router-link>
+          <router-link
             v-if="ordersTo"
             class="storefront__icon-btn"
             :to="ordersTo"
@@ -67,7 +76,7 @@
               :title="t('store.storefront.viewTiles')"
               @click="setViewMode('tiles')"
             >
-              <el-icon :size="18"><Grid /></el-icon>
+              <el-icon :size="18"><Monitor /></el-icon>
             </button>
             <button
               type="button"
@@ -78,7 +87,11 @@
               :title="t('store.storefront.viewList')"
               @click="setViewMode('list')"
             >
-              <el-icon :size="18"><List /></el-icon>
+              <el-icon :size="18" class="storefront__phone">
+                <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                  <rect x="6.75" y="1.75" width="10.5" height="20.5" rx="2.25" stroke="currentColor" stroke-width="1.75" />
+                </svg>
+              </el-icon>
             </button>
           </div>
         </div>
@@ -132,7 +145,11 @@
         :class="viewMode === 'list' ? 'storefront__catalog--list' : 'storefront__catalog--tiles'"
       >
         <li v-for="p in products" :key="p.id" class="storefront__card">
-          <button type="button" class="storefront__preview" @click="openProduct(p.id)">
+          <button
+            type="button"
+            class="storefront__preview"
+            @click="p.is_external ? openExternal(p) : openProduct(p.id)"
+          >
             <img
               v-if="coverOf(p)?.media_type === 'image' && coverOf(p)?.url"
               :src="coverOf(p).url"
@@ -160,6 +177,9 @@
             <p class="storefront__desc">
               {{ p.summary || p.description || t('store.storefront.noDescription') }}
             </p>
+            <p v-if="p.is_external" class="storefront__source">
+              {{ t('store.storefront.externalFrom', { label: p.external_source_label }) }}
+            </p>
             <p class="storefront__price">
               {{ formatUnits(p.price_units, p.pay_token_decimals) }} {{ p.pay_token_symbol }}
             </p>
@@ -169,7 +189,17 @@
                 symbol: p.license_token_symbol || 'TOKEN',
               }) }}
             </p>
-            <div class="storefront__cta">
+            <div v-if="p.is_external" class="storefront__cta">
+              <a
+                class="btn btn-primary storefront__external"
+                :href="p.external_url"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {{ t('store.storefront.openExternal') }}
+              </a>
+            </div>
+            <div v-else class="storefront__cta">
               <div class="storefront__cta-actions">
                 <button type="button" class="btn btn-secondary" @click="openDescription(p.id)">
                   {{ t('store.storefront.openDescription') }}
@@ -232,7 +262,7 @@ import BaseLayout from '../../components/BaseLayout.vue';
 import PageCloseButton from '@/components/PageCloseButton.vue';
 import StoreRating from '@/components/store/StoreRating.vue';
 import BlogGlyph from '@/components/blog/BlogGlyph.vue';
-import { Grid, List, Plus, Setting, ShoppingCart, User } from '@element-plus/icons-vue';
+import { Menu, Monitor, Plus, Setting, ShoppingCart, User } from '@element-plus/icons-vue';
 import { useAuthContext } from '../../composables/useAuth';
 import { usePermissions } from '../../composables/usePermissions';
 import { PERMISSIONS } from '../../composables/permissions';
@@ -268,7 +298,7 @@ const { t } = useI18n();
 const router = useRouter();
 const route = useRoute();
 const { authType, address, userId } = useAuthContext();
-const { hasPermission } = usePermissions();
+const { hasPermission, isEditor } = usePermissions();
 const cartTo = computed(() => storeCartRoute(userId.value));
 const ordersTo = computed(() => storeOrdersRoute(userId.value));
 const canCreateCard = computed(() =>
@@ -447,6 +477,12 @@ function openProduct(id) {
   router.push({ name: 'store-product', params: { id } });
 }
 
+/** Карточка другого магазина: покупка и оплата происходят там же */
+function openExternal(p) {
+  if (!p?.external_url) return;
+  window.open(p.external_url, '_blank', 'noopener,noreferrer');
+}
+
 function openDescription(id) {
   router.push({ name: 'store-product', params: { id }, hash: '#store-description' });
 }
@@ -527,9 +563,17 @@ onUnmounted(() => {
   align-items: flex-start;
   margin-bottom: 1rem;
   gap: 0.75rem;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 .storefront__header-filters {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.storefront__header-filters :deep(.catalog-filters__bar) {
+  flex-wrap: nowrap;
+  align-items: stretch;
+}
+.storefront__header-filters :deep(.catalog-filters__field) {
   flex: 1 1 auto;
   min-width: 0;
 }
@@ -543,7 +587,13 @@ onUnmounted(() => {
   border: 1px dashed var(--color-border, #ddd);
   border-radius: var(--radius-sm, 6px);
 }
-.storefront__header-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+.storefront__header-actions {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: nowrap;
+  align-items: center;
+}
 .storefront__icon-btn {
   position: relative;
   display: inline-flex;
@@ -595,6 +645,9 @@ onUnmounted(() => {
 .storefront__view-btn.is-on {
   opacity: 1;
   background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.storefront__phone {
+  fill: none;
 }
 .storefront__badge {
   margin-left: 0.35rem;
@@ -720,6 +773,15 @@ onUnmounted(() => {
   font-weight: 600;
   margin: 0.2rem 0;
 }
+.storefront__source {
+  font-size: 0.8rem;
+  opacity: 0.7;
+  margin: 0;
+}
+.storefront__external {
+  width: 100%;
+  text-decoration: none;
+}
 .storefront__cta {
   display: flex;
   flex-direction: column;
@@ -826,6 +888,20 @@ onUnmounted(() => {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 22%, transparent);
 }
 @media (max-width: 640px) {
+  .storefront__header {
+    gap: 0.5rem;
+  }
+  .storefront__header-actions {
+    gap: 0.35rem;
+  }
+  .storefront__icon-btn,
+  .storefront__view-btn {
+    width: 2rem;
+    height: 2rem;
+  }
+  .storefront__view-toggle {
+    padding: 0.1rem;
+  }
   .storefront__catalog--list .storefront__card {
     flex-direction: column;
   }

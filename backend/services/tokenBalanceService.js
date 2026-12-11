@@ -50,11 +50,11 @@ async function getUserTokenBalances(address) {
   const results = [];
 
   for (const token of tokens) {
-    const resolved = await rpcService.resolveRpcForNetwork(token.network);
-    const rpcUrl = resolved.rpcUrl;
+    const resolved = await rpcService.resolveRpcUrlsForNetwork(token.network);
+    const rpcUrls = resolved.rpcUrls || [];
     const chainId = resolved.chainId;
     const displayNetwork = resolved.networkId || token.network;
-    if (!rpcUrl) {
+    if (!rpcUrls.length) {
       logger.warn(`[tokenBalanceService] RPC URL не найден для сети ${token.network} (chainId: ${chainId})`);
       results.push({
         network: displayNetwork,
@@ -70,30 +70,33 @@ async function getUserTokenBalances(address) {
       continue;
     }
     logger.info(`[tokenBalanceService] Ищем RPC для token.network: ${token.network} (chainId: ${chainId || 'by network_id'})`);
-    logger.info(`[tokenBalanceService] Найден RPC URL для ${token.network}`);
-    
-    // Создаем провайдер с таймаутом
-    const provider = new ethers.JsonRpcProvider(rpcUrl, undefined, {
-      polling: false,
-      staticNetwork: true
-    });
-    
-    // Устанавливаем таймаут для запросов
-    provider._getConnection().timeout = 10000; // 10 секунд
-    
-    const tokenContract = new ethers.Contract(token.address, ERC20_ABI, provider);
+    logger.info(`[tokenBalanceService] Найдено RPC URL для ${token.network}: ${rpcUrls.length}`);
+
     let balance = '0';
     
     try {
       logger.info(`[tokenBalanceService] Получение баланса для ${token.name} (${token.address}) в сети ${token.network} для адреса ${address}`);
       
-      // Создаем промис с таймаутом
-      const balancePromise = tokenContract.balanceOf(address);
-      const timeoutPromise = new Promise((_, reject) => 
-        setTimeout(() => reject(new Error('Request timeout')), 10000)
+      const rawBalance = await rpcService.withRpcFailover(
+        { chainId, rpcUrls },
+        async (rpcUrl) => {
+          const provider = new ethers.JsonRpcProvider(rpcUrl, undefined, {
+            polling: false,
+            staticNetwork: true
+          });
+          provider._getConnection().timeout = 10000; // 10 секунд
+          try {
+            const tokenContract = new ethers.Contract(token.address, ERC20_ABI, provider);
+            const balancePromise = tokenContract.balanceOf(address);
+            const timeoutPromise = new Promise((_, reject) =>
+              setTimeout(() => reject(new Error('Request timeout')), 10000)
+            );
+            return await Promise.race([balancePromise, timeoutPromise]);
+          } finally {
+            if (typeof provider.destroy === 'function') provider.destroy();
+          }
+        }
       );
-      
-      const rawBalance = await Promise.race([balancePromise, timeoutPromise]);
       balance = ethers.formatUnits(rawBalance, 18);
       
       if (!balance || isNaN(Number(balance))) balance = '0';
