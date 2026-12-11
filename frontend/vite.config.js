@@ -106,16 +106,12 @@ export default defineConfig(({ command }) => ({
     },
     rollupOptions: {
       plugins: [polyfillNode()],
-      // Вход без хеша: готовые HTML карточек (1,5 млн+) ссылаются на /assets/app.js|app.css
-      // и не переписываются после каждой сборки. nginx отдаёт эти два файла с no-cache.
       input: { app: path.resolve(__dirname, 'index.html') },
       output: {
         manualChunks: undefined,
         chunkFileNames: 'assets/[name]-[hash].js',
-        entryFileNames: 'assets/[name].js',
-        assetFileNames: (info) => ((info.names || [info.name]).includes('app.css')
-          ? 'assets/app.css'
-          : 'assets/[name]-[hash].[ext]'),
+        entryFileNames: 'assets/[name]-[hash].js',
+        assetFileNames: 'assets/[name]-[hash].[ext]',
       },
     },
     chunkSizeWarningLimit: 1000,
