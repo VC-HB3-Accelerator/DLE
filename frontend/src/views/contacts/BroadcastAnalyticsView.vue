@@ -15,6 +15,12 @@
     <div class="broadcast-section-header">
       <h1>{{ t('contacts.broadcast.analytics.title') }}</h1>
       <p>{{ t('contacts.broadcast.analytics.description') }}</p>
+      <p v-if="filterCampaignsCount" class="filter-hint">
+        {{ t('contacts.broadcast.analytics.filteredByCampaigns', { count: filterCampaignsCount }) }}
+      </p>
+      <p v-else-if="filterIdsCount" class="filter-hint">
+        {{ t('contacts.broadcast.analytics.filteredBySelection', { count: filterIdsCount }) }}
+      </p>
     </div>
 
     <div class="analytics-toolbar">
@@ -44,11 +50,15 @@
       </el-card>
       <el-card class="stat-card" shadow="never">
         <div class="stat-value">{{ emailOpens.openRate }}%</div>
+        <div class="stat-sub">{{ emailOpens.openedEmails }}/{{ emailOpens.trackedEmails }}</div>
         <div class="stat-label">{{ t('contacts.broadcast.analytics.openRate') }}</div>
       </el-card>
       <el-card class="stat-card" shadow="never">
-        <div class="stat-value">{{ emailOpens.openedEmails }}/{{ emailOpens.trackedEmails }}</div>
-        <div class="stat-label">{{ t('contacts.broadcast.analytics.emailOpens') }}</div>
+        <div class="stat-value">{{ emailOpens.clickRate || 0 }}%</div>
+        <div class="stat-sub">
+          {{ emailOpens.clickedEmails || 0 }}/{{ emailOpens.openedEmails || 0 }}
+        </div>
+        <div class="stat-label">{{ t('contacts.broadcast.analytics.clickRate') }}</div>
       </el-card>
     </div>
 
@@ -59,20 +69,10 @@
           <el-table-column prop="channel" :label="t('contacts.broadcast.analytics.channel')" />
           <el-table-column prop="total" :label="t('contacts.broadcast.analytics.attempts')" width="100" align="center" />
           <el-table-column prop="success_count" :label="t('contacts.broadcast.analytics.successful')" width="100" align="center" />
-          <el-table-column prop="error_count" :label="t('common.errors')" width="100" align="center" />
+          <el-table-column prop="error_count" :label="t('common.errors')" width="90" align="center" />
+          <el-table-column prop="bounce_count" :label="t('contacts.broadcast.analytics.bounces')" width="90" align="center" />
         </el-table>
         <p v-else class="empty-state">{{ t('contacts.broadcast.analytics.noChannelData') }}</p>
-      </el-card>
-
-      <el-card class="panel-card" shadow="never">
-        <template #header>{{ t('contacts.broadcast.analytics.last30Days') }}</template>
-        <ul v-if="daily.length" class="daily-list">
-          <li v-for="item in daily" :key="item.day">
-            <span>{{ formatDay(item.day) }}</span>
-            <span>{{ t('contacts.broadcast.analytics.daySummary', { campaigns: item.campaigns_count, success: item.success_count, errors: item.error_count, bounces: item.bounce_count || 0 }) }}</span>
-          </li>
-        </ul>
-        <p v-else class="empty-state">{{ t('contacts.broadcast.analytics.noDailyData') }}</p>
       </el-card>
     </div>
 
@@ -97,6 +97,11 @@
             {{ row.opened_emails || 0 }}/{{ row.tracked_emails || 0 }}
           </template>
         </el-table-column>
+        <el-table-column :label="t('contacts.broadcast.analytics.clicks')" width="100" align="center">
+          <template #default="{ row }">
+            {{ row.clicked_emails || 0 }}/{{ row.opened_emails || 0 }}
+          </template>
+        </el-table-column>
       </el-table>
       <p v-else class="empty-state">{{ t('contacts.broadcast.analytics.noRecentData') }}</p>
     </el-card>
@@ -104,15 +109,24 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { ElMessage } from 'element-plus';
 import messagesService from '@/services/messagesService.js';
 import { formatTime } from '@/utils/helpers.js';
 
 const { t } = useI18n();
+const route = useRoute();
 
 const loading = ref(false);
+const filterIdsCount = ref(0);
+const filterCampaignsCount = ref(0);
+
+const selectionCampaignIds = computed(() => String(
+  route.query.campaignIds || route.query.campaign_ids || ''
+).trim());
+const selectionIds = computed(() => String(route.query.ids || '').trim());
 const totals = reactive({
   campaigns: 0,
   success: 0,
@@ -126,35 +140,47 @@ const emailOpens = reactive({
   trackedEmails: 0,
   openedEmails: 0,
   totalOpens: 0,
-  openRate: 0
+  openRate: 0,
+  clickedEmails: 0,
+  totalClicks: 0,
+  clickRate: 0
 });
 const byChannel = ref([]);
-const daily = ref([]);
 const recentCampaigns = ref([]);
-
-function formatDay(day) {
-  if (!day) return '';
-  return new Date(day).toLocaleDateString();
-}
+let loadSeq = 0;
 
 async function loadAnalytics() {
+  const seq = ++loadSeq;
+  const campaignIds = selectionCampaignIds.value;
+  const ids = campaignIds ? '' : selectionIds.value;
   loading.value = true;
   try {
-    const data = await messagesService.getBroadcastAnalytics();
+    const data = await messagesService.getBroadcastAnalytics({ campaignIds, ids });
+    if (seq !== loadSeq) return;
     const analytics = data.analytics || {};
     Object.assign(totals, analytics.totals || {});
     Object.assign(emailOpens, analytics.emailOpens || {});
     byChannel.value = analytics.byChannel || [];
-    daily.value = analytics.daily || [];
     recentCampaigns.value = analytics.recentCampaigns || [];
+    filterCampaignsCount.value = Number(analytics.campaignIdsCount || 0);
+    filterIdsCount.value = Number(analytics.recipientIdsCount || 0);
   } catch (error) {
+    if (seq !== loadSeq) return;
     ElMessage.error(error?.response?.data?.error || t('contacts.broadcast.analytics.loadError'));
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) loading.value = false;
   }
 }
 
 onMounted(loadAnalytics);
+
+// Тот же компонент при смене ?campaignIds= / ?ids= — иначе цифры остаются от прошлого фильтра
+watch(
+  () => [selectionCampaignIds.value, selectionIds.value],
+  () => {
+    loadAnalytics();
+  }
+);
 </script>
 
 <style scoped>
@@ -166,6 +192,11 @@ onMounted(loadAnalytics);
 .broadcast-section-header p {
   margin: 0 0 20px;
   color: var(--color-text-light);
+}
+
+.filter-hint {
+  margin-top: -12px !important;
+  font-size: 0.9rem;
 }
 
 .analytics-toolbar {
@@ -204,6 +235,12 @@ onMounted(loadAnalytics);
   color: var(--color-warning);
 }
 
+.stat-sub {
+  margin-top: 2px;
+  font-size: 0.95rem;
+  color: var(--color-text);
+}
+
 .stat-label {
   margin-top: 6px;
   color: var(--color-text-light);
@@ -228,43 +265,13 @@ onMounted(loadAnalytics);
   padding: 12px 0;
 }
 
-.daily-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.daily-list li {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--color-border);
-  font-size: 0.95rem;
-}
-
-.daily-list li:last-child {
-  border-bottom: 0;
-}
-
 @media (max-width: 768px) {
   .analytics-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: 1fr;
   }
 
   .analytics-panels {
     grid-template-columns: 1fr;
-  }
-}
-
-@media (max-width: 768px) {
-  .analytics-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .daily-list li {
-    flex-direction: column;
-    align-items: flex-start;
   }
 }
 

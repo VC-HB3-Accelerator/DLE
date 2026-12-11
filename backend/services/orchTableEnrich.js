@@ -158,6 +158,7 @@ async function apply({ tableId, patches, ownerUserId } = {}, hooks = {}) {
   if (!Number.isInteger(id) || id <= 0) {
     const error = new Error('Нет таблицы для записи обогащения');
     error.status = 400;
+    error.expose = true;
     error.code = 'TABLE_REQUIRED';
     throw error;
   }
@@ -167,6 +168,7 @@ async function apply({ tableId, patches, ownerUserId } = {}, hooks = {}) {
   if (!list.length) {
     const error = new Error('Нет принятых изменений');
     error.status = 400;
+    error.expose = true;
     error.code = 'ENRICH_EMPTY';
     throw error;
   }

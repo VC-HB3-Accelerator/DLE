@@ -3,7 +3,7 @@
   All rights reserved.
 
   Внутренний chrome админ-страницы (TZ §3.1).
-  Крестик закрытия — в Header рядом с бургером (usePageClose).
+  Стрелка «назад» — в PageNavWidget, правый нижний угол (usePageClose).
 -->
 
 <template>

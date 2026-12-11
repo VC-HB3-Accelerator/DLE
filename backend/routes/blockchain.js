@@ -15,6 +15,7 @@ const router = express.Router();
 const { ethers } = require('ethers');
 const rpcProviderService = require('../services/rpcProviderService');
 const { getSupportedChainIds } = require('../utils/networkLoader');
+const { errorStatus, publicErrorMessage } = require('../utils/publicError');
 const {
   DLE_GET_DLE_INFO,
   DLE_GET_CURRENT_CHAIN_ID,
@@ -23,8 +24,10 @@ const {
 } = require('../constants/dleReadAbi');
 const {
   fetchGovernanceParams,
-  ReaderNotFoundError,
 } = require('../services/dleReaderResolveService');
+const {
+  getTokenHoldersSnapshot,
+} = require('../services/dleTokenHoldersService');
 
 // Функция для получения списка сетей из БД для данного DLE
 async function getSupportedChainIdsForDLE(dleAddress) {
@@ -64,7 +67,7 @@ router.post('/read-dle-info', async (req, res) => {
       try {
         rpcUrl = await rpcProviderService.getVerifiedRpcUrlByChainId(Number(targetChainId));
       } catch (e) {
-        if (e.code === 'RPC_CHAIN_MISMATCH') {
+        if (e instanceof rpcProviderService.RpcChainMismatchError) {
           return res.status(400).json({ success: false, error: e.message });
         }
         throw e;
@@ -115,8 +118,6 @@ router.post('/read-dle-info', async (req, res) => {
     // ABI для чтения данных DLE (единый dleReadAbi)
     const dleAbi = [
       DLE_GET_DLE_INFO,
-      "function totalSupply() external view returns (uint256)",
-      "function balanceOf(address account) external view returns (uint256)",
       "function quorumPercentage() external view returns (uint256)",
       DLE_GET_CURRENT_CHAIN_ID,
       "function logoURI() external view returns (string memory)",
@@ -128,7 +129,6 @@ router.post('/read-dle-info', async (req, res) => {
 
     // Читаем данные DLE
     const dleInfo = await dle.getDLEInfo();
-    const totalSupply = await dle.totalSupply();
     const quorumPercentage = await dle.quorumPercentage();
     const currentChainId = targetChainId; // currentChainId = block.chainid = targetChainId
     
@@ -140,95 +140,14 @@ router.post('/read-dle-info', async (req, res) => {
       console.log(`[Blockchain] Ошибка при чтении logoURI:`, error.message);
     }
 
-    // Получаем информацию о партнерах из блокчейна
-    const partnerBalances = [];
-    let participantCount = 0;
-
-    // Получаем события InitialTokensDistributed для определения партнеров
-    try {
-      // Получаем последние блоки для поиска событий
-      const currentBlock = await provider.getBlockNumber();
-      const fromBlock = Math.max(0, currentBlock - 10000); // Ищем в последних 10000 блоках
-      
-      // ABI для события InitialTokensDistributed
-      const eventAbi = [
-        "event InitialTokensDistributed(address[] partners, uint256[] amounts)"
-      ];
-      
-      const dleWithEvents = new ethers.Contract(dleAddress, [...dleAbi, ...eventAbi], provider);
-      
-      // Ищем события InitialTokensDistributed
-      const events = await dleWithEvents.queryFilter(
-        dleWithEvents.filters.InitialTokensDistributed(),
-        fromBlock,
-        currentBlock
-      );
-      
-      if (events.length > 0) {
-        // Берем последнее событие
-        const lastEvent = events[events.length - 1];
-        const partners = lastEvent.args.partners;
-        const amounts = lastEvent.args.amounts;
-        
-        for (let i = 0; i < partners.length; i++) {
-          const partnerAddress = partners[i];
-          const amount = amounts[i];
-          
-          // Проверяем текущий баланс
-          const currentBalance = await dle.balanceOf(partnerAddress);
-          if (Number(currentBalance) > 0) {
-            participantCount++;
-            partnerBalances.push({
-              address: partnerAddress,
-              balance: ethers.formatUnits(currentBalance, 18),
-              percentage: (Number(currentBalance) / Number(totalSupply)) * 100,
-              initialAmount: ethers.formatUnits(amount, 18)
-            });
-          }
-        }
-      }
-    } catch (error) {
-      console.log(`[Blockchain] Ошибка при получении событий партнеров:`, error.message);
-      
-      // Fallback: ищем держателей токенов через события Transfer
-      try {
-        const currentBlock = await provider.getBlockNumber();
-        const fromBlock = Math.max(0, currentBlock - 10000);
-        
-        const transferEventAbi = [
-          "event Transfer(address indexed from, address indexed to, uint256 value)"
-        ];
-        
-        const dleWithTransferEvents = new ethers.Contract(dleAddress, [...dleAbi, ...transferEventAbi], provider);
-        
-        // Ищем события Transfer с from = address(0) (mint события)
-        const mintEvents = await dleWithTransferEvents.queryFilter(
-          dleWithTransferEvents.filters.Transfer(ethers.ZeroAddress),
-          fromBlock,
-          currentBlock
-        );
-        
-        const uniqueRecipients = new Set();
-        for (const event of mintEvents) {
-          uniqueRecipients.add(event.args.to);
-        }
-        
-        // Проверяем текущие балансы всех получателей
-        for (const recipient of uniqueRecipients) {
-          const balance = await dle.balanceOf(recipient);
-          if (Number(balance) > 0) {
-            participantCount++;
-            partnerBalances.push({
-              address: recipient,
-              balance: ethers.formatUnits(balance, 18),
-              percentage: (Number(balance) / Number(totalSupply)) * 100
-            });
-          }
-        }
-      } catch (fallbackError) {
-        console.log(`[Blockchain] Ошибка при fallback поиске партнеров:`, fallbackError.message);
-      }
-    }
+    // Держатели строятся по полной истории Transfer, а балансы читаются на подтверждённом блоке.
+    const holdersSnapshot = await getTokenHoldersSnapshot({
+      dleAddress,
+      provider,
+      chainId: Number(targetChainId),
+    });
+    const partnerBalances = holdersSnapshot.holders;
+    const participantCount = holdersSnapshot.holdersCount;
 
     // Читаем информацию о модулях (ASCII-padded MODULE_IDS, не keccak имени)
     const modules = {};
@@ -277,13 +196,15 @@ router.post('/read-dle-info', async (req, res) => {
       kpp: Number(dleInfo.kpp),
       creationTimestamp: Number(dleInfo.creationTimestamp),
       isActive: dleInfo.isActive,
-      totalSupply: ethers.formatUnits(totalSupply, 18),
+      totalSupply: holdersSnapshot.totalSupply,
       partnerBalances: partnerBalances, // Информация о партнерах и их балансах
       logoURI: logoURI, // URL логотипа токена
       quorumPercentage: Number(quorumPercentage),
       currentChainId: Number(currentChainId),
-      rpcUsed: rpcUrl,
       participantCount: participantCount,
+      blockNumber: holdersSnapshot.blockNumber,
+      confirmations: holdersSnapshot.confirmations,
+      source: 'blockchain',
       modules: modules, // Информация о модулях
       deployedNetworks: deployedNetworks // Информация о всех развернутых сетях
     };
@@ -299,7 +220,7 @@ router.post('/read-dle-info', async (req, res) => {
     console.error('[Blockchain] Ошибка при чтении данных DLE из блокчейна:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при чтении данных из блокчейна: ' + error.message
+      error: 'Ошибка при чтении данных из блокчейна'
     });
   }
 });
@@ -433,7 +354,7 @@ router.post('/get-proposals', async (req, res) => {
           deadline: Number(proposal.deadline),
           initiator: proposal.initiator,
           // Сеть, с которой читаем (в Proposal нет governanceChainId)
-          governanceChainId: Number(chainId),
+          governanceChainId: Number(targetChainId),
           snapshotTimepoint: Number(proposal.snapshotTimepoint),
           targetChains: (proposal.targetChains || []).map((targetChainId) => Number(targetChainId)),
           isPassed: isPassed,
@@ -471,7 +392,7 @@ router.post('/get-proposals', async (req, res) => {
     console.error('[Blockchain] Ошибка при получении списка предложений:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении списка предложений: ' + error.message
+      error: 'Ошибка при получении списка предложений'
     });
   }
 });
@@ -561,7 +482,7 @@ router.post('/get-proposal-info', async (req, res) => {
     console.error('[Blockchain] Ошибка при получении информации о предложении:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении информации о предложении: ' + error.message
+      error: 'Ошибка при получении информации о предложении'
     });
   }
 });
@@ -658,7 +579,7 @@ router.post('/deactivate-dle', async (req, res) => {
     console.error('[Blockchain] Ошибка при проверке возможности деактивации DLE:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при проверке возможности деактивации DLE: ' + error.message
+      error: 'Ошибка при проверке возможности деактивации DLE'
     });
   }
 });
@@ -736,7 +657,7 @@ router.post('/check-deactivation-proposal-result', async (req, res) => {
     console.error('[Blockchain] Ошибка при проверке результата предложения деактивации:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при проверке результата предложения деактивации: ' + error.message
+      error: 'Ошибка при проверке результата предложения деактивации'
     });
   }
 });
@@ -830,7 +751,7 @@ router.post('/load-deactivation-proposals', async (req, res) => {
     console.error('[Blockchain] Ошибка при загрузке предложений деактивации:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при загрузке предложений деактивации: ' + error.message
+      error: 'Ошибка при загрузке предложений деактивации'
     });
   }
 });
@@ -935,10 +856,10 @@ router.post('/get-governance-params', async (req, res) => {
 
   } catch (error) {
     console.error('[Blockchain] Ошибка при получении параметров управления:', error);
-    const status = error instanceof ReaderNotFoundError ? 404 : 500;
+    const status = errorStatus(error);
     res.status(status).json({
       success: false,
-      error: 'Ошибка при получении параметров управления: ' + error.message,
+      error: publicErrorMessage(error, 'Ошибка при получении параметров управления', status),
       code: error.code || undefined,
     });
   }
@@ -1014,7 +935,7 @@ router.post('/get-proposal-state', async (req, res) => {
     console.error('[Blockchain] Ошибка при получении состояния предложения:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении состояния предложения: ' + error.message
+      error: 'Ошибка при получении состояния предложения'
     });
   }
 });
@@ -1092,7 +1013,7 @@ router.post('/get-proposal-votes', async (req, res) => {
     console.error('[Blockchain] Ошибка при получении голосов по предложению:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении голосов по предложению: ' + error.message
+      error: 'Ошибка при получении голосов по предложению'
     });
   }
 });
@@ -1166,7 +1087,7 @@ router.post('/get-proposals-count', async (req, res) => {
     console.error('[Blockchain] Ошибка при получении количества предложений:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении количества предложений: ' + error.message
+      error: 'Ошибка при получении количества предложений'
     });
   }
 });
@@ -1242,7 +1163,7 @@ router.post('/list-proposals', async (req, res) => {
     console.error('[Blockchain] Ошибка при получении списка предложений:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении списка предложений: ' + error.message
+      error: 'Ошибка при получении списка предложений'
     });
   }
 });
@@ -1318,7 +1239,7 @@ router.post('/get-voting-power-at', async (req, res) => {
     console.error('[Blockchain] Ошибка при получении голосующей силы:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении голосующей силы: ' + error.message
+      error: 'Ошибка при получении голосующей силы'
     });
   }
 });
@@ -1393,7 +1314,7 @@ router.post('/get-quorum-at', async (req, res) => {
     console.error('[Blockchain] Ошибка при получении требуемого кворума:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении требуемого кворума: ' + error.message
+      error: 'Ошибка при получении требуемого кворума'
     });
   }
 });
@@ -1468,7 +1389,7 @@ router.post('/get-token-balance', async (req, res) => {
     console.error('[Blockchain] Ошибка при получении баланса токенов:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении баланса токенов: ' + error.message
+      error: 'Ошибка при получении баланса токенов'
     });
   }
 });
@@ -1542,7 +1463,7 @@ router.post('/get-total-supply', async (req, res) => {
     console.error('[Blockchain] Ошибка при получении общего предложения токенов:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении общего предложения токенов: ' + error.message
+      error: 'Ошибка при получении общего предложения токенов'
     });
   }
 });
@@ -1616,7 +1537,7 @@ router.post('/is-active', async (req, res) => {
     console.error('[Blockchain] Ошибка при проверке активности DLE:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при проверке активности DLE: ' + error.message
+      error: 'Ошибка при проверке активности DLE'
     });
   }
 });
@@ -1763,7 +1684,7 @@ router.post('/get-dle-analytics', async (req, res) => {
     console.error('[Blockchain] Ошибка при получении аналитики DLE:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении аналитики DLE: ' + error.message
+      error: 'Ошибка при получении аналитики DLE'
     });
   }
 });
@@ -1898,7 +1819,7 @@ router.post('/get-dle-history', async (req, res) => {
     console.error('[Blockchain] Ошибка при получении истории DLE:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении истории DLE: ' + error.message
+      error: 'Ошибка при получении истории DLE'
     });
   }
 });

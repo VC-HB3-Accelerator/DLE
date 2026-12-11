@@ -19,7 +19,11 @@
       'chat-container--landing': showLanding,
     }"
   >
-    <div v-if="showLanding && hasWelcomeBody" class="chat-landing">
+    <div
+      v-if="(showLanding || welcomeAboveComposer) && hasWelcomeBody"
+      class="chat-landing"
+      :class="{ 'chat-landing--above': welcomeAboveComposer }"
+    >
       <div class="chat-landing__welcome">
         <h1 v-if="welcomeTitle" class="chat-landing__title">{{ welcomeTitle }}</h1>
         <!-- eslint-disable-next-line vue/no-v-html -->
@@ -53,7 +57,7 @@
 
     <!-- Блок истории сообщений -->
     <div
-      v-show="!hideMessages && !showLanding"
+      v-show="!hideMessages && !showLanding && !(welcomeAboveComposer && hasWelcomeBody)"
       ref="messagesContainer"
       class="chat-messages"
       :style="panelWidthStyle(messagesWidth)"
@@ -79,8 +83,10 @@
             :message="message" 
             :isPrivateChat="isPrivateChat"
             :currentUserId="currentUserId"
+            :treatAssistantAsSelf="treatAssistantAsSelf"
             @consent-granted="handleConsentGranted"
             @cms-branch="handleCmsBranch"
+            @hide-for-me="handleHideForMe"
           />
         </div>
       </div>
@@ -239,7 +245,7 @@
               </div>
             </Teleport>
             <div v-if="!isComposerMobile" class="slot-inline">
-              <template v-for="mode in extraSlotModes" :key="`inline-${mode}`">
+              <template v-for="mode in composerExtraSlotModes" :key="`inline-${mode}`">
                 <label
                   v-if="mode === 'file'"
                   class="slot-icon-btn"
@@ -278,47 +284,6 @@
                 </button>
               </template>
             </div>
-            <label
-              v-if="activeSlotMode === 'file'"
-              class="send-button slot-icon-btn send-button--mode"
-              for="chat-attach-input"
-              :title="slotTitle('file')"
-            >
-              <svg class="chat-icon" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="m21.44 11.05-9.19 9.19a6 6 0 1 1-8.49-8.49l9.19-9.19a4 4 0 1 1 5.66 5.66l-9.2 9.19a2 2 0 1 1-2.83-2.83l8.49-8.48" />
-              </svg>
-            </label>
-            <button
-              v-else
-              type="button"
-              class="send-button slot-icon-btn"
-              :class="{
-                'send-button--mode': activeSlotMode !== 'send',
-                recording: isComposerMobile && (isAudioRecording || isVideoRecording),
-                'recording--video': isComposerMobile && isVideoRecording,
-              }"
-              :title="slotTitle(activeSlotMode)"
-              :disabled="isSlotActionDisabled(activeSlotMode)"
-              @mousedown="onSlotPointerDown(activeSlotMode, $event)"
-              @touchstart="onSlotPointerDown(activeSlotMode, $event)"
-              @contextmenu.prevent
-            >
-              <svg v-if="activeSlotMode === 'audio'" class="chat-icon" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
-                <path d="M19 10v1a7 7 0 0 1-14 0v-1" />
-              </svg>
-              <svg v-else-if="activeSlotMode === 'video_note'" class="chat-icon" viewBox="0 0 24 24" aria-hidden="true">
-                <rect x="2.5" y="6.5" width="13" height="11" rx="2" />
-                <path d="m15.5 10 5.2-2.7c.5-.3 1.1.1 1.1.7v8c0 .6-.6 1-1.1.7L15.5 14" />
-              </svg>
-              <svg v-else-if="activeSlotMode === 'phone'" class="chat-icon" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.81.36 1.6.68 2.35a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.75.32 1.54.55 2.35.68A2 2 0 0 1 22 16.92z" />
-              </svg>
-              <svg v-else class="chat-icon send-icon" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M22 2 11 13" />
-                <path d="M22 2 15 22 11 13 2 9 22 2z" />
-              </svg>
-            </button>
             <input
               id="chat-attach-input"
               ref="attachInputRef"
@@ -331,14 +296,68 @@
             />
           </div>
         </div>
+        <button
+          v-if="showExternalPhoneButton"
+          type="button"
+          class="external-phone-btn slot-icon-btn"
+          :title="slotTitle('phone')"
+          :disabled="extraSlotDisabled('phone')"
+          @mousedown="onSlotPointerDown('phone', $event)"
+          @touchstart="onSlotPointerDown('phone', $event)"
+          @contextmenu.prevent
+        >
+          <svg class="chat-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.81.36 1.6.68 2.35a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.75.32 1.54.55 2.35.68A2 2 0 0 1 22 16.92z" />
+          </svg>
+        </button>
+        <label
+          v-if="activeSlotMode === 'file'"
+          class="send-button slot-icon-btn send-button--mode"
+          for="chat-attach-input"
+          :title="slotTitle('file')"
+        >
+          <svg class="chat-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m21.44 11.05-9.19 9.19a6 6 0 1 1-8.49-8.49l9.19-9.19a4 4 0 1 1 5.66 5.66l-9.2 9.19a2 2 0 1 1-2.83-2.83l8.49-8.48" />
+          </svg>
+        </label>
+        <button
+          v-else
+          type="button"
+          class="send-button slot-icon-btn"
+          :class="{
+            'send-button--mode': activeSlotMode !== 'send',
+            recording: isComposerMobile && (isAudioRecording || isVideoRecording),
+            'recording--video': isComposerMobile && isVideoRecording,
+          }"
+          :title="slotTitle(activeSlotMode)"
+          :disabled="isSlotActionDisabled(activeSlotMode)"
+          @mousedown="onSlotPointerDown(activeSlotMode, $event)"
+          @touchstart="onSlotPointerDown(activeSlotMode, $event)"
+          @contextmenu.prevent
+        >
+          <svg v-if="activeSlotMode === 'audio'" class="chat-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
+            <path d="M19 10v1a7 7 0 0 1-14 0v-1" />
+          </svg>
+          <svg v-else-if="activeSlotMode === 'video_note'" class="chat-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="2.5" y="6.5" width="13" height="11" rx="2" />
+            <path d="m15.5 10 5.2-2.7c.5-.3 1.1.1 1.1.7v8c0 .6-.6 1-1.1.7L15.5 14" />
+          </svg>
+          <svg v-else-if="activeSlotMode === 'phone'" class="chat-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.81.36 1.6.68 2.35a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.75.32 1.54.55 2.35.68A2 2 0 0 1 22 16.92z" />
+          </svg>
+          <svg v-else class="chat-icon send-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M22 2 11 13" />
+            <path d="M22 2 15 22 11 13 2 9 22 2z" />
+          </svg>
+        </button>
       </div>
     </div>
-    <VoiceCallModal v-if="showVoiceCall" @close="showVoiceCall = false" />
   </div>
 </template>
 
 <script setup>
-import { ref, computed, watch, nextTick, onMounted, onUnmounted, defineAsyncComponent } from 'vue';
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
@@ -347,7 +366,7 @@ import { marked } from 'marked';
 import Message from './Message.vue';
 import VoiceMessageBubble from './chat/VoiceMessageBubble.vue';
 import VideoNoteBubble from './chat/VideoNoteBubble.vue';
-const VoiceCallModal = defineAsyncComponent(() => import('./chat/VoiceCallModal.vue'));
+import eventBus from '@/utils/eventBus';
 import api from '@/api/axios';
 import { useAuthContext } from '@/composables/useAuth';
 import { cloneDefaultCaps } from '@/shared/chatRoleCaps.js';
@@ -386,6 +405,8 @@ const props = defineProps({
   // Props для приватного чата
   isPrivateChat: { type: Boolean, default: false },    // Это приватный чат
   currentUserId: { type: [String, Number], default: null }, // ID текущего пользователя
+  /** CRM гость: исходящие ИИ/редактора справа */
+  treatAssistantAsSelf: { type: Boolean, default: false },
   embedded: { type: Boolean, default: false }, // Встроенный режим: лента сверху, ввод снизу
   clearOnSend: { type: Boolean, default: true }, // очищать поле после emit send-message
   hideMessages: { type: Boolean, default: false }, // только композер (режим оркестратора)
@@ -402,14 +423,37 @@ const emit = defineEmits([
   'remove-consent-messages', // Событие для удаления системных сообщений о согласиях
 ]);
 
+const hiddenMessageIds = ref(new Set());
+
 const threadMessages = computed(() => (
-  (props.messages || []).filter((message) => !message?.cmsEphemeral)
+  (props.messages || []).filter((message) => {
+    if (message?.cmsEphemeral) return false;
+    if (message?.id != null && hiddenMessageIds.value.has(message.id)) return false;
+    return true;
+  })
 ));
+
+function handleHideForMe(messageId) {
+  if (messageId == null || messageId === '') return;
+  const next = new Set(hiddenMessageIds.value);
+  next.add(messageId);
+  hiddenMessageIds.value = next;
+}
+
+// Начали печатать в пустом чате — поле вниз (как в мессенджере), не возвращаем в центр до смены приветствия
+const composerDropped = ref(false);
 
 const showLanding = computed(() => (
   props.centerWhenEmpty
   && !props.hideMessages
   && !props.isLoading
+  && threadMessages.value.length === 0
+  && !composerDropped.value
+));
+
+const welcomeAboveComposer = computed(() => (
+  composerDropped.value
+  && !props.hideMessages
   && threadMessages.value.length === 0
 ));
 
@@ -485,7 +529,6 @@ const SLOT_MODES = ['send', 'file', 'audio', 'video_note', 'phone'];
 const slotMode = ref('send');
 const plusOpen = ref(false);
 const isComposerMobile = ref(typeof window !== 'undefined' && window.innerWidth <= 768);
-const showVoiceCall = ref(false);
 const HOLD_MS = 220;
 const RECORD_MIN_MS = 800;
 let slotHoldTimer = null;
@@ -628,9 +671,9 @@ async function attachVideoPreview(stream) {
   }
 }
 
-function stopMediaStream(streamRef) {
-  if (streamRef === videoStream) detachVideoPreview();
-  if (streamRef === audioStream) stopAudioMeter();
+function stopMediaStream(streamRef, kind) {
+  if (kind === 'video') detachVideoPreview();
+  if (kind === 'audio') stopAudioMeter();
   if (streamRef.value) {
     streamRef.value.getTracks().forEach((track) => track.stop());
     streamRef.value = null;
@@ -657,7 +700,7 @@ const startAudioRecording = async () => {
     recordingStartPending = true;
     audioStream.value = await navigator.mediaDevices.getUserMedia({ audio: true });
     if (!recordingStartPending) {
-      stopMediaStream(audioStream);
+      stopMediaStream(audioStream, 'audio');
       return;
     }
     recordedAudioChunks.value = [];
@@ -666,7 +709,7 @@ const startAudioRecording = async () => {
       if (event.data.size > 0) recordedAudioChunks.value.push(event.data);
     };
     audioRecorder.value.onstop = () => {
-      stopMediaStream(audioStream);
+      stopMediaStream(audioStream, 'audio');
       isAudioRecording.value = false;
       clearRecordLimitTimer();
       if (discardAudioOnStop) {
@@ -704,7 +747,7 @@ const startAudioRecording = async () => {
 const stopAudioRecording = async ({ discard = false } = {}) => {
   if (discard) discardAudioOnStop = true;
   if (!isAudioRecording.value || !audioRecorder.value || audioRecorder.value.state === 'inactive') {
-    stopMediaStream(audioStream);
+    stopMediaStream(audioStream, 'audio');
     isAudioRecording.value = false;
     return;
   }
@@ -712,7 +755,7 @@ const stopAudioRecording = async ({ discard = false } = {}) => {
     audioRecorder.value.stop();
   } catch (_) {
     isAudioRecording.value = false;
-    stopMediaStream(audioStream);
+    stopMediaStream(audioStream, 'audio');
   }
 };
 
@@ -726,7 +769,7 @@ const startVideoRecording = async () => {
       audio: true
     });
     if (!recordingStartPending) {
-      stopMediaStream(videoStream);
+      stopMediaStream(videoStream, 'video');
       return;
     }
     recordedVideoChunks.value = [];
@@ -744,7 +787,7 @@ const startVideoRecording = async () => {
       if (event.data.size > 0) recordedVideoChunks.value.push(event.data);
     };
     videoRecorder.value.onstop = () => {
-      stopMediaStream(videoStream);
+      stopMediaStream(videoStream, 'video');
       isVideoRecording.value = false;
       clearRecordLimitTimer();
       if (discardVideoOnStop) {
@@ -783,7 +826,7 @@ const startVideoRecording = async () => {
 const stopVideoRecording = async ({ discard = false } = {}) => {
   if (discard) discardVideoOnStop = true;
   if (!isVideoRecording.value || !videoRecorder.value || videoRecorder.value.state === 'inactive') {
-    stopMediaStream(videoStream);
+    stopMediaStream(videoStream, 'video');
     isVideoRecording.value = false;
     return;
   }
@@ -791,7 +834,7 @@ const stopVideoRecording = async ({ discard = false } = {}) => {
     videoRecorder.value.stop();
   } catch (_) {
     isVideoRecording.value = false;
-    stopMediaStream(videoStream);
+    stopMediaStream(videoStream, 'video');
   }
 };
 
@@ -894,13 +937,15 @@ function isModeAllowed(mode) {
 }
 
 const extraSlotModes = computed(() => SLOT_MODES.filter((mode) => mode !== 'send' && isModeAllowed(mode)));
+const composerExtraSlotModes = computed(() => extraSlotModes.value.filter((mode) => mode !== 'phone'));
+const showExternalPhoneButton = computed(() => isModeAllowed('phone'));
 const plusMenuModes = computed(() => {
-  const extras = extraSlotModes.value;
+  const extras = composerExtraSlotModes.value;
   if (slotMode.value === 'send') return extras;
   return extras.map((mode) => (mode === slotMode.value ? 'send' : mode));
 });
-const showPlusButton = computed(() => extraSlotModes.value.length > 0);
-const activeSlotMode = computed(() => (isComposerMobile.value ? slotMode.value : 'send'));
+const showPlusButton = computed(() => composerExtraSlotModes.value.length > 0);
+const activeSlotMode = computed(() => (isComposerMobile.value && slotMode.value !== 'phone' ? slotMode.value : 'send'));
 
 function extraSlotDisabled(mode) {
   if (!props.canSend || props.isLoading) return true;
@@ -1036,8 +1081,8 @@ async function onSlotPointerUp() {
   if (recordingStartPending && !isAudioRecording.value && !isVideoRecording.value) {
     recordingStartPending = false;
     pendingAutoSend = false;
-    stopMediaStream(audioStream);
-    stopMediaStream(videoStream);
+    stopMediaStream(audioStream, 'audio');
+    stopMediaStream(videoStream, 'video');
     return;
   }
   if (isVideoRecording.value) await stopVideoRecording();
@@ -1056,7 +1101,7 @@ function onSlotPointerDown(mode = 'send', event) {
     return;
   }
   if (mode === 'phone') {
-    showVoiceCall.value = true;
+    eventBus.emit('open-voice-call');
     slotMode.value = 'send';
     return;
   }
@@ -1378,6 +1423,8 @@ function inputMaxHeight() {
 }
 
 const isMultilineInput = ref(false);
+// На телефоне многострочное поле шире однострочного: без порога текст снова влезает в 1 строку и раскладка прыгает
+let multilineFromLength = 0;
 
 const adjustTextareaHeight = () => {
   const textarea = messageInputRef.value;
@@ -1391,10 +1438,15 @@ const adjustTextareaHeight = () => {
     return;
   }
   const measured = Math.max(textarea.scrollHeight, INPUT_SINGLE_LINE_HEIGHT);
+  const keepMobileMultiline = isComposerMobile.value
+    && isMultilineInput.value
+    && value.length >= multilineFromLength;
   const shouldExpand =
-    measured > INPUT_SINGLE_LINE_HEIGHT + 2
+    keepMobileMultiline
+    || measured > INPUT_SINGLE_LINE_HEIGHT + 2
     || value.includes('\n');
 
+  if (shouldExpand && !isMultilineInput.value) multilineFromLength = value.length;
   isMultilineInput.value = shouldExpand;
 
   nextTick(() => {
@@ -1434,8 +1486,13 @@ function onEnterKey(event) {
 // Вызываем при изменении текста
 const handleInput = (event) => {
   emit('update:newMessage', event.target.value);
+  if (props.centerWhenEmpty && String(event.target.value || '').trim()) composerDropped.value = true;
   adjustTextareaHeight();
 };
+
+watch(() => props.welcome, () => {
+  composerDropped.value = false;
+});
 
 const selectedMessageIds = ref([]);
 
@@ -1493,6 +1550,16 @@ function toggleAiOrchestrator() {
   max-width: var(--chat-column-width);
   box-sizing: border-box;
   padding: 0 8px;
+}
+
+.chat-landing--above {
+  grid-row: 1;
+  align-self: end;
+  justify-self: center;
+  min-height: 0;
+  max-height: 100%;
+  overflow-y: auto;
+  padding-bottom: 12px;
 }
 
 .chat-landing__welcome {
@@ -1622,12 +1689,20 @@ a.chat-landing__branch:visited {
 }
 
 .chat-compose-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   width: 100%;
   flex-shrink: 0;
 }
 
+.chat-compose-row:has(.input-shell--multiline) {
+  align-items: flex-end;
+}
+
 .input-shell {
-  width: 100%;
+  flex: 1 1 auto;
+  width: auto;
   min-width: 0;
   min-height: 44px;
   display: flex;
@@ -1725,9 +1800,10 @@ a.chat-landing__branch:visited {
   overflow-y: hidden;
   box-sizing: border-box;
   vertical-align: middle;
-  white-space: nowrap;
-  word-break: normal;
-  overflow-wrap: normal;
+  /* Перенос и в одну строку: длинный текст растит поле вверх, а не уезжает вбок */
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
   overflow-x: hidden;
 }
 
@@ -1850,19 +1926,22 @@ a.chat-landing__branch:visited {
 
 .send-button,
 .send-button.slot-icon-btn {
-  width: 36px;
-  height: 36px;
+  width: 44px;
+  height: 44px;
   padding: 0;
-  border: none;
-  border-radius: 0;
+  margin-right: 6px;
+  border: 1px solid #dde3ea;
+  border-radius: 50%;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  color: var(--color-primary);
-  background: transparent;
-  transition: color 0.18s ease, opacity 0.15s ease;
+  color: #64748b;
+  background: #fff;
+  box-shadow: none;
+  box-sizing: border-box;
+  transition: border-color 0.2s ease, color 0.18s ease, opacity 0.15s ease;
   touch-action: manipulation;
   user-select: none;
 }
@@ -1874,33 +1953,48 @@ a.chat-landing__branch:visited {
 
 .send-button:hover:not(:disabled),
 .send-button.slot-icon-btn:hover:not(:disabled) {
-  background: transparent;
-  color: var(--color-primary-dark);
+  border-color: #b8c0cc;
+  background: #fff;
+  color: #334155;
 }
 
 .send-button:disabled,
 .send-button.slot-icon-btn:disabled {
-  background: transparent;
-  color: #c5ccd3;
-  opacity: 1;
+  background: #fff;
+  opacity: 0.4;
   cursor: not-allowed;
+}
+
+.chat-compose-row:has(.input-shell:focus-within) .send-button.slot-icon-btn {
+  border-color: #b8c0cc;
+  box-shadow: 0 0 0 3px rgba(51, 65, 85, 0.08);
+}
+
+.chat-compose-row:has(.input-shell--multiline) .send-button {
+  align-self: flex-end;
+  margin-bottom: 4px;
 }
 
 .send-button.recording,
 .send-button.slot-icon-btn.recording {
-  background: transparent;
+  background: #fff;
   color: #334155;
   animation: record-pulse 1.2s ease-in-out infinite;
 }
 
 .send-button.recording--video,
 .send-button.slot-icon-btn.recording--video {
-  background: transparent;
+  background: #fff;
   color: #1e293b;
 }
 
 .send-icon {
   margin-left: 2px;
+}
+
+.send-button .send-icon {
+  margin-left: 0;
+  transform: translate(-1px, 1px);
 }
 
 .slot-cluster {
@@ -1964,6 +2058,33 @@ a.chat-landing__branch:visited {
 .slot-icon-btn.recording {
   color: #334155;
   animation: record-pulse 1.2s ease-in-out infinite;
+}
+
+.external-phone-btn.slot-icon-btn {
+  width: 44px;
+  height: 44px;
+  align-self: center;
+  border: 1px solid #dde3ea;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: none;
+  transition: border-color 0.2s ease, color 0.18s ease;
+}
+
+.external-phone-btn.slot-icon-btn:hover:not(:disabled) {
+  border-color: #b8c0cc;
+  background: #fff;
+  box-shadow: none;
+}
+
+.chat-compose-row:has(.input-shell:focus-within) .external-phone-btn.slot-icon-btn {
+  border-color: #b8c0cc;
+  box-shadow: 0 0 0 3px rgba(51, 65, 85, 0.08);
+}
+
+.chat-compose-row:has(.input-shell--multiline) .external-phone-btn {
+  align-self: flex-end;
+  margin-bottom: 4px;
 }
 
 .plus-button {
@@ -2030,7 +2151,7 @@ a.chat-landing__branch:visited {
 
 .send-button--mode,
 .send-button.slot-icon-btn.send-button--mode {
-  background: transparent;
+  background: #fff;
   color: #64748b;
 }
 
@@ -2196,6 +2317,45 @@ a.chat-landing__branch:visited {
     font-size: 16px;
     max-height: min(96px, 30dvh);
   }
+
+  /* Со второй строки: одна рамка — текст во всю ширину сверху, кнопки строкой снизу */
+  .chat-compose-row:has(.input-shell--multiline) {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 6px;
+    border: 1px solid #dde3ea;
+    border-radius: 20px;
+    background: #fff;
+    box-sizing: border-box;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+
+  .chat-compose-row:has(.input-shell--multiline):focus-within {
+    border-color: #b8c0cc;
+    box-shadow: 0 0 0 3px rgba(51, 65, 85, 0.08);
+  }
+
+  .input-shell--multiline {
+    display: contents;
+  }
+
+  .input-shell--multiline textarea {
+    order: -1;
+    flex: 1 1 100%;
+  }
+
+  .chat-compose-row:has(.input-shell--multiline) .ai-inline-btn,
+  .chat-compose-row:has(.input-shell--multiline) .plus-button,
+  .chat-compose-row:has(.input-shell--multiline) .external-phone-btn,
+  .chat-compose-row:has(.input-shell--multiline) .send-button {
+    align-self: center;
+    margin-bottom: 0;
+  }
+
+  .chat-compose-row:has(.input-shell--multiline) .slot-cluster {
+    margin-left: auto;
+  }
 }
 
 .ai-spinner {
@@ -2284,6 +2444,9 @@ a.chat-landing__branch:visited {
   flex: 1 1 auto;
   min-width: 0;
   width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
 }
 
 

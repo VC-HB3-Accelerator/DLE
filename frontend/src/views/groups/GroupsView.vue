@@ -12,7 +12,7 @@
 
 <template>
   <BaseLayout
-    :is-authenticated="isAuthenticated"
+    :is-authenticated="authIsAuthenticated"
     :identities="identities"
     :token-balances="tokenBalances"
     :is-loading-tokens="isLoadingTokens"
@@ -28,7 +28,7 @@
           disabled
         />
         <HubCard
-          v-if="isAuthenticated"
+          v-if="authIsAuthenticated"
           :title="t('groups.privateGroups')"
           :description="t('groups.privateGroupsDesc')"
           :cta-label="t('common.comingSoon')"
@@ -60,5 +60,5 @@ defineEmits(['auth-action-completed']);
 
 const { t } = useI18n();
 const { canEditData } = usePermissions();
-const { isAuthenticated } = useAuthContext();
+const { isAuthenticated: authIsAuthenticated } = useAuthContext();
 </script>

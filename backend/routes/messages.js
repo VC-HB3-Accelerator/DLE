@@ -15,6 +15,7 @@ const router = express.Router();
 const multer = require('multer');
 const db = require('../db');
 const logger = require('../utils/logger');
+const { errorStatus, publicErrorMessage } = require('../utils/publicError');
 const { broadcastMessagesUpdate } = require('../wsHub');
 const botManager = require('../services/botManager');
 const universalGuestService = require('../services/UniversalGuestService');
@@ -31,6 +32,7 @@ const broadcastSendService = require('../services/broadcastSendService');
 const broadcastAiAgentService = require('../services/broadcastAiAgentService');
 const broadcastDraftService = require('../services/broadcastDraftService');
 const emailTrackingService = require('../services/emailTrackingService');
+const messageHideService = require('../services/messageHideService');
 
 const broadcastUpload = multer({
   storage: multer.memoryStorage(),
@@ -222,7 +224,8 @@ router.get('/public', requireAuth, async (req, res) => {
     if (!sameCard && !String(targetUserId).startsWith('guest_')) {
       const accessResolver = require('../services/accessResolverService');
       const access = await accessResolver.resolveAccess(currentUserId);
-      const ok = await accessResolver.canViewContact(access, targetUserId, currentUserId);
+      const ok = await accessResolver.canViewContact(access, targetUserId, currentUserId)
+        || await accessResolver.isCardChatPeer(currentUserId, targetUserId);
       if (!ok) {
         return res.status(403).json({ success: false, error: 'Forbidden' });
       }
@@ -230,7 +233,7 @@ router.get('/public', requireAuth, async (req, res) => {
     }
     // Своя: ИИ + public-стена карточки.
     // Чужая: public только между парой.
-    // Редактор: все сообщения этого пользователя.
+    // Редактор: все сообщения этого пользователя, кроме приватных (admin_chat — только в личных).
     const { contactCardMessageIncludes } = require('../services/chatSystemRules');
     const {
       includePublicPeer,
@@ -242,17 +245,18 @@ router.get('/public', requireAuth, async (req, res) => {
     // Если нужен только подсчет
     if (countOnly) {
       const countResult = await db.getQuery()(
-        `SELECT COUNT(*) FROM messages 
+        `SELECT COUNT(*) FROM messages m
          WHERE (
-           ($6::boolean AND (user_id = $1 OR sender_id = $1))
+           ($6::boolean AND (m.user_id = $1 OR m.sender_id = $1) AND m.message_type IS DISTINCT FROM 'admin_chat')
            OR (
              NOT $6::boolean AND (
-               ($3::boolean AND message_type = 'public' AND ((user_id = $1 AND sender_id = $2) OR (user_id = $2 AND sender_id = $1)))
-               OR ($5::boolean AND message_type = 'public' AND user_id = $1)
-               OR ($4::boolean AND message_type = 'user_chat' AND user_id = $1)
+               ($3::boolean AND m.message_type = 'public' AND ((m.user_id = $1 AND m.sender_id = $2) OR (m.user_id = $2 AND m.sender_id = $1)))
+               OR ($5::boolean AND m.message_type = 'public' AND m.user_id = $1)
+               OR ($4::boolean AND m.message_type = 'user_chat' AND m.user_id = $1)
              )
            )
-         )`,
+         )
+         AND ${messageHideService.notHiddenSql('m', '$2')}`,
         [targetUserId, currentUserId, includePublicPeer, includeTargetUserChat, includePublicOnCard, includeAllOfUser]
       );
       const totalCount = parseInt(countResult.rows[0].count, 10);
@@ -261,7 +265,7 @@ router.get('/public', requireAuth, async (req, res) => {
     
     // Своя карточка → user_chat (ИИ) + public на этой карточке (посетители + ИИ §3.4).
     // Чужой peer → только public между парой.
-    // Редактор → все сообщения пользователя (user_id или sender_id).
+    // Редактор → все сообщения пользователя (user_id или sender_id), кроме admin_chat.
     const result = await db.getQuery()(
       `SELECT m.id, m.user_id, m.sender_id, decrypt_text(m.sender_type_encrypted, $2) as sender_type, 
               decrypt_text(m.content_encrypted, $2) as content, 
@@ -270,11 +274,15 @@ router.get('/public', requireAuth, async (req, res) => {
               decrypt_text(m.direction_encrypted, $2) as direction, 
               m.created_at, m.message_type,
               m.attachment_filename, m.attachment_mimetype, m.attachment_size, m.metadata,
-              arm.last_read_at
+              arm.last_read_at,
+              CASE WHEN m.message_type = 'public' AND m.sender_id = $5 AND m.user_id <> $5 THEN EXISTS (
+                SELECT 1 FROM admin_read_messages rr
+                 WHERE rr.admin_id = m.user_id AND rr.user_id = m.sender_id AND rr.last_read_at >= m.created_at
+              ) END AS recipient_read
        FROM messages m
        LEFT JOIN admin_read_messages arm ON arm.user_id = m.user_id AND arm.admin_id = $5
        WHERE (
-         ($9::boolean AND (m.user_id = $1 OR m.sender_id = $1))
+         ($9::boolean AND (m.user_id = $1 OR m.sender_id = $1) AND m.message_type IS DISTINCT FROM 'admin_chat')
          OR (
            NOT $9::boolean AND (
              ($6::boolean AND m.message_type = 'public' AND ((m.user_id = $1 AND m.sender_id = $5) OR (m.user_id = $5 AND m.sender_id = $1)))
@@ -283,6 +291,7 @@ router.get('/public', requireAuth, async (req, res) => {
            )
          )
        )
+         AND ${messageHideService.notHiddenSql('m', '$5')}
        ORDER BY m.created_at ASC
        LIMIT $3 OFFSET $4`,
       [targetUserId, encryptionKey, limit, offset, currentUserId, includePublicPeer, includeTargetUserChat, includePublicOnCard, includeAllOfUser]
@@ -290,17 +299,18 @@ router.get('/public', requireAuth, async (req, res) => {
     
     // Получаем общее количество для пагинации
     const countResult = await db.getQuery()(
-      `SELECT COUNT(*) FROM messages 
+      `SELECT COUNT(*) FROM messages m
        WHERE (
-         ($6::boolean AND (user_id = $1 OR sender_id = $1))
+         ($6::boolean AND (m.user_id = $1 OR m.sender_id = $1) AND m.message_type IS DISTINCT FROM 'admin_chat')
          OR (
            NOT $6::boolean AND (
-             ($3::boolean AND message_type = 'public' AND ((user_id = $1 AND sender_id = $2) OR (user_id = $2 AND sender_id = $1)))
-             OR ($5::boolean AND message_type = 'public' AND user_id = $1)
-             OR ($4::boolean AND message_type = 'user_chat' AND user_id = $1)
+             ($3::boolean AND m.message_type = 'public' AND ((m.user_id = $1 AND m.sender_id = $2) OR (m.user_id = $2 AND m.sender_id = $1)))
+             OR ($5::boolean AND m.message_type = 'public' AND m.user_id = $1)
+             OR ($4::boolean AND m.message_type = 'user_chat' AND m.user_id = $1)
            )
          )
-       )`,
+       )
+         AND ${messageHideService.notHiddenSql('m', '$2')}`,
       [targetUserId, currentUserId, includePublicPeer, includeTargetUserChat, includePublicOnCard, includeAllOfUser]
     );
     const totalCount = parseInt(countResult.rows[0].count, 10);
@@ -322,7 +332,8 @@ router.get('/public', requireAuth, async (req, res) => {
       hasMore: offset + limit < totalCount
     });
   } catch (e) {
-    res.status(500).json({ error: 'DB error', details: e.message });
+    logger.error('[messages/public] DB error:', e);
+    res.status(500).json({ error: 'DB error' });
   }
 });
 
@@ -383,7 +394,8 @@ router.get('/private', requireAuth, async (req, res) => {
       hasMore: offset + limit < totalCount
     });
   } catch (e) {
-    res.status(500).json({ error: 'DB error', details: e.message });
+    logger.error('[messages/private] DB error:', e);
+    res.status(500).json({ error: 'DB error' });
   }
 });
 
@@ -393,19 +405,11 @@ router.get('/private', requireAuth, async (req, res) => {
 // УДАЛЕНО: POST /api/messages - УСТАРЕВШИЙ эндпоинт (используйте /api/messages/send или /api/chat/message)
 
 // POST /api/messages/mark-read
-router.post('/mark-read', async (req, res) => {
+router.post('/mark-read', requireAuth, async (req, res) => {
   try {
-    // console.log('[DEBUG] /mark-read req.user:', req.user);
-    // console.log('[DEBUG] /mark-read req.body:', req.body);
-    // НОВАЯ СИСТЕМА РОЛЕЙ: определяем adminId через новую систему
-    let adminId = req.user?.id;
-    
-    // Если нет авторизованного пользователя, используем fallback
-    if (!adminId) {
-      const result = await db.query('SELECT id FROM users LIMIT 1');
-      adminId = result.rows[0]?.id || 1;
-    }
-    
+    const adminId = req.user?.id;
+    if (!adminId) return res.status(401).json({ error: 'Требуется аутентификация' });
+
     const { userId, lastReadAt } = req.body;
     if (!userId || !lastReadAt) {
       // console.error('[ERROR] /mark-read: userId or lastReadAt missing');
@@ -416,27 +420,21 @@ router.post('/mark-read', async (req, res) => {
       VALUES ($1, $2, $3)
       ON CONFLICT (admin_id, user_id) DO UPDATE SET last_read_at = EXCLUDED.last_read_at
     `, [adminId, userId, lastReadAt]);
+    const inboxNotice = require('../services/inboxNoticeService');
+    inboxNotice.sendUnreadChanged(adminId);
+    inboxNotice.sendMessagesRead([userId], adminId);
     res.json({ success: true });
   } catch (e) {
-    // console.error('[ERROR] /mark-read:', e);
-    res.status(500).json({ error: e.message });
+    logger.error('[messages/mark-read] error:', e);
+    res.status(500).json({ error: 'Внутренняя ошибка сервера' });
   }
 });
 
 // GET /api/messages/read-status
-router.get('/read-status', async (req, res) => {
+router.get('/read-status', requireAuth, async (req, res) => {
   try {
-    // console.log('[DEBUG] /read-status req.user:', req.user);
-    // console.log('[DEBUG] /read-status req.session:', req.session);
-    // console.log('[DEBUG] /read-status req.session.userId:', req.session && req.session.userId);
-    // НОВАЯ СИСТЕМА РОЛЕЙ: определяем adminId через новую систему
-    let adminId = req.user?.id;
-    
-    // Если нет авторизованного пользователя, используем fallback
-    if (!adminId) {
-      const result = await db.query('SELECT id FROM users LIMIT 1');
-      adminId = result.rows[0]?.id || 1;
-    }
+    const adminId = req.user?.id;
+    if (!adminId) return res.status(401).json({ error: 'Требуется аутентификация' });
     const result = await db.query('SELECT user_id, last_read_at FROM admin_read_messages WHERE admin_id = $1', [adminId]);
     // console.log('[DEBUG] /read-status SQL result:', result.rows);
     const map = {};
@@ -445,8 +443,8 @@ router.get('/read-status', async (req, res) => {
     }
     res.json(map);
   } catch (e) {
-    // console.error('[ERROR] /read-status:', e);
-    res.status(500).json({ error: e.message });
+    logger.error('[messages/read-status] error:', e);
+    res.status(500).json({ error: 'Внутренняя ошибка сервера' });
   }
 });
 
@@ -477,6 +475,35 @@ async function ensureBroadcastEditorAccess(req, res) {
   return { allowed: true, access };
 }
 
+async function loadOwnCampaign(req, res, campaignId) {
+  const accessResolver = require('../services/accessResolverService');
+  const viewerId = req.session?.userId || req.user?.id;
+  const campaign = await broadcastService.getCampaignById(campaignId);
+  if (!accessResolver.canManageBroadcastCampaign(req.viewerAccess, campaign, viewerId)) {
+    res.status(404).json({ error: 'Рассылка не найдена' });
+    return null;
+  }
+  return campaign;
+}
+
+function broadcastSenderFilter(req) {
+  return req.viewerAccess?.dataScope === 'global' ? null : (req.session?.userId || req.user?.id);
+}
+
+async function ensureTemplateEditable(req, res, templateId) {
+  const template = await broadcastService.getTemplateById(templateId);
+  if (!template) {
+    res.status(404).json({ error: 'Шаблон не найден' });
+    return false;
+  }
+  const viewerId = req.session?.userId || req.user?.id;
+  if (req.viewerAccess?.dataScope !== 'global' && Number(template.created_by) !== Number(viewerId)) {
+    res.status(403).json({ error: 'Шаблон может менять только автор или редактор платформы' });
+    return false;
+  }
+  return true;
+}
+
 router.get('/broadcast/recipients-summary', requireAuth, requireBroadcastScoped(), async (req, res) => {
   const access = await ensureBroadcastEditorAccess(req, res);
   if (!access.allowed) {
@@ -505,7 +532,7 @@ router.get('/broadcast/recipients-summary', requireAuth, requireBroadcastScoped(
     res.json({ success: true, summary });
   } catch (error) {
     logger.error('[Messages] Broadcast recipients summary error:', error);
-    res.status(500).json({ error: 'Ошибка проверки получателей', details: error.message });
+    res.status(500).json({ error: 'Ошибка проверки получателей' });
   }
 });
 
@@ -521,7 +548,7 @@ router.get('/broadcast/ai-agent/settings', requireAuth, requireBroadcastScoped()
     res.json({ success: true, settings, defaults });
   } catch (error) {
     logger.error('[Messages] Broadcast AI agent settings get error:', error);
-    res.status(500).json({ error: 'Ошибка получения настроек AI-агента', details: error.message });
+    res.status(500).json({ error: 'Ошибка получения настроек AI-агента' });
   }
 });
 
@@ -533,12 +560,15 @@ router.get('/broadcast/ai-agent/history', requireAuth, requireBroadcastScoped(),
 
   try {
     const limit = parseInt(req.query.limit, 10) || 50;
-    const drafts = await broadcastDraftService.listRecentGeneratedDrafts({ limit });
+    const drafts = await broadcastDraftService.listRecentGeneratedDrafts({
+      limit,
+      senderId: broadcastSenderFilter(req)
+    });
     res.set('Cache-Control', 'no-store');
     res.json({ success: true, drafts });
   } catch (error) {
     logger.error('[Messages] Broadcast AI agent history error:', error);
-    res.status(500).json({ error: 'Ошибка получения истории генераций', details: error.message });
+    res.status(500).json({ error: 'Ошибка получения истории генераций' });
   }
 });
 
@@ -546,6 +576,9 @@ router.put('/broadcast/ai-agent/settings', requireAuth, requireBroadcastScoped()
   const access = await ensureBroadcastEditorAccess(req, res);
   if (!access.allowed) {
     return;
+  }
+  if (req.viewerAccess?.dataScope !== 'global') {
+    return res.status(403).json({ error: 'Настройки ИИ-агента рассылки меняет только редактор платформы' });
   }
 
   try {
@@ -555,7 +588,7 @@ router.put('/broadcast/ai-agent/settings', requireAuth, requireBroadcastScoped()
     res.json({ success: true, settings, defaults });
   } catch (error) {
     logger.error('[Messages] Broadcast AI agent settings save error:', error);
-    res.status(400).json({ error: error.message || 'Ошибка сохранения настроек AI-агента' });
+    res.status(500).json({ error: 'Ошибка сохранения настроек AI-агента' });
   }
 });
 
@@ -574,7 +607,7 @@ router.get('/broadcast/ai-agent/models', requireAuth, requireBroadcastScoped(), 
     res.json({ success: true, models: filtered });
   } catch (error) {
     logger.error('[Messages] Broadcast AI agent models error:', error);
-    res.status(500).json({ error: 'Ошибка получения моделей', details: error.message });
+    res.status(500).json({ error: 'Ошибка получения моделей' });
   }
 });
 
@@ -599,6 +632,11 @@ router.post('/broadcast/ai-agent/preview', requireAuth, requireBroadcastScoped()
   }
 
   try {
+    const accessResolver = require('../services/accessResolverService');
+    const viewerId = req.session?.userId || req.user?.id;
+    if (!(await accessResolver.canViewContact(req.viewerAccess, userId, viewerId))) {
+      return res.status(403).json({ error: 'Доступ к этому контакту запрещен' });
+    }
     const result = await broadcastAiAgentService.personalizeForRecipient({
       userId,
       subject,
@@ -611,7 +649,44 @@ router.post('/broadcast/ai-agent/preview', requireAuth, requireBroadcastScoped()
     res.json({ success: true, result });
   } catch (error) {
     logger.error('[Messages] Broadcast AI agent preview error:', error);
-    res.status(400).json({ error: error.message || 'Ошибка персонализации' });
+    const status = errorStatus(error);
+    res.status(status).json({ error: publicErrorMessage(error, 'Ошибка персонализации', status) });
+  }
+});
+
+/** HTML-превью письма рассылки (тот же compose, что SMTP). Без LLM. */
+router.post('/broadcast/preview-html', requireAuth, requireBroadcastScoped(), async (req, res) => {
+  const access = await ensureBroadcastEditorAccess(req, res);
+  if (!access.allowed) {
+    return;
+  }
+
+  try {
+    const {
+      composeEmailPreview,
+      resolveGreeting
+    } = require('../utils/broadcastEmailCompose');
+    const subject = String(req.body?.subject || '').trim();
+    const greeting = resolveGreeting(req.body?.greeting);
+    const body = String(req.body?.body ?? req.body?.message ?? '').trim();
+    const signature = String(req.body?.signature || '').trim();
+    const legalFooter = String(req.body?.legal_footer || '').trim();
+
+    if (!body) {
+      return res.status(400).json({ error: 'body обязателен' });
+    }
+
+    const preview = composeEmailPreview({
+      subject,
+      greeting,
+      body,
+      signature,
+      legalFooter
+    });
+    res.json({ success: true, ...preview });
+  } catch (error) {
+    logger.error('[Messages] Broadcast preview-html error:', error);
+    res.status(500).json({ error: 'Ошибка сборки превью письма' });
   }
 });
 
@@ -626,7 +701,7 @@ router.get('/broadcast/templates', requireAuth, requireBroadcastScoped(), async 
     res.json({ success: true, templates });
   } catch (error) {
     logger.error('[Messages] Broadcast templates list error:', error);
-    res.status(500).json({ error: 'Ошибка получения шаблонов', details: error.message });
+    res.status(500).json({ error: 'Ошибка получения шаблонов' });
   }
 });
 
@@ -665,7 +740,7 @@ router.post('/broadcast/templates', requireAuth, requireBroadcastScoped(), async
     res.status(201).json({ success: true, template });
   } catch (error) {
     logger.error('[Messages] Broadcast template create error:', error);
-    res.status(500).json({ error: 'Ошибка сохранения шаблона', details: error.message });
+    res.status(500).json({ error: 'Ошибка сохранения шаблона' });
   }
 });
 
@@ -692,6 +767,7 @@ router.put('/broadcast/templates/:id', requireAuth, requireBroadcastScoped(), as
   }
 
   try {
+    if (!(await ensureTemplateEditable(req, res, templateId))) return;
     const template = await broadcastService.updateTemplate(templateId, {
       name,
       subject,
@@ -707,7 +783,7 @@ router.put('/broadcast/templates/:id', requireAuth, requireBroadcastScoped(), as
     res.json({ success: true, template });
   } catch (error) {
     logger.error(`[Messages] Broadcast template ${templateId} update error:`, error);
-    res.status(500).json({ error: 'Ошибка обновления шаблона', details: error.message });
+    res.status(500).json({ error: 'Ошибка обновления шаблона' });
   }
 });
 
@@ -723,6 +799,7 @@ router.delete('/broadcast/templates/:id', requireAuth, requireBroadcastScoped(),
   }
 
   try {
+    if (!(await ensureTemplateEditable(req, res, templateId))) return;
     const deleted = await broadcastService.deleteTemplate(templateId);
     if (!deleted) {
       return res.status(404).json({ error: 'Шаблон не найден' });
@@ -731,7 +808,7 @@ router.delete('/broadcast/templates/:id', requireAuth, requireBroadcastScoped(),
     res.json({ success: true });
   } catch (error) {
     logger.error(`[Messages] Broadcast template ${templateId} delete error:`, error);
-    res.status(500).json({ error: 'Ошибка удаления шаблона', details: error.message });
+    res.status(500).json({ error: 'Ошибка удаления шаблона' });
   }
 });
 
@@ -746,9 +823,21 @@ router.get('/broadcast/history', requireAuth, requireBroadcastScoped(), async (r
     const offset = parseInt(req.query.offset, 10) || 0;
     const dateFrom = String(req.query.dateFrom || '').trim();
     const dateTo = String(req.query.dateTo || '').trim();
+    const idsOnly = req.query.idsOnly === '1'
+      || req.query.idsOnly === 'true'
+      || req.query.ids_only === '1'
+      || req.query.ids_only === 'true';
     const viewerId = req.session?.userId || req.user?.id;
     // own: только свои кампании; global editor — все
     const senderIdFilter = access.access?.dataScope === 'global' ? null : viewerId;
+    if (idsOnly) {
+      const idsPayload = await broadcastService.getHistoryIds({
+        dateFrom,
+        dateTo,
+        senderId: senderIdFilter
+      });
+      return res.json({ success: true, ...idsPayload });
+    }
     const history = await broadcastService.getHistory({
       limit,
       offset,
@@ -759,7 +848,7 @@ router.get('/broadcast/history', requireAuth, requireBroadcastScoped(), async (r
     res.json({ success: true, ...history });
   } catch (error) {
     logger.error('[Messages] Broadcast history error:', error);
-    res.status(500).json({ error: 'Ошибка получения истории рассылок', details: error.message });
+    res.status(500).json({ error: 'Ошибка получения истории рассылок' });
   }
 });
 
@@ -776,7 +865,9 @@ router.delete('/broadcast/campaigns', requireAuth, requireBroadcastScoped(), asy
   }
 
   try {
-    const result = await broadcastService.deleteCampaigns(campaignIds);
+    const result = await broadcastService.deleteCampaigns(campaignIds, {
+      senderId: broadcastSenderFilter(req)
+    });
     if (!result.deleted) {
       return res.status(404).json({ error: 'Рассылки не найдены' });
     }
@@ -784,7 +875,7 @@ router.delete('/broadcast/campaigns', requireAuth, requireBroadcastScoped(), asy
     res.json({ success: true, deleted: result.deleted });
   } catch (error) {
     logger.error('[Messages] Broadcast campaigns delete error:', error);
-    res.status(500).json({ error: 'Ошибка удаления рассылок', details: error.message });
+    res.status(500).json({ error: 'Ошибка удаления рассылок' });
   }
 });
 
@@ -795,11 +886,21 @@ router.get('/broadcast/analytics', requireAuth, requireBroadcastScoped(), async 
   }
 
   try {
-    const analytics = await broadcastService.getAnalytics();
+    const campaignIds = broadcastService.parseRecipientIds(
+      req.query?.campaignIds || req.query?.campaign_ids
+    );
+    const recipientIds = campaignIds.length
+      ? []
+      : broadcastService.parseRecipientIds(req.query?.ids);
+    const analytics = await broadcastService.getAnalytics({
+      senderId: broadcastSenderFilter(req),
+      campaignIds,
+      recipientIds
+    });
     res.json({ success: true, analytics });
   } catch (error) {
     logger.error('[Messages] Broadcast analytics error:', error);
-    res.status(500).json({ error: 'Ошибка получения аналитики рассылок', details: error.message });
+    res.status(500).json({ error: 'Ошибка получения аналитики рассылок' });
   }
 });
 
@@ -815,6 +916,7 @@ router.get('/broadcast/campaigns/:id', requireAuth, requireBroadcastScoped(), as
   }
 
   try {
+    if (!(await loadOwnCampaign(req, res, campaignId))) return;
     const details = await broadcastService.getCampaignDetails(campaignId);
     if (!details) {
       return res.status(404).json({ error: 'Рассылка не найдена' });
@@ -823,7 +925,7 @@ router.get('/broadcast/campaigns/:id', requireAuth, requireBroadcastScoped(), as
     res.json({ success: true, ...details });
   } catch (error) {
     logger.error(`[Messages] Broadcast campaign ${campaignId} details error:`, error);
-    res.status(500).json({ error: 'Ошибка получения деталей рассылки', details: error.message });
+    res.status(500).json({ error: 'Ошибка получения деталей рассылки' });
   }
 });
 
@@ -854,8 +956,9 @@ router.post('/broadcast/campaigns', requireAuth, requireBroadcastScoped(), broad
       ? (() => { try { return JSON.parse(req.body.schedule_days); } catch { return []; } })()
       : req.body?.schedule_days
   );
-  const scheduleHourStart = Number(req.body?.schedule_hour_start);
-  const scheduleHourEnd = Number(req.body?.schedule_hour_end);
+  // Часы окна убраны из продукта: всегда круглосуточно в выбранные дни (start === end).
+  const scheduleHourStart = 0;
+  const scheduleHourEnd = 0;
   const scheduleTimezone = String(req.body?.schedule_timezone || 'Europe/Moscow').trim();
   const channels = broadcastService.normalizeBroadcastChannels(
     typeof req.body?.channels === 'string'
@@ -956,7 +1059,7 @@ router.post('/broadcast/campaigns', requireAuth, requireBroadcastScoped(), broad
     });
   } catch (error) {
     logger.error('[Messages] Broadcast campaign create error:', error);
-    res.status(500).json({ error: 'Ошибка создания рассылки', details: error.message });
+    res.status(500).json({ error: 'Ошибка создания рассылки' });
   }
 });
 
@@ -975,6 +1078,7 @@ router.post('/broadcast/campaigns/:id/prepare', requireAuth, requireBroadcastSco
   const wait = req.body?.wait === true || req.body?.wait === 'true';
 
   try {
+    if (!(await loadOwnCampaign(req, res, campaignId))) return;
     if (!wait) {
       setImmediate(() => {
         broadcastDraftService.prepareCampaignDrafts({
@@ -1016,7 +1120,8 @@ router.post('/broadcast/campaigns/:id/prepare', requireAuth, requireBroadcastSco
     res.json({ success: true, ...result });
   } catch (error) {
     logger.error(`[Messages] Broadcast campaign ${campaignId} prepare error:`, error);
-    res.status(400).json({ error: error.message || 'Ошибка подготовки черновиков' });
+    const status = errorStatus(error);
+    res.status(status).json({ error: publicErrorMessage(error, 'Ошибка подготовки черновиков', status) });
   }
 });
 
@@ -1032,12 +1137,13 @@ router.get('/broadcast/campaigns/:id/drafts', requireAuth, requireBroadcastScope
   }
 
   try {
+    if (!(await loadOwnCampaign(req, res, campaignId))) return;
     const drafts = await broadcastDraftService.listDrafts(campaignId);
     res.set('Cache-Control', 'no-store');
     res.json({ success: true, drafts });
   } catch (error) {
     logger.error(`[Messages] Broadcast campaign ${campaignId} drafts error:`, error);
-    res.status(500).json({ error: 'Ошибка получения черновиков', details: error.message });
+    res.status(500).json({ error: 'Ошибка получения черновиков' });
   }
 });
 
@@ -1054,6 +1160,7 @@ router.get('/broadcast/campaigns/:id/drafts/:userId', requireAuth, requireBroadc
   }
 
   try {
+    if (!(await loadOwnCampaign(req, res, campaignId))) return;
     const draft = await broadcastDraftService.getDraft({ campaignId, recipientUserId: userId });
     if (!draft) {
       return res.status(404).json({ error: 'Черновик не найден' });
@@ -1062,7 +1169,7 @@ router.get('/broadcast/campaigns/:id/drafts/:userId', requireAuth, requireBroadc
     res.json({ success: true, draft });
   } catch (error) {
     logger.error(`[Messages] Broadcast draft get error:`, error);
-    res.status(500).json({ error: 'Ошибка получения черновика', details: error.message });
+    res.status(500).json({ error: 'Ошибка получения черновика' });
   }
 });
 
@@ -1079,16 +1186,22 @@ router.put('/broadcast/campaigns/:id/drafts/:userId', requireAuth, requireBroadc
   }
 
   try {
+    if (!(await loadOwnCampaign(req, res, campaignId))) return;
     const draft = await broadcastDraftService.updateDraftContent({
       campaignId,
       recipientUserId: userId,
       subject: req.body?.subject,
-      body: req.body?.body
+      body: req.body?.body,
+      greeting: req.body?.greeting,
+      message: req.body?.message ?? req.body?.message_body,
+      signature: req.body?.signature,
+      legalFooter: req.body?.legal_footer ?? req.body?.legalFooter
     });
     res.json({ success: true, draft });
   } catch (error) {
     logger.error(`[Messages] Broadcast draft update error:`, error);
-    res.status(400).json({ error: error.message || 'Ошибка сохранения черновика' });
+    const status = errorStatus(error);
+    res.status(status).json({ error: publicErrorMessage(error, 'Ошибка сохранения черновика', status) });
   }
 });
 
@@ -1104,6 +1217,7 @@ router.get('/broadcast/campaigns/:id/status', requireAuth, requireBroadcastScope
   }
 
   try {
+    if (!(await loadOwnCampaign(req, res, campaignId))) return;
     const status = await broadcastService.getCampaignProgress(campaignId);
     if (!status) {
       return res.status(404).json({ error: 'Рассылка не найдена' });
@@ -1118,7 +1232,7 @@ router.get('/broadcast/campaigns/:id/status', requireAuth, requireBroadcastScope
     });
   } catch (error) {
     logger.error(`[Messages] Broadcast campaign ${campaignId} status error:`, error);
-    res.status(500).json({ error: 'Ошибка получения статуса рассылки', details: error.message });
+    res.status(500).json({ error: 'Ошибка получения статуса рассылки' });
   }
 });
 
@@ -1136,6 +1250,7 @@ router.post('/broadcast/campaigns/:id/start', requireAuth, requireBroadcastScope
   }
 
   try {
+    if (!(await loadOwnCampaign(req, res, campaignId))) return;
     const channels = req.body?.channels != null
       ? broadcastService.normalizeBroadcastChannels(req.body.channels)
       : null;
@@ -1144,7 +1259,8 @@ router.post('/broadcast/campaigns/:id/start', requireAuth, requireBroadcastScope
     res.json({ success: true, campaign });
   } catch (error) {
     logger.error(`[Messages] Broadcast campaign ${campaignId} start error:`, error);
-    res.status(400).json({ error: 'Не удалось запустить рассылку', details: error.message });
+    const status = errorStatus(error);
+    res.status(status).json({ error: 'Не удалось запустить рассылку', details: publicErrorMessage(error, undefined, status) });
   }
 });
 
@@ -1163,6 +1279,7 @@ router.post('/broadcast/campaigns/:id/pause', requireAuth, requireBroadcastScope
   }
 
   try {
+    if (!(await loadOwnCampaign(req, res, campaignId))) return;
     const campaign = await broadcastService.pauseCampaign({ campaignId, actorId, reason });
     if (!campaign) {
       return res.status(400).json({ error: 'Рассылка не находится в процессе отправки' });
@@ -1171,7 +1288,7 @@ router.post('/broadcast/campaigns/:id/pause', requireAuth, requireBroadcastScope
     res.json({ success: true, campaign });
   } catch (error) {
     logger.error(`[Messages] Broadcast campaign ${campaignId} pause error:`, error);
-    res.status(500).json({ error: 'Ошибка паузы рассылки', details: error.message });
+    res.status(500).json({ error: 'Ошибка паузы рассылки' });
   }
 });
 
@@ -1189,12 +1306,14 @@ router.post('/broadcast/campaigns/:id/resume', requireAuth, requireBroadcastScop
   }
 
   try {
+    if (!(await loadOwnCampaign(req, res, campaignId))) return;
     const campaign = await broadcastService.startCampaign({ campaignId, actorId });
     broadcastQueueService.enqueue(campaignId);
     res.json({ success: true, campaign });
   } catch (error) {
     logger.error(`[Messages] Broadcast campaign ${campaignId} resume error:`, error);
-    res.status(400).json({ error: 'Не удалось возобновить рассылку', details: error.message });
+    const status = errorStatus(error);
+    res.status(status).json({ error: 'Не удалось возобновить рассылку', details: publicErrorMessage(error, undefined, status) });
   }
 });
 
@@ -1213,6 +1332,7 @@ router.post('/broadcast/campaigns/:id/interrupt', requireAuth, requireBroadcastS
   }
 
   try {
+    if (!(await loadOwnCampaign(req, res, campaignId))) return;
     const campaign = await broadcastService.interruptCampaign({ campaignId, actorId, reason });
     if (!campaign) {
       return res.status(400).json({ error: 'Рассылку нельзя остановить в текущем статусе' });
@@ -1221,7 +1341,7 @@ router.post('/broadcast/campaigns/:id/interrupt', requireAuth, requireBroadcastS
     res.json({ success: true, campaign });
   } catch (error) {
     logger.error(`[Messages] Broadcast campaign ${campaignId} interrupt error:`, error);
-    res.status(500).json({ error: 'Ошибка остановки рассылки', details: error.message });
+    res.status(500).json({ error: 'Ошибка остановки рассылки' });
   }
 });
 
@@ -1237,10 +1357,7 @@ router.get('/broadcast/campaigns/:id/events', requireAuth, requireBroadcastScope
   }
 
   try {
-    const campaign = await broadcastService.getCampaignById(campaignId);
-    if (!campaign) {
-      return res.status(404).json({ error: 'Рассылка не найдена' });
-    }
+    if (!(await loadOwnCampaign(req, res, campaignId))) return;
 
     const events = await broadcastService.getCampaignEvents(campaignId, {
       limit: parseInt(req.query.limit, 10) || 50
@@ -1248,7 +1365,7 @@ router.get('/broadcast/campaigns/:id/events', requireAuth, requireBroadcastScope
     res.json({ success: true, events });
   } catch (error) {
     logger.error(`[Messages] Broadcast campaign ${campaignId} events error:`, error);
-    res.status(500).json({ error: 'Ошибка получения событий рассылки', details: error.message });
+    res.status(500).json({ error: 'Ошибка получения событий рассылки' });
   }
 });
 
@@ -1264,10 +1381,7 @@ router.post('/broadcast/campaigns/:id/complete', requireAuth, requireBroadcastSc
   }
 
   try {
-    const existingCampaign = await broadcastService.getCampaignById(campaignId);
-    if (!existingCampaign) {
-      return res.status(404).json({ error: 'Рассылка не найдена' });
-    }
+    if (!(await loadOwnCampaign(req, res, campaignId))) return;
 
     const campaign = await broadcastService.completeCampaign({
       campaignId,
@@ -1277,7 +1391,7 @@ router.post('/broadcast/campaigns/:id/complete', requireAuth, requireBroadcastSc
     res.json({ success: true, campaign });
   } catch (error) {
     logger.error(`[Messages] Broadcast campaign ${campaignId} complete error:`, error);
-    res.status(500).json({ error: 'Ошибка завершения рассылки', details: error.message });
+    res.status(500).json({ error: 'Ошибка завершения рассылки' });
   }
 });
 
@@ -1296,10 +1410,7 @@ router.post('/broadcast/campaigns/:id/deliveries', requireAuth, requireBroadcast
   }
 
   try {
-    const existingCampaign = await broadcastService.getCampaignById(campaignId);
-    if (!existingCampaign) {
-      return res.status(404).json({ error: 'Рассылка не найдена' });
-    }
+    if (!(await loadOwnCampaign(req, res, campaignId))) return;
 
     await broadcastService.recordDelivery({
       campaignId,
@@ -1312,7 +1423,7 @@ router.post('/broadcast/campaigns/:id/deliveries', requireAuth, requireBroadcast
     res.json({ success: true });
   } catch (error) {
     logger.error(`[Messages] Broadcast campaign ${campaignId} delivery error:`, error);
-    res.status(500).json({ error: 'Ошибка записи доставки', details: error.message });
+    res.status(500).json({ error: 'Ошибка записи доставки' });
   }
 });
 
@@ -1367,10 +1478,8 @@ router.post('/broadcast', requireAuth, requireBroadcastScoped(), broadcastUpload
   try {
     let campaignChannels = null;
     if (campaignId && !Number.isNaN(campaignId)) {
-      const campaign = await broadcastService.getCampaignById(campaignId);
-      if (!campaign) {
-        return res.status(404).json({ error: 'Рассылка не найдена' });
-      }
+      const campaign = await loadOwnCampaign(req, res, campaignId);
+      if (!campaign) return;
       if (['completed', 'interrupted'].includes(campaign.status)) {
         return res.status(400).json({ error: 'Рассылка уже завершена' });
       }
@@ -1415,7 +1524,7 @@ router.post('/broadcast', requireAuth, requireBroadcastScoped(), broadcastUpload
     }
 
     if (!res.headersSent) {
-      res.status(500).json({ error: 'Ошибка рассылки', details: e.message });
+      res.status(500).json({ error: 'Ошибка рассылки' });
     }
   }
 });
@@ -1561,7 +1670,7 @@ router.post('/send', requireAuth, maybeChatUpload, async (req, res) => {
         attachments: guestAttachments
       });
 
-      broadcastMessagesUpdate();
+      // saveAiResponse уже шлёт broadcastGuestChatUpdate (web-гость + редакторы)
 
       return res.json({
         success: true,
@@ -1629,9 +1738,16 @@ router.post('/send', requireAuth, maybeChatUpload, async (req, res) => {
 
     console.log('[DEBUG] /messages/send: canSend:', permissionCheck.canSend, 'senderRole:', senderRole, 'recipientRole:', recipientRole, 'error:', permissionCheck.errorMessage);
 
-    if (!permissionCheck.canSend) {
+    const accessResolver = require('../services/accessResolverService');
+    if (
+      !permissionCheck.canSend
+      && !(hasPermission(senderRole, PERMISSIONS.SEND_TO_USERS) && await accessResolver.canReplyTo(senderId, recipientIdNum))
+    ) {
       return res.status(403).json({
-        error: permissionCheck.errorMessage || 'Недостаточно прав для отправки сообщения этому получателю'
+        error: hasPermission(senderRole, PERMISSIONS.SEND_TO_USERS)
+          ? accessResolver.REPLY_ONLY_MESSAGE
+          : (permissionCheck.errorMessage || 'Недостаточно прав для отправки сообщения этому получателю'),
+        code: 'REPLY_ONLY'
       });
     }
 
@@ -1660,176 +1776,18 @@ router.post('/send', requireAuth, maybeChatUpload, async (req, res) => {
       }
     });
 
-    // Отправляем сообщение через Telegram/Email, если у получателя есть эти идентификаторы
-    try {
-      const encryptionUtils = require('../utils/encryptionUtils');
-      const encryptionKey = encryptionUtils.getEncryptionKey();
-      const botManager = require('../services/botManager');
-      const FRONTEND_URL = process.env.FRONTEND_URL || 'https://ru.hb3-accelerator.com';
-      
-      // Получаем все идентификаторы получателя
-      const identitiesRes = await db.getQuery()(
-        'SELECT decrypt_text(provider_encrypted, $2) as provider, decrypt_text(provider_id_encrypted, $2) as provider_id FROM user_identities WHERE user_id = $1',
-        [recipientIdNum, encryptionKey]
-      );
-      const identities = identitiesRes.rows;
-      
-      // Функция для добавления параметров к ссылкам на страницы контента
-      // Редактор копирует URL из адресной строки и отправляет его в чат
-      // Функция находит все ссылки на /content/page/ или /public/page/ и добавляет параметры авторизации
-      // Best practice: используем встроенный URL API для надежной обработки
-      const addAuthParamsToLinks = (text, telegramId, email) => {
-        if (!text) return text;
-        
-        const params = {};
-        if (telegramId) {
-          params.telegramId = telegramId;
-        }
-        if (email) {
-          params.email = email;
-        }
-        
-        if (Object.keys(params).length === 0) return text;
-        
-        // Вспомогательная функция для добавления параметров к URL
-        const addParamsToUrl = (urlString, baseUrl = null) => {
-          try {
-            // Парсим URL (полный или относительный)
-            const url = baseUrl ? new URL(urlString, baseUrl) : new URL(urlString);
-            
-            // Проверяем, является ли это страницей контента
-            const pathname = url.pathname;
-            if (!pathname.match(/^\/content\/page\/\d+$/) && !pathname.match(/^\/public\/page\/\d+$/)) {
-              return urlString; // Не страница контента, возвращаем как есть
-            }
-            
-            // Проверяем, не добавлены ли уже параметры авторизации
-            if (url.searchParams.has('telegramId') || url.searchParams.has('email')) {
-              return urlString; // Параметры уже есть
-            }
-            
-            // Добавляем параметры
-            Object.entries(params).forEach(([key, value]) => {
-              url.searchParams.set(key, value);
-            });
-            
-            return url.toString();
-          } catch (error) {
-            // Если URL некорректный, возвращаем как есть
-            return urlString;
-          }
-        };
-        
-        // Обрабатываем HTML-ссылки <a href="...">
-        text = text.replace(/<a\s+([^>]*?)href=["']([^"']*)["']([^>]*)>/gi, (match, beforeAttrs, url, afterAttrs) => {
-          if (!url) return match;
-          
-          const newUrl = addParamsToUrl(url, FRONTEND_URL);
-          if (newUrl === url) return match; // URL не изменился
-          
-          return `<a ${beforeAttrs || ''}href="${newUrl}"${afterAttrs || ''}>`;
+    // Дублирование на email/Telegram — только сообщения редактора; не редактор — только веб (TZ_CONTACTS_ACCESS_AND_MESSAGING §4.3)
+    if (senderRole === ROLES.EDITOR) {
+      try {
+        const { deliverToContactChannels } = require('../services/outboundChannelDeliveryService');
+        await deliverToContactChannels({
+          recipientUserId: recipientIdNum,
+          content,
+          logPrefix: '[messages/send]'
         });
-        
-        // Обрабатываем обычные текстовые ссылки (URL из адресной строки браузера)
-        // Ищем все варианты: полные URL и относительные пути
-        // Используем два отдельных паттерна для надежности
-        
-        // Паттерн для полных URL: https://domain.com/content/page/38
-        const fullUrlPattern = /https?:\/\/[^\s<>"']+?(?:\/content\/page\/\d+|\/public\/page\/\d+)[^\s<>"']*/gi;
-        
-        text = text.replace(fullUrlPattern, (match, offset) => {
-          // Проверяем, не находимся ли мы внутри HTML-тега
-          const beforeMatch = text.substring(0, offset);
-          const lastOpenTag = beforeMatch.lastIndexOf('<a');
-          const lastCloseTag = beforeMatch.lastIndexOf('</a>');
-          
-          if (lastOpenTag > lastCloseTag) {
-            // Мы внутри открытого тега <a>, пропускаем
-            return match;
-          }
-          
-          // Обрабатываем URL
-          const newUrl = addParamsToUrl(match);
-          return newUrl === match ? match : newUrl;
-        });
-        
-        // Паттерн для относительных путей: /content/page/38
-        const relativePathPattern = /\/content\/page\/\d+[^\s<>"']*|\/public\/page\/\d+[^\s<>"']*/g;
-        
-        text = text.replace(relativePathPattern, (match, offset) => {
-          // Пропускаем, если это уже полный URL (начинается с http)
-          if (offset > 0 && text.substring(Math.max(0, offset - 7), offset).match(/https?:\/\//i)) {
-            return match;
-          }
-          
-          // Проверяем, не находимся ли мы внутри HTML-тега
-          const beforeMatch = text.substring(0, offset);
-          const lastOpenTag = beforeMatch.lastIndexOf('<a');
-          const lastCloseTag = beforeMatch.lastIndexOf('</a>');
-          
-          if (lastOpenTag > lastCloseTag) {
-            // Мы внутри открытого тега <a>, пропускаем
-            return match;
-          }
-          
-          // Обрабатываем относительный путь
-          const newUrl = addParamsToUrl(match, FRONTEND_URL);
-          return newUrl === match ? match : newUrl;
-        });
-        
-        return text;
-      };
-      
-      // Отправка через Telegram
-      const telegramIdentity = identities.find(i => i.provider === 'telegram');
-      if (telegramIdentity && telegramIdentity.provider_id) {
-        try {
-          const telegramBot = botManager.getBot('telegram');
-          if (telegramBot && telegramBot.isInitialized) {
-            // Добавляем параметры к ссылкам для автоматической авторизации
-            const contentWithLinks = addAuthParamsToLinks(content, telegramIdentity.provider_id, null);
-            await telegramBot.getBot().telegram.sendMessage(telegramIdentity.provider_id, contentWithLinks);
-            logger.info(`[messages/send] Сообщение отправлено через Telegram пользователю ${recipientIdNum}`);
-          } else {
-            logger.warn('[messages/send] Telegram Bot не инициализирован, сообщение сохранено только в истории');
-          }
-        } catch (telegramError) {
-          logger.error('[messages/send] Ошибка отправки через Telegram:', telegramError);
-        }
+      } catch (deliveryError) {
+        logger.warn('[messages/send] Ошибка отправки через внешние каналы (не критично):', deliveryError);
       }
-      
-      // Отправка через Email
-      const emailIdentity = identities.find(i => i.provider === 'email');
-      if (emailIdentity && emailIdentity.provider_id) {
-        try {
-          const emailBot = botManager.getBot('email');
-          if (emailBot && emailBot.isInitialized) {
-            // Добавляем параметры к ссылкам для автоматической авторизации
-            const contentWithLinks = addAuthParamsToLinks(content, null, emailIdentity.provider_id);
-            
-            // Проверяем, содержит ли контент HTML-теги
-            const isHtml = /<[a-z][\s\S]*>/i.test(contentWithLinks);
-            
-            if (isHtml) {
-              // Если контент содержит HTML, отправляем как HTML с текстовой версией
-              // Создаем текстовую версию (удаляем HTML-теги для простоты)
-              const textVersion = contentWithLinks.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
-              await emailBot.sendEmailWithHtml(emailIdentity.provider_id, 'Новое сообщение', textVersion, contentWithLinks);
-            } else {
-              // Если контент текстовый, отправляем как текст
-              await emailBot.sendEmail(emailIdentity.provider_id, 'Новое сообщение', contentWithLinks);
-            }
-            logger.info(`[messages/send] Сообщение отправлено через Email пользователю ${recipientIdNum}`);
-          } else {
-            logger.warn('[messages/send] Email Bot не инициализирован, сообщение сохранено только в истории');
-          }
-        } catch (emailError) {
-          logger.error('[messages/send] Ошибка отправки через Email:', emailError);
-        }
-      }
-    } catch (deliveryError) {
-      // Не критично, если не удалось отправить через внешние каналы - сообщение уже сохранено в БД
-      logger.warn('[messages/send] Ошибка отправки через внешние каналы (не критично):', deliveryError);
     }
 
     if (markAsRead) {
@@ -1849,7 +1807,7 @@ router.post('/send', requireAuth, maybeChatUpload, async (req, res) => {
     res.json({ success: true, message: result });
   } catch (e) {
     console.error('[ERROR] /send:', e);
-    res.status(500).json({ error: 'DB error', details: e.message });
+    res.status(500).json({ error: 'DB error' });
   }
 });
 
@@ -1890,13 +1848,19 @@ router.post('/private/send', requireAuth, chatUpload, chatMediaRateLimit, async 
     // Используем централизованную проверку прав
     const { canSendMessage } = require('/app/shared/permissions');
     const permissionCheck = canSendMessage(senderRole, recipientRole, senderId, recipientId);
+    const accessResolver = require('../services/accessResolverService');
     
-    if (!permissionCheck.canSend) {
+    if (
+      !permissionCheck.canSend
+      && !(hasPermission(senderRole, PERMISSIONS.SEND_TO_USERS) && await accessResolver.canReplyTo(senderId, recipientId))
+    ) {
       return res.status(403).json({ 
-        error: permissionCheck.errorMessage || 'Недостаточно прав для отправки приватного сообщения' 
+        error: hasPermission(senderRole, PERMISSIONS.SEND_TO_USERS)
+          ? accessResolver.REPLY_ONLY_MESSAGE
+          : (permissionCheck.errorMessage || 'Недостаточно прав для отправки приватного сообщения'),
+        code: 'REPLY_ONLY'
       });
     }
-    
     // ✨ Используем unifiedMessageProcessor для унификации
     const unifiedMessageProcessor = require('../services/unifiedMessageProcessor');
     const { resolveSenderIdentifier } = require('../utils/senderIdentifier');
@@ -1946,7 +1910,8 @@ router.post('/private/send', requireAuth, chatUpload, chatMediaRateLimit, async 
       userId: senderId,
       metadata: attachments[0] ? { attachment_kind: attachments[0].kind } : {}
     });
-    
+
+
     res.json({ 
       success: true, 
       message: result
@@ -1954,7 +1919,7 @@ router.post('/private/send', requireAuth, chatUpload, chatMediaRateLimit, async 
     
   } catch (error) {
     console.error('[ERROR] /messages/private/send:', error);
-    res.status(500).json({ error: 'DB error', details: error.message });
+    res.status(500).json({ error: 'DB error' });
   }
 });
 
@@ -1979,9 +1944,11 @@ router.get('/private/conversations', requireAuth, async (req, res) => {
            SELECT COUNT(*)::int
            FROM messages m
            WHERE m.conversation_id = c.id AND m.message_type = 'admin_chat'
+             AND m.created_at > COALESCE(cp.cleared_at, '-infinity'::timestamp)
          ) as message_count,
          last_msg.content as last_message,
          last_msg.created_at as last_message_at,
+         first_msg.sender_id as initiator_id,
          CASE
            WHEN u.first_name_encrypted IS NULL OR u.first_name_encrypted = '' THEN NULL
            ELSE decrypt_text(u.first_name_encrypted, $2)
@@ -2006,13 +1973,22 @@ router.get('/private/conversations', requireAuth, async (req, res) => {
            m.created_at
          FROM messages m
          WHERE m.conversation_id = c.id AND m.message_type = 'admin_chat'
+           AND m.created_at > COALESCE(cp.cleared_at, '-infinity'::timestamp)
          ORDER BY m.created_at DESC
          LIMIT 1
        ) last_msg ON true
+       LEFT JOIN LATERAL (
+         SELECT m.sender_id
+         FROM messages m
+         WHERE m.conversation_id = c.id AND m.message_type = 'admin_chat'
+         ORDER BY m.created_at ASC, m.id ASC
+         LIMIT 1
+       ) first_msg ON true
        WHERE cp.user_id = $1 AND c.conversation_type = 'private'
          AND EXISTS (
            SELECT 1 FROM messages mx
            WHERE mx.conversation_id = c.id AND mx.message_type = 'admin_chat'
+             AND mx.created_at > COALESCE(cp.cleared_at, '-infinity'::timestamp)
          )
        ORDER BY COALESCE(last_msg.created_at, c.updated_at) DESC`,
       [currentUserId, encryptionKey]
@@ -2044,10 +2020,12 @@ router.get('/private/conversations', requireAuth, async (req, res) => {
         host_user_id: row.host_user_id,
         title: row.title,
         peer_name: peerName,
+        peer_company: null,
         last_message: preview || null,
         last_message_at: toIso(row.last_message_at) || toIso(row.updated_at),
         updated_at: toIso(row.updated_at),
-        message_count: Number(row.message_count) || 0
+        message_count: Number(row.message_count) || 0,
+        can_delete_for_all: Number(row.initiator_id) === Number(currentUserId)
       };
     });
     
@@ -2060,7 +2038,7 @@ router.get('/private/conversations', requireAuth, async (req, res) => {
     
   } catch (error) {
     console.error('[ERROR] /messages/private/conversations:', error);
-    res.status(500).json({ error: 'DB error', details: error.message });
+    res.status(500).json({ error: 'DB error' });
   }
 });
 
@@ -2080,6 +2058,7 @@ router.get('/private/unread-count', requireAuth, async (req, res) => {
          AND m.message_type = 'admin_chat'
          AND m.user_id = $1  -- сообщения адресованные текущему пользователю
          AND m.sender_id != $1  -- исключаем собственные сообщения
+         AND m.created_at > COALESCE(cp.cleared_at, '-infinity'::timestamp)
          AND NOT EXISTS (
            SELECT 1 FROM admin_read_messages arm 
            WHERE arm.admin_id = $1 
@@ -2098,7 +2077,29 @@ router.get('/private/unread-count', requireAuth, async (req, res) => {
     
   } catch (error) {
     console.error('[ERROR] /messages/private/unread-count:', error);
-    res.status(500).json({ error: 'DB error', details: error.message });
+    res.status(500).json({ error: 'DB error' });
+  }
+});
+
+// GET /api/messages/inbox/unread-count — непрочитанные входящие: public + admin_chat
+router.get('/inbox/unread-count', requireAuth, async (req, res) => {
+  try {
+    const counts = await require('../services/inboxNoticeService').countUnread(req.user.id);
+    res.json({ success: true, ...counts });
+  } catch (error) {
+    logger.error('[messages/inbox/unread-count] error:', error);
+    res.status(500).json({ error: 'DB error' });
+  }
+});
+
+// POST /api/messages/inbox/mark-public-read — открыт чат карточки (peerId) или своя карточка (без peerId)
+router.post('/inbox/mark-public-read', requireAuth, async (req, res) => {
+  try {
+    await require('../services/inboxNoticeService').markPublicRead(req.user.id, req.body?.peerId);
+    res.json({ success: true });
+  } catch (error) {
+    logger.error('[messages/inbox/mark-public-read] error:', error);
+    res.status(500).json({ error: 'DB error' });
   }
 });
 
@@ -2133,12 +2134,19 @@ router.post('/private/mark-read', requireAuth, async (req, res) => {
     
     // Отправляем обновление через WebSocket
     broadcastMessagesUpdate();
+    const inboxNotice = require('../services/inboxNoticeService');
+    inboxNotice.sendUnreadChanged(currentUserId);
+    const { rows: peers } = await db.getQuery()(
+      'SELECT user_id FROM conversation_participants WHERE conversation_id = $1 AND user_id <> $2',
+      [conversationId, currentUserId]
+    );
+    inboxNotice.sendMessagesRead(peers.map((p) => p.user_id), currentUserId);
     
     res.json({ success: true });
     
   } catch (error) {
     console.error('[ERROR] /messages/private/mark-read:', error);
-    res.status(500).json({ error: 'DB error', details: error.message });
+    res.status(500).json({ error: 'DB error' });
   }
 });
 
@@ -2161,7 +2169,7 @@ router.get('/private/:conversationId', requireAuth, async (req, res) => {
     const encryptionUtils = require('../utils/encryptionUtils');
     const encryptionKey = encryptionUtils.getEncryptionKey();
     
-    // Получаем историю сообщений
+    // Получаем историю сообщений (без скрытых через «Удалить у себя»)
     const result = await db.getQuery()(
       `SELECT 
          m.id,
@@ -2177,11 +2185,20 @@ router.get('/private/:conversationId', requireAuth, async (req, res) => {
          m.attachment_filename,
          m.attachment_mimetype,
          m.attachment_size,
-         m.metadata
+         m.metadata,
+         CASE WHEN m.sender_id = $3 AND m.user_id <> $3 THEN EXISTS (
+           SELECT 1 FROM admin_read_messages rr
+            WHERE rr.admin_id = m.user_id AND rr.user_id = m.user_id AND rr.last_read_at >= m.created_at
+         ) END AS recipient_read
        FROM messages m
        WHERE m.conversation_id = $1 AND m.message_type = 'admin_chat'
+         AND m.created_at > COALESCE((
+           SELECT cp.cleared_at FROM conversation_participants cp
+           WHERE cp.conversation_id = $1 AND cp.user_id = $3
+         ), '-infinity'::timestamp)
+         AND ${messageHideService.notHiddenSql('m', '$3')}
        ORDER BY m.created_at ASC`,
-      [conversationId, encryptionKey]
+      [conversationId, encryptionKey, currentUserId]
     );
 
     const privateAttachmentMetas = await attachmentMetasForRows(result.rows, { guest: false });
@@ -2199,9 +2216,70 @@ router.get('/private/:conversationId', requireAuth, async (req, res) => {
     
   } catch (error) {
     console.error('[ERROR] /messages/private/:conversationId:', error);
-    res.status(500).json({ error: 'DB error', details: error.message });
+    res.status(500).json({ error: 'DB error' });
   }
 });
+
+// DELETE /api/messages/private/:conversationId?scope=me|all — удалить чат у себя / у всех
+// «У всех» — только тот, кто написал первое сообщение беседы (conversations.user_id — min(id), не автор).
+router.delete('/private/:conversationId', requireAuth, async (req, res) => {
+  const conversationId = Number(req.params.conversationId);
+  const scope = req.query.scope === 'all' ? 'all' : 'me';
+  const currentUserId = req.user.id;
+
+  if (!Number.isInteger(conversationId) || conversationId <= 0) {
+    return res.status(400).json({ error: 'Некорректный conversationId' });
+  }
+
+  try {
+    const participantCheck = await db.getQuery()(
+      `SELECT 1 FROM conversation_participants cp
+       INNER JOIN conversations c ON c.id = cp.conversation_id
+       WHERE cp.conversation_id = $1 AND cp.user_id = $2 AND c.conversation_type = 'private'`,
+      [conversationId, currentUserId]
+    );
+    if (participantCheck.rows.length === 0) {
+      return res.status(403).json({ error: 'Доступ запрещен' });
+    }
+
+    if (scope === 'me') {
+      await db.getQuery()(
+        `UPDATE conversation_participants SET cleared_at = NOW()
+         WHERE conversation_id = $1 AND user_id = $2`,
+        [conversationId, currentUserId]
+      );
+      broadcastMessagesUpdate();
+      return res.json({ success: true, scope });
+    }
+
+    const { rows: firstRows } = await db.getQuery()(
+      `SELECT sender_id FROM messages
+       WHERE conversation_id = $1 AND message_type = 'admin_chat'
+       ORDER BY created_at ASC, id ASC
+       LIMIT 1`,
+      [conversationId]
+    );
+    if (!firstRows.length || Number(firstRows[0].sender_id) !== Number(currentUserId)) {
+      return res.status(403).json({ error: 'Удалить у всех может только тот, кто начал переписку' });
+    }
+
+    const result = await db.getQuery()(
+      `DELETE FROM messages WHERE conversation_id = $1 AND message_type = 'admin_chat'`,
+      [conversationId]
+    );
+    broadcastMessagesUpdate();
+    res.json({ success: true, scope, deletedMessages: result.rowCount });
+  } catch (error) {
+    console.error('[ERROR] DELETE /messages/private/:conversationId:', error);
+    res.status(500).json({ error: 'DB error' });
+  }
+});
+
+/** Чужие беседы видит только редактор (роль editor или доступ ко всем данным) */
+async function seesAllConversations(viewerId) {
+  const access = await require('../services/accessResolverService').resolveAccess(viewerId);
+  return access?.role === ROLES.EDITOR || access?.dataScope === 'global';
+}
 
 // GET /api/messages/conversations?userId=123 - получить диалоги пользователя
 router.get('/conversations', requireAuth, async (req, res) => {
@@ -2209,6 +2287,11 @@ router.get('/conversations', requireAuth, async (req, res) => {
   if (!userId) return res.status(400).json({ error: 'userId required' });
   
   try {
+    const viewerId = req.user?.id;
+    if (!viewerId) return res.status(403).json({ error: 'Доступ запрещен' });
+    if (String(userId) !== String(viewerId) && !(await seesAllConversations(viewerId))) {
+      return res.status(403).json({ error: 'Доступ запрещен' });
+    }
     const result = await db.getQuery()(
       `SELECT DISTINCT c.*
        FROM conversations c
@@ -2219,7 +2302,8 @@ router.get('/conversations', requireAuth, async (req, res) => {
     );
     res.json({ success: true, conversations: result.rows });
   } catch (e) {
-    res.status(500).json({ error: 'DB error', details: e.message });
+    logger.error('[messages/conversations] DB error:', e);
+    res.status(500).json({ error: 'DB error' });
   }
 });
 
@@ -2229,7 +2313,7 @@ router.get('/conversations/:conversationId/messages', requireAuth, async (req, r
   const limit = Math.min(parseInt(req.query.limit, 10) || 50, 200);
   const offset = parseInt(req.query.offset, 10) || 0;
 
-  if (!conversationId) {
+  if (!/^\d+$/.test(String(conversationId))) {
     return res.status(400).json({ error: 'conversationId required' });
   }
 
@@ -2237,9 +2321,23 @@ router.get('/conversations/:conversationId/messages', requireAuth, async (req, r
   const encryptionKey = encryptionUtils.getEncryptionKey();
 
   try {
+    const viewerId = req.user?.id;
+    if (!viewerId) return res.status(403).json({ error: 'Доступ запрещен' });
+    const member = await db.getQuery()(
+      `SELECT 1 FROM conversations c
+        WHERE c.id = $1
+          AND (c.user_id = $2
+               OR EXISTS (SELECT 1 FROM conversation_participants cp WHERE cp.conversation_id = c.id AND cp.user_id = $2))`,
+      [conversationId, viewerId]
+    );
+    if (!member.rows.length && !(await seesAllConversations(viewerId))) {
+      return res.status(403).json({ error: 'Доступ запрещен' });
+    }
     const countResult = await db.getQuery()(
-      'SELECT COUNT(*) FROM messages WHERE conversation_id = $1',
-      [conversationId]
+      `SELECT COUNT(*) FROM messages m
+       WHERE m.conversation_id = $1
+         AND ${messageHideService.notHiddenSql('m', '$2')}`,
+      [conversationId, viewerId]
     );
     const total = parseInt(countResult.rows[0].count, 10);
 
@@ -2254,9 +2352,10 @@ router.get('/conversations/:conversationId/messages', requireAuth, async (req, r
               m.attachment_filename, m.attachment_mimetype, m.attachment_size, m.metadata
        FROM messages m
        WHERE m.conversation_id = $1
+         AND ${messageHideService.notHiddenSql('m', '$5')}
        ORDER BY m.created_at ASC
        LIMIT $3 OFFSET $4`,
-      [conversationId, encryptionKey, limit, offset]
+      [conversationId, encryptionKey, limit, offset, viewerId]
     );
 
     const conversationAttachmentMetas = await attachmentMetasForRows(result.rows, { guest: false });
@@ -2275,7 +2374,8 @@ router.get('/conversations/:conversationId/messages', requireAuth, async (req, r
       offset
     });
   } catch (e) {
-    res.status(500).json({ error: 'DB error', details: e.message });
+    logger.error('[messages/conversations/:id/messages] DB error:', e);
+    res.status(500).json({ error: 'DB error' });
   }
 });
 
@@ -2283,6 +2383,9 @@ router.get('/conversations/:conversationId/messages', requireAuth, async (req, r
 router.post('/conversations', requireAuth, async (req, res) => {
   const { userId, title } = req.body;
   if (!userId) return res.status(400).json({ error: 'userId required' });
+  if (!req.user?.id || String(userId) !== String(req.user.id)) {
+    return res.status(403).json({ error: 'Доступ запрещен' });
+  }
   
   // Получаем ключ шифрования через унифицированную утилиту
   const encryptionUtils = require('../utils/encryptionUtils');
@@ -2296,7 +2399,8 @@ router.post('/conversations', requireAuth, async (req, res) => {
     );
     res.json({ success: true, conversation: result.rows[0] });
   } catch (e) {
-    res.status(500).json({ error: 'DB error', details: e.message });
+    logger.error('[messages/conversations] create DB error:', e);
+    res.status(500).json({ error: 'DB error' });
   }
 });
 
@@ -2326,7 +2430,22 @@ router.delete('/delete-history/:userId', requireAuth, requirePermission(PERMISSI
     });
   } catch (e) {
     console.error('[ERROR] /delete-history/:userId:', e);
-    res.status(500).json({ error: 'DB error', details: e.message });
+    res.status(500).json({ error: 'DB error' });
+  }
+});
+
+// POST /api/messages/:id/hide-for-me — скрыть сообщение только у текущего пользователя
+router.post('/:id/hide-for-me', requireAuth, async (req, res) => {
+  try {
+    const result = await messageHideService.hideForMe(req.user?.id, req.params.id);
+    res.json({ success: true, ...result });
+  } catch (error) {
+    const status = errorStatus(error);
+    if (status >= 500) logger.error('[messages/hide-for-me]', error);
+    res.status(status).json({
+      success: false,
+      error: publicErrorMessage(error, 'Не удалось скрыть сообщение', status),
+    });
   }
 });
 
@@ -2374,7 +2493,7 @@ router.delete('/history/:userId', requireAuth, requirePermission(PERMISSIONS.DEL
     });
   } catch (e) {
     console.error('[ERROR] /history/:userId:', e);
-    res.status(500).json({ error: 'DB error', details: e.message });
+    res.status(500).json({ error: 'DB error' });
   }
 });
 

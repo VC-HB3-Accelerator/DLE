@@ -144,6 +144,13 @@ function replaceFavicon(html, href) {
   return html.replace(/<\/head>/i, `    ${tag}\n</head>`);
 }
 
+/** Логотип шапки, фавикон и картинка готовой главной — один адрес (как useSiteBrand: своя картинка + ?v=updatedAt) */
+function versionedLogoUrl(url, updatedAt) {
+  const value = String(url || '').trim();
+  if (!value || value === DEFAULT_OG_IMAGE || !updatedAt) return value;
+  return `${value}${value.includes('?') ? '&' : '?'}v=${encodeURIComponent(updatedAt)}`;
+}
+
 function resolveOgImage({ ogImageUrl, hideOgImage }) {
   if (hideOgImage) {
     return { url: '', hidden: true };
@@ -158,6 +165,7 @@ function patchIndexHtmlMeta({
   headerDescription,
   ogImageUrl,
   hideOgImage,
+  updatedAt = null,
 }) {
   const custom = normalizeDomainDescription(description);
   const text = custom;
@@ -198,7 +206,7 @@ function patchIndexHtmlMeta({
           'twitter:card',
           og.url && og.url !== DEFAULT_OG_IMAGE ? 'summary_large_image' : 'summary'
         );
-        html = replaceFavicon(html, og.url);
+        html = replaceFavicon(html, versionedLogoUrl(og.url, updatedAt));
       }
       fs.writeFileSync(resolved, html);
       logger.info(`[sidebarNotice] обновлены title/description/og:image/favicon: ${resolved}`);
@@ -227,7 +235,13 @@ function mapRow(row) {
   };
 }
 
+let brandColumnsReady = false;
+/** In-memory notice: watermark + /api/settings/sidebar-notice не долбят БД на каждый запрос. */
+let noticeCache = { at: 0, value: null };
+const NOTICE_CACHE_TTL_MS = Number(process.env.SIDEBAR_NOTICE_CACHE_TTL_MS || 60000);
+
 async function ensureBrandColumns() {
+  if (brandColumnsReady) return;
   await db.getQuery()(`
     ALTER TABLE sidebar_notice
       ADD COLUMN IF NOT EXISTS og_image_url TEXT NOT NULL DEFAULT ''
@@ -244,9 +258,18 @@ async function ensureBrandColumns() {
     ALTER TABLE sidebar_notice
       ADD COLUMN IF NOT EXISTS header_title TEXT NOT NULL DEFAULT ''
   `);
+  brandColumnsReady = true;
+}
+
+function invalidateNoticeCache() {
+  noticeCache = { at: 0, value: null };
 }
 
 async function getNotice() {
+  const now = Date.now();
+  if (noticeCache.value && now - noticeCache.at < NOTICE_CACHE_TTL_MS) {
+    return noticeCache.value;
+  }
   await ensureBrandColumns();
   const { rows } = await db.getQuery()(
     `SELECT body, domain_description, header_title, header_description, og_image_url, hide_og_image,
@@ -255,11 +278,9 @@ async function getNotice() {
      WHERE id = 1`
   );
 
-  if (!rows.length) {
-    return mapRow(null);
-  }
-
-  return mapRow(rows[0]);
+  const mapped = rows.length ? mapRow(rows[0]) : mapRow(null);
+  noticeCache = { at: now, value: mapped };
+  return mapped;
 }
 
 async function setNotice({
@@ -323,6 +344,9 @@ async function setNotice({
                updated_at, updated_by`,
     [nextBody, nextDescription, nextHeaderTitle, nextHeader, nextOg, nextHide, userId]
   );
+  const saved = mapRow(rows[0]);
+  invalidateNoticeCache();
+  noticeCache = { at: Date.now(), value: saved };
 
   patchIndexHtmlMeta({
     description: nextDescription,
@@ -330,13 +354,15 @@ async function setNotice({
     headerDescription: nextHeader,
     ogImageUrl: nextOg,
     hideOgImage: nextHide,
+    updatedAt: saved.updatedAt,
   });
-  return mapRow(rows[0]);
+  return saved;
 }
 
 module.exports = {
   getNotice,
   setNotice,
+  invalidateNoticeCache,
   patchIndexHtmlDescription,
   patchIndexHtmlMeta,
   PRIVACY_PATH,
@@ -345,5 +371,6 @@ module.exports = {
   MAX_HEADER_DESCRIPTION_LENGTH,
   MAX_HEADER_TITLE_LENGTH,
   buildPageTitle,
+  versionedLogoUrl,
   DEFAULT_OG_IMAGE,
 };

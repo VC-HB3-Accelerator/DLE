@@ -15,7 +15,8 @@
           class="form-control"
           rows="6"
           :placeholder="t('settings.sidebarNotice.domainDescriptionPlaceholder')"
-          :disabled="isSaving"
+          :readonly="demoMode || !canManageSettings"
+          :disabled="demoMode || isSaving"
           maxlength="2000"
         />
         <span class="form-hint">{{ t('settings.sidebarNotice.domainDescriptionHint') }}</span>
@@ -29,16 +30,16 @@
           <input
             v-model="hideOgImage"
             type="checkbox"
-            :disabled="isSaving || isUploading"
+            :disabled="demoMode || isSaving || isUploading || !canManageSettings"
           >
           <span>{{ t('settings.sidebarNotice.hideOgImage') }}</span>
         </label>
 
-        <div v-if="!hideOgImage" class="sidebar-text-tab__og-actions">
+        <div v-if="(canManageSettings || demoMode) && !hideOgImage" class="sidebar-text-tab__og-actions">
           <button
             type="button"
             class="btn btn-primary"
-            :disabled="isSaving || isUploading"
+            :disabled="demoMode || isSaving || isUploading"
             @click="triggerOgPick"
           >
             {{ isUploading
@@ -79,15 +80,16 @@
           type="text"
           class="form-control"
           :placeholder="t('settings.sidebarNotice.headerTitlePlaceholder')"
-          :disabled="isSaving"
+          :readonly="demoMode || !canManageSettings"
+          :disabled="demoMode || isSaving"
           maxlength="200"
         >
         <span class="form-hint">{{ t('settings.sidebarNotice.headerTitleHint') }}</span>
-        <div class="sidebar-text-tab__title-actions">
+        <div v-if="canManageSettings || demoMode" class="sidebar-text-tab__title-actions">
           <button
             type="button"
             class="btn btn-outline"
-            :disabled="isSaving || isLoadingBookTitle"
+            :disabled="demoMode || isSaving || isLoadingBookTitle"
             @click="applyTitleFromBook"
           >
             {{ isLoadingBookTitle
@@ -104,7 +106,8 @@
           class="form-control"
           rows="3"
           :placeholder="t('settings.sidebarNotice.headerDescriptionPlaceholder')"
-          :disabled="isSaving"
+          :readonly="demoMode || !canManageSettings"
+          :disabled="demoMode || isSaving"
           maxlength="500"
         />
         <span class="form-hint">{{ t('settings.sidebarNotice.headerDescriptionHint') }}</span>
@@ -117,7 +120,8 @@
           class="form-control"
           rows="8"
           :placeholder="t('settings.sidebarNotice.textPlaceholder')"
-          :disabled="isSaving"
+          :readonly="demoMode || !canManageSettings"
+          :disabled="demoMode || isSaving"
           maxlength="4000"
         />
         <span class="form-hint">{{ t('settings.sidebarNotice.textHint') }}</span>
@@ -139,8 +143,8 @@
       <p v-if="saveError" class="alert alert-danger">{{ saveError }}</p>
       <p v-if="saveSuccess" class="alert alert-success">{{ saveSuccess }}</p>
 
-      <div class="form-actions">
-        <button type="submit" class="btn btn-primary" :disabled="isSaving || isUploading">
+      <div v-if="canManageSettings || demoMode" class="form-actions">
+        <button type="submit" class="btn btn-primary" :disabled="demoMode || isSaving || isUploading">
           {{ isSaving ? t('common.saving') : t('common.save') }}
         </button>
       </div>
@@ -162,10 +166,15 @@ import { applySiteMetaState } from '@/utils/siteMetaDescription';
 import { useSiteBrand } from '@/composables/useSiteBrand';
 import { useFooterDle } from '@/composables/useFooterDle';
 import { formatDleDisplayTitle } from '@/utils/sitePageTitle';
+import { usePermissions } from '@/composables/usePermissions';
 
 const DEFAULT_OG = '/og-default.png';
 
+const props = defineProps({
+  demoMode: { type: Boolean, default: false },
+});
 const { t } = useI18n();
+const { canManageSettings } = usePermissions();
 const { checkAuth, checkUserAccessLevel, address, isAuthenticated } = useAuthContext();
 const { setSiteBrandLocal } = useSiteBrand();
 const { footerDle, selectedDleAddress, loadDleFromBlockchain } = useFooterDle();
@@ -176,6 +185,7 @@ const headerTitle = ref('');
 const headerDescription = ref('');
 const isLoadingBookTitle = ref(false);
 const ogImageUrl = ref('');
+const ogImageVersion = ref('');
 const hideOgImage = ref(false);
 const isSaving = ref(false);
 const isUploading = ref(false);
@@ -185,11 +195,16 @@ const privacyDocsUrl = getPrivacyDocsUrl();
 const ogFileRef = ref(null);
 
 const ogPreviewUrl = computed(() => {
+  if (props.demoMode) return '';
   if (hideOgImage.value) return '';
-  const url = String(ogImageUrl.value || '').trim() || DEFAULT_OG;
-  if (url.startsWith('http') || url.startsWith('data:') || url.startsWith('/')) return url;
-  if (typeof window === 'undefined') return url;
-  return `${window.location.origin}/${url.replace(/^\/+/, '')}`;
+  const custom = String(ogImageUrl.value || '').trim();
+  const url = custom || DEFAULT_OG;
+  let abs = url;
+  if (!(url.startsWith('http') || url.startsWith('data:') || url.startsWith('/')) && typeof window !== 'undefined') {
+    abs = `${window.location.origin}/${url.replace(/^\/+/, '')}`;
+  }
+  if (!custom || !ogImageVersion.value || abs.startsWith('data:')) return abs;
+  return `${abs}${abs.includes('?') ? '&' : '?'}v=${encodeURIComponent(ogImageVersion.value)}`;
 });
 
 function formatSaveError(error) {
@@ -206,12 +221,13 @@ function applyLoaded(data) {
   headerTitle.value = data.headerTitle || '';
   headerDescription.value = data.headerDescription || '';
   ogImageUrl.value = data.ogImageUrl || '';
+  ogImageVersion.value = data.updatedAt || '';
   hideOgImage.value = Boolean(data.hideOgImage);
 }
 
 async function loadSettings() {
   try {
-    const data = await fetchSidebarNotice();
+    const data = await fetchSidebarNotice({ force: true });
     applyLoaded(data);
   } catch (error) {
     console.error('[SidebarTextTab] load failed:', error);
@@ -267,6 +283,7 @@ async function onOgFileChange(event) {
 }
 
 async function handleSave() {
+  if (props.demoMode || !canManageSettings.value) return;
   isSaving.value = true;
   saveError.value = '';
   saveSuccess.value = '';
@@ -284,6 +301,7 @@ async function handleSave() {
       headerTitle: headerTitle.value,
       headerDescription: headerDescription.value,
       ogImageUrl: ogImageUrl.value,
+      updatedAt: data?.updatedAt || '',
       hideOgImage: hideOgImage.value,
     });
     applySiteMetaState({
@@ -302,6 +320,7 @@ async function handleSave() {
 }
 
 async function initPage() {
+  if (props.demoMode) return;
   await checkAuth();
   if (isAuthenticated.value && address.value) {
     await checkUserAccessLevel(address.value);
@@ -312,6 +331,7 @@ async function initPage() {
 watch(
   () => isAuthenticated.value,
   (authenticated) => {
+    if (props.demoMode) return;
     if (authenticated) loadSettings();
   }
 );

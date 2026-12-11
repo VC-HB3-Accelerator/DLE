@@ -292,7 +292,9 @@ async function onCheckPay(order) {
   busyId.value = order.id;
   actionError.value = '';
   try {
-    await checkStorePayment(order.id);
+    const txHash = window.prompt(t('store.crm.txHashOptional'), order.tx_hash || '') || '';
+    if (!txHash.trim()) return;
+    await checkStorePayment(order.id, { txHash: txHash.trim() });
     await load();
   } catch (e) {
     actionError.value = e?.response?.data?.error || e?.message || t('store.common.saveError');

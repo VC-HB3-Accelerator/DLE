@@ -70,7 +70,7 @@ router.get('/dns-check/:domain', async (req, res) => {
     res.status(500).json({
       success: false,
       domain: req.params.domain,
-      message: `Ошибка проверки DNS: ${error.message}`
+      message: 'Ошибка проверки DNS'
     });
   }
 });

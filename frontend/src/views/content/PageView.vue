@@ -285,6 +285,8 @@ function setupVideoErrorHandlers() {
   nextTick(() => {
     const videoElements = document.querySelectorAll('.page-content video');
     videoElements.forEach((video) => {
+      if (video.dataset.errorHandlerBound === 'true') return;
+      video.dataset.errorHandlerBound = 'true';
       video.addEventListener('error', (e) => {
         console.error('Ошибка загрузки видео:', e);
         const error = e.target.error;
@@ -315,7 +317,7 @@ function setupVideoErrorHandlers() {
         errorDiv.style.cssText = 'padding: 20px; background: #fee; border: 1px solid #fcc; border-radius: 8px; margin: 1.5rem 0; color: #c33;';
         errorDiv.textContent = `❌ ${errorMessage}`;
         video.parentNode?.replaceChild(errorDiv, video);
-      });
+      }, { once: true });
     });
   });
 }

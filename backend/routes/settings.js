@@ -13,7 +13,7 @@
 const express = require('express');
 const router = express.Router();
 const { requireAdmin, requireAuth } = require('../middleware/auth');
-const { requirePermission } = require('../middleware/permissions');
+const { requirePermission, getUserRole } = require('../middleware/permissions');
 const { PERMISSIONS } = require('/app/shared/permissions');
 const logger = require('../utils/logger');
 const { ethers } = require('ethers');
@@ -21,7 +21,6 @@ const db = require('../db');
 const rpcProviderService = require('../services/rpcProviderService');
 const encryptedDb = require('../services/encryptedDatabaseService');
 const conferenceInterpretationSettingsService = require('../services/conferenceInterpretationSettingsService');
-
 function loadAcceptInput() {
   try {
     return require('/app/shared/assistantAcceptInput');
@@ -56,7 +55,6 @@ function getNetworkInfo(chainId) {
   };
 }
 const authTokenService = require('../services/authTokenService');
-const authDomainRulesService = require('../services/authDomainRulesService');
 const aiProviderSettingsService = require('../services/aiProviderSettingsService');
 const aiAssistant = require('../services/ai-assistant');
 const dns = require('node:dns').promises;
@@ -66,12 +64,14 @@ const botsSettings = require('../services/botsSettings');
 const chatRoleCapabilitiesService = require('../services/chatRoleCapabilitiesService');
 const roleScreenCapabilitiesService = require('../services/roleScreenCapabilitiesService');
 const roleActionCapabilitiesService = require('../services/roleActionCapabilitiesService');
+const roleNotificationCapabilitiesService = require('../services/roleNotificationCapabilitiesService');
 const dbSettingsService = require('../services/dbSettingsService');
 const footerDleService = require('../services/footerDleService');
 const regionUrlsService = require('../services/regionUrlsService');
 const sidebarNoticeService = require('../services/sidebarNoticeService');
 const sidebarNavService = require('../services/sidebarNavService');
 const { broadcastAuthTokenAdded, broadcastAuthTokenDeleted, broadcastAuthTokenUpdated } = require('../wsHub');
+const { errorStatus } = require('../utils/publicError');
 const {
   ROLES,
   PERMISSIONS_MAP,
@@ -86,7 +86,8 @@ logger.info(`Ethers version: ${ethers.version || 'unknown'}`);
 router.get('/footer-dle', async (req, res) => {
   try {
     const selection = await footerDleService.getFooterSelection();
-    res.json({ success: true, data: selection });
+    const { updatedBy: _updatedBy, ...publicSelection } = selection || {};
+    res.json({ success: true, data: selection ? publicSelection : null });
   } catch (error) {
     logger.error('[Settings] Ошибка при получении footer DLE:', error);
     res.status(500).json({ success: false, error: 'Не удалось получить выбранный DLE для футера' });
@@ -144,7 +145,22 @@ router.delete('/footer-dle', requireAuth, requirePermission(PERMISSIONS.MANAGE_S
 router.get('/sidebar-notice', async (req, res) => {
   try {
     const data = await sidebarNoticeService.getNotice();
-    res.json({ success: true, data });
+    const includeInternal = Boolean(req.session?.authenticated)
+      && await roleActionCapabilitiesService.roleHasPermission(
+        await getUserRole(req),
+        PERMISSIONS.MANAGE_SETTINGS
+      );
+    const publicData = {
+      body: data.body || '',
+      domainDescription: data.domainDescription || '',
+      headerTitle: data.headerTitle || '',
+      headerDescription: data.headerDescription || '',
+      ogImageUrl: data.ogImageUrl || '',
+      hideOgImage: Boolean(data.hideOgImage),
+      privacyPath: data.privacyPath || '',
+      updatedAt: data.updatedAt || null,
+    };
+    res.json({ success: true, data: includeInternal ? data : publicData });
   } catch (error) {
     logger.error('[Settings] Ошибка получения sidebar-notice:', error);
     res.status(500).json({ success: false, error: 'Не удалось получить текст сайдбара' });
@@ -186,7 +202,12 @@ router.put('/sidebar-notice', requireAuth, requirePermission(PERMISSIONS.MANAGE_
 
 router.get('/sidebar-nav', async (req, res) => {
   try {
-    const data = await sidebarNavService.getSettings();
+    const includeInternal = Boolean(req.session?.authenticated)
+      && await roleActionCapabilitiesService.roleHasPermission(
+        await getUserRole(req),
+        PERMISSIONS.MANAGE_SETTINGS
+      );
+    const data = await sidebarNavService.getSettings({ includeInternal });
     res.json({ success: true, data });
   } catch (error) {
     logger.error('[Settings] Ошибка получения sidebar-nav:', error);
@@ -212,6 +233,7 @@ router.put('/sidebar-nav', requireAuth, requirePermission(PERMISSIONS.MANAGE_SET
   }
 });
 
+/** Публично: переключатель регионов в шапке (только id, label, url). */
 router.get('/region-urls', async (req, res) => {
   try {
     const data = await regionUrlsService.getRegionUrls(req);
@@ -244,17 +266,12 @@ router.put('/region-urls', requireAuth, requirePermission(PERMISSIONS.MANAGE_SET
 // Получение RPC настроек
 router.get('/rpc', async (req, res, next) => {
   try {
-    let userAccessLevel = { level: 'user', tokenCount: 0, hasAccess: false };
-    
-    // Проверяем, авторизован ли пользователь и является ли он админом
-    if (req.session && req.session.authenticated) {
-      if (req.session.address) {
-        const authService = require('../services/auth-service');
-        userAccessLevel = await authService.getUserAccessLevel(req.session.address);
-      } else {
-        userAccessLevel = req.session.userAccessLevel || { level: 'user', tokenCount: 0, hasAccess: false };
-      }
-    }
+    res.setHeader('Cache-Control', 'no-store');
+    const canManageRpc = Boolean(req.session?.authenticated)
+      && await roleActionCapabilitiesService.roleHasPermission(
+        await getUserRole(req),
+        PERMISSIONS.MANAGE_SETTINGS
+      );
     
     // Получаем ключ шифрования
     const fs = require('fs');
@@ -277,12 +294,12 @@ router.get('/rpc', async (req, res, next) => {
       };
     });
     
-    if (userAccessLevel.hasAccess) {
-      // Для админов возвращаем полные данные
+    if (canManageRpc) {
+      // Сохранённый URL доступен только роли с явным MANAGE_SETTINGS.
       res.json({ success: true, data: rpcConfigs });
     } else {
-      // Для не-админов и гостей приватный RPC URL (с ключом провайдера) не отдаём:
-      // только публичный запасной адрес для сети, если он есть.
+      // Для wallet/UI-функций возвращаем только независимый публичный fallback.
+      // Сохранённый приватный URL и его host/path никогда не попадают в этот объект.
       const limitedConfigs = rpcConfigs.map((config) => {
         const publicRpcUrl = rpcProviderService.getPublicRpcFallback(config.chain_id);
         return {
@@ -485,111 +502,6 @@ router.delete('/auth-token/:address/:network', requireAuth, requirePermission(PE
   }
 });
 
-async function attachViewerAccess(req, res, next) {
-  try {
-    if (!req.session?.userId) {
-      return res.status(401).json({ success: false, error: 'Требуется аутентификация' });
-    }
-    const accessResolver = require('../services/accessResolverService');
-    req.viewerAccess = await accessResolver.resolveAccess(req.session.userId);
-    next();
-  } catch (error) {
-    logger.error('[settings] attachViewerAccess:', error.message);
-    next(error);
-  }
-}
-
-async function requireAuthDomainRulesManager(req, res, next) {
-  try {
-    if (!req.viewerAccess) {
-      return res.status(401).json({ success: false, error: 'Требуется аутентификация' });
-    }
-    const access = req.viewerAccess;
-    if (authDomainRulesService.isPlatformEditor(access)) {
-      return next();
-    }
-    const domainAdminCanManage = await authDomainRulesService.canManageDomainAuth(access);
-    if (domainAdminCanManage) {
-      return next();
-    }
-    return res.status(403).json({ success: false, error: 'Доступ запрещен' });
-  } catch (error) {
-    logger.error('[settings] requireAuthDomainRulesManager:', error.message);
-    next(error);
-  }
-}
-
-function handleAuthDomainRuleError(res, error, next) {
-  if (error.status) {
-    return res.status(error.status).json({ success: false, error: error.message });
-  }
-  return next(error);
-}
-
-// Corp-домены и email (TZ §4.2)
-router.get('/auth-domain-rules', requireAuth, attachViewerAccess, requireAuthDomainRulesManager, async (req, res, next) => {
-  try {
-    const rules = await authDomainRulesService.listRules(req.viewerAccess);
-    const policy = await authDomainRulesService.getRegistrationPolicy();
-    const publicEmails = authDomainRulesService.getPublicEmailBlocklist();
-    res.json({ success: true, data: rules, policy, publicEmails });
-  } catch (error) {
-    logger.error('Ошибка при получении corp auth rules:', error);
-    next(error);
-  }
-});
-
-router.post('/auth-domain-rules', requireAuth, attachViewerAccess, requireAuthDomainRulesManager, async (req, res, next) => {
-  try {
-    const rule = await authDomainRulesService.createRule(req.body, req.viewerAccess, req.session.userId);
-    await authDomainRulesService.recheckRolesAfterChange();
-    res.json({ success: true, data: rule, message: 'Правило сохранено' });
-  } catch (error) {
-    if (error.status) return handleAuthDomainRuleError(res, error, next);
-    logger.error('Ошибка при создании corp auth rule:', error);
-    next(error);
-  }
-});
-
-router.put('/auth-domain-rules/:id', requireAuth, attachViewerAccess, requireAuthDomainRulesManager, async (req, res, next) => {
-  try {
-    const rule = await authDomainRulesService.updateRule(req.params.id, req.body, req.viewerAccess, req.session.userId);
-    await authDomainRulesService.recheckRolesAfterChange();
-    res.json({ success: true, data: rule, message: 'Правило обновлено' });
-  } catch (error) {
-    if (error.status) return handleAuthDomainRuleError(res, error, next);
-    logger.error('Ошибка при обновлении corp auth rule:', error);
-    next(error);
-  }
-});
-
-router.delete('/auth-domain-rules/:id', requireAuth, attachViewerAccess, requireAuthDomainRulesManager, async (req, res, next) => {
-  try {
-    const result = await authDomainRulesService.deleteRule(req.params.id, req.viewerAccess, req.session.userId);
-    await authDomainRulesService.recheckRolesAfterChange();
-    res.json({ success: true, data: result, message: 'Правило удалено' });
-  } catch (error) {
-    if (error.status) return handleAuthDomainRuleError(res, error, next);
-    logger.error('Ошибка при удалении corp auth rule:', error);
-    next(error);
-  }
-});
-
-router.put('/auth-email-registration-policy', requireAuth, attachViewerAccess, requireAuthDomainRulesManager, async (req, res, next) => {
-  try {
-    const policy = await authDomainRulesService.updateRegistrationPolicy(
-      req.body,
-      req.viewerAccess,
-      req.session.userId
-    );
-    res.json({ success: true, data: policy, message: 'Политика регистрации сохранена' });
-  } catch (error) {
-    if (error.status) return handleAuthDomainRuleError(res, error, next);
-    logger.error('Ошибка при сохранении политики регистрации email:', error);
-    next(error);
-  }
-});
-
 // Тестирование RPC соединения
 router.post('/rpc-test', requireAuth, requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res, next) => {
   try {
@@ -702,7 +614,7 @@ router.get('/ai-translation-settings/models', requireAuth, requirePermission(PER
     const models = await conferenceInterpretationSettingsService.getAvailableModels();
     res.json({ success: true, models });
   } catch (error) {
-    res.status(error.status || 500).json({ success: false, error: error.message });
+    res.status(errorStatus(error)).json({ success: false, error: error.message });
   }
 });
 
@@ -711,7 +623,7 @@ router.put('/ai-translation-settings', requireAuth, requirePermission(PERMISSION
     const settings = await conferenceInterpretationSettingsService.saveSettings(req.body);
     res.json({ success: true, settings });
   } catch (error) {
-    res.status(error.status || 500).json({ success: false, error: error.message });
+    res.status(errorStatus(error)).json({ success: false, error: error.message });
   }
 });
 
@@ -733,6 +645,21 @@ router.get('/ai-settings/:provider', async (req, res, next) => {
     if (userAccessLevel.hasAccess) {
       const { provider } = req.params;
       const settings = await aiProviderSettingsService.getProviderSettings(provider);
+      const { getUserRole } = require('../middleware/permissions');
+      const roleActionCapabilitiesService = require('../services/roleActionCapabilitiesService');
+      const canManage = await roleActionCapabilitiesService.roleHasPermission(
+        await getUserRole(req),
+        PERMISSIONS.MANAGE_SETTINGS
+      );
+      if (!canManage) {
+        // readonly видит настройки, но не ключи: форма сохраняет api_key обратно, поэтому маскируем только без права правки
+        const { api_key: apiKey, proxy_url: _proxyUrl, blanc_subscription_url: _blancUrl, ...publicSettings } = settings || {};
+        return res.json({
+          success: true,
+          settings: settings ? { ...publicSettings, api_key: apiKey ? '********' : '' } : null,
+          blanc: null,
+        });
+      }
       const blanc = provider === 'openai'
         ? require('../services/blancVpnService').readMeta()
         : null;
@@ -751,7 +678,7 @@ router.get('/ai-settings/:provider', async (req, res, next) => {
 router.put('/ai-settings/:provider', requireAuth, requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res, next) => {
   try {
     const { provider } = req.params;
-    const { api_key, base_url, selected_model, embedding_model, proxy_url, proxy_enabled, blanc_subscription_url, proxy_openai, proxy_telegram } = req.body;
+    const { api_key, base_url, selected_model, embedding_model, proxy_url, proxy_enabled, blanc_subscription_url, proxy_openai, proxy_telegram, free_models } = req.body;
     const updated = await aiProviderSettingsService.upsertProviderSettings({
       provider,
       api_key,
@@ -762,7 +689,8 @@ router.put('/ai-settings/:provider', requireAuth, requirePermission(PERMISSIONS.
       proxy_enabled,
       blanc_subscription_url,
       proxy_openai,
-      proxy_telegram
+      proxy_telegram,
+      free_models
     });
     const meta = provider === 'openai' ? require('../services/blancVpnService').readMeta() : null;
     // VPN-цели Telegram меняют SOCKS → перезапуск polling
@@ -2008,6 +1936,36 @@ router.put('/role-action-capabilities', requireAuth, requirePermission(PERMISSIO
     }
     logger.error('[Settings] role-action-capabilities PUT:', error);
     res.status(500).json({ success: false, error: 'Не удалось сохранить матрицу действий' });
+  }
+});
+
+router.get('/role-notification-capabilities', requireAuth, requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const data = await roleNotificationCapabilitiesService.getMatrix();
+    res.json({ success: true, data });
+  } catch (error) {
+    logger.error('[Settings] role-notification-capabilities GET:', error);
+    res.status(500).json({ success: false, error: 'Не удалось загрузить матрицу уведомлений' });
+  }
+});
+
+router.put('/role-notification-capabilities', requireAuth, requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const matrix = req.body?.guest ? req.body : req.body?.data;
+    const data = await roleNotificationCapabilitiesService.saveMatrix(matrix, req.session?.userId);
+    res.json({ success: true, data });
+  } catch (error) {
+    if (error.code === 'INVALID_NOTIFICATION_CAPS') {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_NOTIFICATION_CAPS',
+        error: 'Неполная матрица каналов уведомлений',
+      });
+    }
+    logger.error('[Settings] role-notification-capabilities PUT:', error);
+    res.status(500).json({ success: false, error: 'Не удалось сохранить матрицу уведомлений' });
   }
 });
 

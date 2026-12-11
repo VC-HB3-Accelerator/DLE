@@ -15,6 +15,8 @@ const SITE_BRAND_KEY = Symbol('siteBrand');
 const headerTitle = ref('');
 const headerDescription = ref('');
 const brandImageUrl = ref('');
+/** updatedAt настроек: ?v= у своей картинки, чтобы браузер не держал старый/ошибочный ответ из кэша. */
+const brandVersion = ref('');
 const hideBrandImage = ref(false);
 const isLoading = ref(false);
 let loadPromise = null;
@@ -27,9 +29,14 @@ function resolvePublicUrl(url) {
   return `${window.location.origin}/${raw.replace(/^\/+/, '')}`;
 }
 
+function withBrandVersion(url) {
+  if (!url || !brandVersion.value || !brandImageUrl.value || url.startsWith('data:')) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}v=${encodeURIComponent(brandVersion.value)}`;
+}
+
 const headerLogoUrl = computed(() => {
   if (hideBrandImage.value) return '';
-  return resolvePublicUrl(brandImageUrl.value || DEFAULT_BRAND_IMAGE);
+  return withBrandVersion(resolvePublicUrl(brandImageUrl.value || DEFAULT_BRAND_IMAGE));
 });
 
 function syncFaviconFromBrand() {
@@ -37,13 +44,14 @@ function syncFaviconFromBrand() {
     applyFavicon('/favicon.ico');
     return;
   }
-  applyFavicon(resolvePublicUrl(brandImageUrl.value || DEFAULT_BRAND_IMAGE));
+  applyFavicon(withBrandVersion(resolvePublicUrl(brandImageUrl.value || DEFAULT_BRAND_IMAGE)));
 }
 
 function applyBrand(data) {
   headerTitle.value = String(data?.headerTitle || '').trim();
   headerDescription.value = String(data?.headerDescription || '').trim();
   brandImageUrl.value = String(data?.ogImageUrl || '').trim();
+  brandVersion.value = String(data?.updatedAt || '').trim();
   hideBrandImage.value = Boolean(data?.hideOgImage);
   syncFaviconFromBrand();
 }
@@ -53,7 +61,7 @@ async function loadSiteBrand({ force = false } = {}) {
   isLoading.value = true;
   loadPromise = (async () => {
     try {
-      const data = await fetchSidebarNotice();
+      const data = await fetchSidebarNotice({ force });
       applyBrand(data);
       return data;
     } catch (error) {
@@ -79,6 +87,9 @@ function setSiteBrandLocal(partial = {}) {
   }
   if (partial.ogImageUrl !== undefined) {
     brandImageUrl.value = String(partial.ogImageUrl || '').trim();
+  }
+  if (partial.updatedAt !== undefined) {
+    brandVersion.value = String(partial.updatedAt || '').trim();
   }
   if (partial.hideOgImage !== undefined) {
     hideBrandImage.value = Boolean(partial.hideOgImage);

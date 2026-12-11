@@ -129,8 +129,12 @@ async function clearFooterDle() {
   }
 }
 
-// Первичная загрузка при инициализации
-fetchFooterSelection();
+/** Чтение из блокчейна долгое (read-dle-info): не на старте страницы, а когда данные кому-то нужны */
+let initialLoad = null;
+function ensureFooterDleLoaded() {
+  if (!initialLoad) initialLoad = fetchFooterSelection();
+  return initialLoad;
+}
 
 // === SINGLETON API ===
 const footerDleApi = {
@@ -140,7 +144,8 @@ const footerDleApi = {
   setFooterDle,
   clearFooterDle,
   refreshFooterDle,
-  loadDleFromBlockchain
+  loadDleFromBlockchain,
+  ensureFooterDleLoaded
 };
 
 // === PROVIDE/INJECT HELPERS ===
@@ -150,7 +155,9 @@ export function provideFooterDle() {
   provide(FOOTER_DLE_KEY, footerDleApi);
 }
 
-export function useFooterDle() {
+/** { load: false } — без загрузки: вызывающий сам решает, нужен ли DLE (шапка — только без своего названия) */
+export function useFooterDle({ load = true } = {}) {
+  if (load) ensureFooterDleLoaded();
   const ctx = inject(FOOTER_DLE_KEY);
   if (!ctx) {
     // Если контекст не предоставлен, возвращаем singleton напрямую

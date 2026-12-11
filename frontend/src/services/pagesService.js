@@ -11,6 +11,11 @@
  */
 
 import api from '../api/axios';
+import { listingPath } from '../constants/listingsPath';
+
+/** Публичные страницы и лента: общий таймаут api — 10 мин (под деплой); без своего — бесконечная загрузка */
+/** Публичная лента: короче дефолтных 10 мин axios — иначе при cold SQL крутится «Загрузка…». */
+const PUBLIC_PAGE_TIMEOUT_MS = 12000;
 
 export default {
   // Админские методы (требуют аутентификации и прав админа)
@@ -52,7 +57,38 @@ export default {
     const res = await api.delete(`/pages/${id}`);
     return res.data;
   },
-  
+  /** Черновики объявлений автора: { items, total, counts: { all, expired }, limit, offset }. */
+  async getListingDrafts({ limit = 50, offset = 0, expired = false } = {}) {
+    const res = await api.get('/pages/listing-drafts', {
+      params: { limit, offset, ...(expired ? { expired: 1 } : {}) },
+    });
+    return res.data;
+  },
+  /** Запустить фоновую публикацию; selectionMode=all выбирает текущий фильтр на сервере. */
+  async publishListingDrafts({
+    ids = [],
+    excludedIds = [],
+    selectionMode = 'explicit',
+    expired = false,
+    listingTermDays,
+  } = {}) {
+    const res = await api.post('/pages/listing-drafts/publish', {
+      ids,
+      excluded_ids: excludedIds,
+      selection_mode: selectionMode,
+      expired,
+      listing_term_days: listingTermDays,
+    });
+    return res.data;
+  },
+  async getListingDraftPublishJob(id) {
+    const res = await api.get(`/pages/listing-drafts/publish-jobs/${encodeURIComponent(id)}`);
+    return res.data;
+  },
+  async cancelListingDraftPublishJob(id) {
+    const res = await api.post(`/pages/listing-drafts/publish-jobs/${encodeURIComponent(id)}/cancel`);
+    return res.data;
+  },
   // Публичные методы (доступны всем пользователям)
   async getPublicPages(params = {}) {
     const queryParams = new URLSearchParams();
@@ -76,7 +112,7 @@ export default {
     return Array.isArray(res.data) ? res.data : [];
   },
   async getBlogPages(params = {}) {
-    // Все фасеты каталога (section + динамические ключи Тип/Город/…) должны уходить в query.
+    // Все фасеты каталога (section + динамические ключи Тип/Бренд/…) должны уходить в query.
     // Раньше передавались только legacy group/category/… — фильтры в UI не работали.
     const queryParams = new URLSearchParams();
     for (const [key, raw] of Object.entries(params || {})) {
@@ -95,33 +131,57 @@ export default {
     }
     return res.data;
   },
+  /** Порция ленты: новая прокрутка использует непрозрачный cursor вместо растущего OFFSET. */
+  async getBlogFeedPage(params = {}, { limit, cursor = null } = {}) {
+    const queryParams = new URLSearchParams();
+    for (const [key, raw] of Object.entries(params || {})) {
+      if (raw == null || raw === '') continue;
+      if (typeof raw === 'object') continue;
+      queryParams.append(key, String(raw));
+    }
+    queryParams.append('limit', String(limit));
+    queryParams.append('cursor', cursor || 'start');
+    const res = await api.get(`/pages/blog/all?${queryParams.toString()}`, { timeout: PUBLIC_PAGE_TIMEOUT_MS });
+    const data = res.data;
+    if (!data || !Array.isArray(data.items)) {
+      const err = new Error(data?.error || 'Invalid blog pages response');
+      err.response = res;
+      throw err;
+    }
+    return data;
+  },
   async getBlogPageBySlug(slug) {
-    console.log('[pagesService] getBlogPageBySlug:', slug);
     const res = await api.get(`/pages/blog/${encodeURIComponent(slug)}`, {
+      timeout: PUBLIC_PAGE_TIMEOUT_MS,
       // Axios в Node follow'ит 301; в браузере без Location JSON ок.
       validateStatus: (status) => (status >= 200 && status < 300) || status === 301
-    });
-    console.log('[pagesService] getBlogPageBySlug response:', {
-      status: res.status,
-      hasData: !!res.data,
-      dataKeys: res.data ? Object.keys(res.data) : [],
-      id: res.data?.id || res.data?.page?.id,
-      title: res.data?.title || res.data?.page?.title,
-      redirect: !!res.data?.redirect
     });
     if (res.status === 301 || res.data?.redirect) {
       return {
         redirect: true,
         redirectSlug: res.data.redirectSlug,
-        redirectPath: res.data.redirectPath || `/blog/${res.data.redirectSlug}`,
+        redirectPath: res.data.redirectPath || listingPath(res.data.redirectSlug),
         page: res.data.page || null
       };
     }
     return res.data;
   },
+  /** Слайды хвоста карусели объявлений (about-карточки с listing_carousel_tail). */
+  async getListingCarouselTail() {
+    const res = await api.get('/pages/blog/listing-carousel-tail', {
+      timeout: PUBLIC_PAGE_TIMEOUT_MS,
+    });
+    return Array.isArray(res.data?.slides) ? res.data.slides : [];
+  },
+  /** Похожая техника (тот же «Тип») для карточки блога. */
+  async getBlogSimilar(slug, limit = 6) {
+    const res = await api.get(`/pages/blog/${encodeURIComponent(slug)}/similar`, { params: { limit } });
+    return Array.isArray(res.data) ? res.data : [];
+  },
   async getPublishedPageBySlug(slug) {
     console.log('[pagesService] getPublishedPageBySlug:', slug);
     const res = await api.get(`/pages/published/${encodeURIComponent(slug)}`, {
+      timeout: PUBLIC_PAGE_TIMEOUT_MS,
       validateStatus: (status) => (status >= 200 && status < 300) || status === 301
     });
     console.log('[pagesService] getPublishedPageBySlug response:', {
@@ -154,7 +214,7 @@ export default {
     return res.data;
   },
   async getPublicPage(id) {
-    const res = await api.get(`/pages/public/${id}`);
+    const res = await api.get(`/pages/public/${id}`, { timeout: PUBLIC_PAGE_TIMEOUT_MS });
     return res.data;
   },
   async getCategories() {

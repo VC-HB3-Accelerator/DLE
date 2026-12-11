@@ -541,9 +541,7 @@ watch(deploymentStatus, (newStatus) => {
 
 .no-logs {
   text-align: center;
-  color: #95a5a6;
-  font-style: italic;
-  padding: 20px;
+  color: #95a5a6;  padding: 20px;
 }
 
 .networks-section {

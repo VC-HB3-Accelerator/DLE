@@ -10,9 +10,8 @@ const { ethers } = require('ethers');
 const db = require('../db');
 const logger = require('../utils/logger');
 const rpcProviderService = require('./rpcProviderService');
+const accessResolver = require('./accessResolverService');
 const {
-  TRANSFER_TOPIC,
-  transferToTopic,
   parseTransferLog,
   fromUnits,
 } = require('./voiceCallAmount');
@@ -43,6 +42,7 @@ function normalizeAddress(value) {
   } catch {
     const err = new Error('Некорректный адрес');
     err.status = 400;
+    err.expose = true;
     err.code = 'INVALID_ADDRESS';
     throw err;
   }
@@ -63,6 +63,7 @@ function assertPayTokenErc20(address) {
       'Токен оплаты должен быть ERC-20 (не нативная монета 0x0). Выберите токен из казны в карточке товара.'
     );
     err.status = 400;
+    err.expose = true;
     err.code = 'PAY_TOKEN_MUST_BE_ERC20';
     throw err;
   }
@@ -354,6 +355,7 @@ async function assertReceiptTokenOk(data) {
   if (!inspected.in_treasury && data.receipt_standard === 'erc20') {
     const err = new Error('Токен-чек должен быть добавлен в казну (active)');
     err.status = 400;
+    err.expose = true;
     err.code = 'RECEIPT_NOT_IN_TREASURY';
     throw err;
   }
@@ -361,6 +363,7 @@ async function assertReceiptTokenOk(data) {
   if (bal <= 0n) {
     const err = new Error('На адресе казны нулевой баланс токен-чека — нельзя привязать');
     err.status = 400;
+    err.expose = true;
     err.code = 'RECEIPT_TREASURY_EMPTY';
     throw err;
   }
@@ -476,6 +479,7 @@ async function getProduct(id, { publishedOnly = false } = {}) {
   if (!row || (publishedOnly && !row.published)) {
     const err = new Error('Товар не найден');
     err.status = 404;
+    err.expose = true;
     err.code = 'PRODUCT_NOT_FOUND';
     throw err;
   }
@@ -510,6 +514,7 @@ async function recordProductView(productId) {
   if (!rows[0]) {
     const err = new Error('Товар не найден');
     err.status = 404;
+    err.expose = true;
     err.code = 'PRODUCT_NOT_FOUND';
     throw err;
   }
@@ -521,6 +526,7 @@ function validateProductPayload(payload) {
   if (!title) {
     const err = new Error('Укажите название');
     err.status = 400;
+    err.expose = true;
     err.code = 'TITLE_REQUIRED';
     throw err;
   }
@@ -531,12 +537,14 @@ function validateProductPayload(payload) {
   if (!Number.isInteger(pay_token_decimals) || pay_token_decimals < 0 || pay_token_decimals > 18) {
     const err = new Error('Некорректные decimals pay-токена');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   const price_units = BigInt(String(payload.price_units || '0'));
   if (price_units <= 0n) {
     const err = new Error('Цена должна быть > 0');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -562,6 +570,7 @@ function validateProductPayload(payload) {
     if (!['erc20', 'erc721', 'erc1155'].includes(receipt_standard)) {
       const err = new Error('receipt_standard: erc20 | erc721 | erc1155');
       err.status = 400;
+      err.expose = true;
       throw err;
     }
     if (receipt_standard === 'erc20') {
@@ -571,6 +580,7 @@ function validateProductPayload(payload) {
       if (!Number.isInteger(license_token_decimals) || license_token_decimals < 0 || license_token_decimals > 18) {
         const err = new Error('Некорректные decimals токен-чека');
         err.status = 400;
+        err.expose = true;
         throw err;
       }
       // 1 шт. = 1 токен (целая единица)
@@ -588,6 +598,7 @@ function validateProductPayload(payload) {
         if (tid == null || String(tid) === '') {
           const err = new Error('Для ERC-1155 укажите token id');
           err.status = 400;
+          err.expose = true;
           throw err;
         }
         receipt_erc1155_token_id = BigInt(String(tid)).toString();
@@ -602,12 +613,14 @@ function validateProductPayload(payload) {
   if (!Number.isInteger(max_payments_per_wallet)) {
     const err = new Error('Лимит платежей на кошелёк должен быть целым ≥ 1');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   let max_qty = Math.max(1, Number(payload.max_qty || 1));
   if (!Number.isInteger(max_qty) || max_qty < 1) {
     const err = new Error('max_qty должен быть целым ≥ 1');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   if (max_qty > 99) max_qty = 99;
@@ -724,6 +737,7 @@ async function updateProduct(id, payload, { asEditor = false } = {}) {
   if (!existing) {
     const err = new Error('Товар не найден');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
 
@@ -775,6 +789,7 @@ async function updateProduct(id, payload, { asEditor = false } = {}) {
   if (!rows[0]) {
     const err = new Error('Товар не найден');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
   await setProductMedia(id, data.media_ids);
@@ -796,6 +811,7 @@ async function approveProduct(id, reviewerUserId) {
   if (existing.moderation_status !== 'pending') {
     const err = new Error('Одобрить можно только карточку со статусом «на проверке»');
     err.status = 409;
+    err.expose = true;
     err.code = 'NOT_PENDING';
     throw err;
   }
@@ -814,6 +830,7 @@ async function approveProduct(id, reviewerUserId) {
   if (!rows[0]) {
     const err = new Error('Статус уже изменился — обновите очередь');
     err.status = 409;
+    err.expose = true;
     err.code = 'STATUS_RACE';
     throw err;
   }
@@ -825,6 +842,7 @@ async function returnProduct(id, reviewerUserId, note = '') {
   if (existing.moderation_status !== 'pending') {
     const err = new Error('Вернуть можно только карточку из очереди проверки');
     err.status = 409;
+    err.expose = true;
     err.code = 'NOT_PENDING';
     throw err;
   }
@@ -843,6 +861,7 @@ async function returnProduct(id, reviewerUserId, note = '') {
   if (!rows[0]) {
     const err = new Error('Статус уже изменился — обновите очередь');
     err.status = 409;
+    err.expose = true;
     err.code = 'STATUS_RACE';
     throw err;
   }
@@ -867,11 +886,46 @@ async function countWalletSlots(client, productId, buyer) {
   return Number(rows[0]?.cnt || 0);
 }
 
+async function countWalletReservations(client, productId, buyer, excludeOrderIds = []) {
+  const q = client ? client.query.bind(client) : db.getQuery();
+  const excluded = Array.isArray(excludeOrderIds) ? excludeOrderIds.filter(Boolean) : [];
+  const { rows } = await q(
+    `SELECT COUNT(*)::int AS cnt FROM store_orders
+     WHERE product_id = $1
+       AND lower(buyer) = lower($2)
+       AND (
+         status = ANY($3::text[])
+         OR (status = 'awaiting_payment' AND expires_at > NOW())
+       )
+       AND NOT (id = ANY($4::uuid[]))`,
+    [productId, buyer, SLOT_STATUSES, excluded]
+  );
+  return Number(rows[0]?.cnt || 0);
+}
+
+async function lockWalletProduct(client, productId, buyer) {
+  await client.query(
+    `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+    [`store-wallet:${productId}:${String(buyer).toLowerCase()}`]
+  );
+}
+
+function assertWalletCapacity(used, adding, max, title = '') {
+  if (Number(used) + Number(adding) <= Number(max)) return;
+  const suffix = title ? ` для «${title}»` : '';
+  const err = new Error(`Достигнут лимит покупок${suffix}`);
+  err.status = 409;
+  err.expose = true;
+  err.code = 'WALLET_LIMIT';
+  throw err;
+}
+
 async function createOrder({ productId, buyerAddress, userId, qty: qtyRaw = 1 }) {
   const settings = await getSettings();
   if (!settings.treasury_address || !settings.primary_chain_id || !settings.primary_dle_address) {
     const err = new Error('Магазин не настроен: укажите DLE, сеть и казну');
     err.status = 400;
+    err.expose = true;
     err.code = 'STORE_NOT_CONFIGURED';
     throw err;
   }
@@ -882,6 +936,7 @@ async function createOrder({ productId, buyerAddress, userId, qty: qtyRaw = 1 })
   if (!product.published) {
     const err = new Error('Товар не опубликован');
     err.status = 400;
+    err.expose = true;
     err.code = 'PRODUCT_UNPUBLISHED';
     throw err;
   }
@@ -890,21 +945,15 @@ async function createOrder({ productId, buyerAddress, userId, qty: qtyRaw = 1 })
   if (!Number.isInteger(qty) || qty < 1) {
     const err = new Error('qty должен быть целым ≥ 1');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   const maxQty = Number(product.max_qty || 1);
   if (qty > maxQty) {
     const err = new Error(`Максимум ${maxQty} шт. для этой карточки`);
     err.status = 400;
+    err.expose = true;
     err.code = 'QTY_LIMIT';
-    throw err;
-  }
-
-  const usedSlots = await countWalletSlots(null, product.id, buyer);
-  if (usedSlots >= product.max_payments_per_wallet) {
-    const err = new Error('Достигнут лимит покупок для этого кошелька');
-    err.status = 409;
-    err.code = 'WALLET_LIMIT';
     throw err;
   }
 
@@ -918,39 +967,59 @@ async function createOrder({ productId, buyerAddress, userId, qty: qtyRaw = 1 })
   }
 
   const ttl = Number(settings.order_ttl_minutes || 60);
-  const { rows } = await db.getQuery()(
-    `INSERT INTO store_orders (
-       product_id, buyer, user_id, status, product_title,
-       price_units, pay_token_address, pay_token_decimals, pay_token_symbol,
-       license_token_address, license_token_decimals, license_token_symbol, license_amount_units,
-       qty, receipt_standard, receipt_erc1155_token_id,
-       treasury_address, chain_id,
-       sticker_units, amount_unique_units, tail_units, expires_at
-     ) VALUES (
-       $1,$2,$3,'awaiting_payment',$4,
-       $5,$6,$7,$8,
-       $9,$10,$11,$12,
-       $13,$14,$15,
-       $16,$17,
-       $18,$19,$20, NOW() + ($21 || ' minutes')::interval
-     ) RETURNING *`,
-    [
-      product.id, buyer, userId || null, product.title,
-      sticker.toString(), product.pay_token_address, product.pay_token_decimals, product.pay_token_symbol,
-      receiptEnabled ? product.license_token_address : null,
-      receiptEnabled ? Number(product.license_token_decimals || 0) : 0,
-      receiptEnabled ? product.license_token_symbol : '',
-      licenseAmount,
-      qty,
-      receiptEnabled ? (product.receipt_standard || 'erc20') : null,
-      receiptEnabled && String(product.receipt_standard || '').toLowerCase() === 'erc1155'
-        ? (product.receipt_erc1155_token_id ?? null)
-        : null,
-      settings.treasury_address, settings.primary_chain_id,
-      sticker.toString(), sticker.toString(), PAY_TAIL_UNITS, String(ttl),
-    ]
-  );
-  return mapOrder(rows[0]);
+  const client = await getPool().connect();
+  try {
+    await client.query('BEGIN');
+    await lockWalletProduct(client, product.id, buyer);
+    await expireAwaitingReservations(client);
+    const { rows: lockedProducts } = await client.query(
+      `SELECT max_payments_per_wallet FROM store_products WHERE id = $1 FOR UPDATE`,
+      [product.id]
+    );
+    const max = Number(lockedProducts[0]?.max_payments_per_wallet || 1);
+    const used = await countWalletReservations(client, product.id, buyer);
+    assertWalletCapacity(used, 1, max);
+
+    const { rows } = await client.query(
+      `INSERT INTO store_orders (
+         product_id, buyer, user_id, status, product_title,
+         price_units, pay_token_address, pay_token_decimals, pay_token_symbol,
+         license_token_address, license_token_decimals, license_token_symbol, license_amount_units,
+         qty, receipt_standard, receipt_erc1155_token_id,
+         treasury_address, chain_id,
+         sticker_units, amount_unique_units, tail_units, expires_at
+       ) VALUES (
+         $1,$2,$3,'awaiting_payment',$4,
+         $5,$6,$7,$8,
+         $9,$10,$11,$12,
+         $13,$14,$15,
+         $16,$17,
+         $18,$19,$20, NOW() + ($21 || ' minutes')::interval
+       ) RETURNING *`,
+      [
+        product.id, buyer, userId || null, product.title,
+        sticker.toString(), product.pay_token_address, product.pay_token_decimals, product.pay_token_symbol,
+        receiptEnabled ? product.license_token_address : null,
+        receiptEnabled ? Number(product.license_token_decimals || 0) : 0,
+        receiptEnabled ? product.license_token_symbol : '',
+        licenseAmount,
+        qty,
+        receiptEnabled ? (product.receipt_standard || 'erc20') : null,
+        receiptEnabled && String(product.receipt_standard || '').toLowerCase() === 'erc1155'
+          ? (product.receipt_erc1155_token_id ?? null)
+          : null,
+        settings.treasury_address, settings.primary_chain_id,
+        sticker.toString(), sticker.toString(), PAY_TAIL_UNITS, String(ttl),
+      ]
+    );
+    await client.query('COMMIT');
+    return mapOrder(rows[0]);
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch (_) { /* ignore */ }
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 async function getOrderRow(id) {
@@ -958,6 +1027,7 @@ async function getOrderRow(id) {
   if (!rows[0]) {
     const err = new Error('Заказ не найден');
     err.status = 404;
+    err.expose = true;
     err.code = 'ORDER_NOT_FOUND';
     throw err;
   }
@@ -975,22 +1045,41 @@ async function listOrdersCrm(filters = {}) {
   const where = [];
   if (status) {
     params.push(status);
-    where.push(`status = $${params.length}`);
+    where.push(`o.status = $${params.length}`);
   }
   if (q) {
     params.push(`%${q}%`);
     const i = params.length;
     where.push(`(
-      lower(buyer) LIKE $${i}
-      OR lower(coalesce(tx_hash,'')) LIKE $${i}
-      OR lower(coalesce(product_title,'')) LIKE $${i}
-      OR cast(id as text) LIKE $${i}
+      lower(o.buyer) LIKE $${i}
+      OR lower(coalesce(o.tx_hash,'')) LIKE $${i}
+      OR lower(coalesce(o.product_title,'')) LIKE $${i}
+      OR cast(o.id as text) LIKE $${i}
     )`);
   }
+  if (filters.access && filters.viewerUserId) {
+    const scopeWhere = [];
+    accessResolver.appendContactsScopeWhere(
+      filters.access,
+      filters.viewerUserId,
+      scopeWhere,
+      params,
+      params.length + 1
+    );
+    if (scopeWhere.length) {
+      let scopeSql = `(${scopeWhere.join(' AND ')})`;
+      if (filters.buyerAddress) {
+        params.push(String(filters.buyerAddress));
+        scopeSql = `(lower(o.buyer) = lower($${params.length}) OR ${scopeSql})`;
+      }
+      where.push(scopeSql);
+    }
+  }
   const sql = `
-    SELECT * FROM store_orders
+    SELECT o.* FROM store_orders o
+    LEFT JOIN users u ON u.id::text = o.user_id
     ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-    ORDER BY created_at DESC
+    ORDER BY o.created_at DESC
     LIMIT 500`;
   const { rows } = await db.getQuery()(sql, params);
   const out = [];
@@ -1016,12 +1105,14 @@ async function markOrderFulfilled(orderId) {
     if (row.status !== 'fulfillment_proposed') {
       const err = new Error('Отметить выдачу можно после создания proposal (статус fulfillment_proposed)');
       err.status = 400;
+      err.expose = true;
       err.code = 'BAD_STATUS';
       throw err;
     }
   } else if (row.status !== 'paid') {
     const err = new Error('«Обслужено» доступно для оплаченных позиций без токен-чека');
     err.status = 400;
+    err.expose = true;
     err.code = 'BAD_STATUS';
     throw err;
   }
@@ -1040,6 +1131,7 @@ async function markOrderRefunded(orderId) {
   if (row.status !== 'refund_proposed') {
     const err = new Error('Отметить возврат можно после refund_proposed');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   const { rows } = await db.getQuery()(
@@ -1061,11 +1153,13 @@ async function importProducts(rows, createdBy) {
   if (!list.length) {
     const err = new Error('Нет строк для импорта');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   if (list.length > 200) {
     const err = new Error('За один раз не больше 200 строк');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -1232,11 +1326,20 @@ async function attachBuyerReviews(orderRows, buyerHint = null) {
   return out;
 }
 
-async function expireAwaitingOrders() {
-  await db.getQuery()(
-    `UPDATE store_orders SET status = 'expired', updated_at = NOW()
-     WHERE status = 'awaiting_payment' AND expires_at IS NOT NULL AND expires_at < NOW()`
+async function expireAwaitingReservations(client = null) {
+  const q = client ? client.query.bind(client) : db.getQuery();
+  await q(
+    `UPDATE store_checkouts SET status = 'expired', updated_at = NOW()
+     WHERE status = 'awaiting_payment' AND expires_at IS NOT NULL AND expires_at <= NOW()`
   );
+  await q(
+    `UPDATE store_orders SET status = 'expired', updated_at = NOW()
+     WHERE status = 'awaiting_payment' AND expires_at IS NOT NULL AND expires_at <= NOW()`
+  );
+}
+
+async function expireAwaitingOrders() {
+  return expireAwaitingReservations();
 }
 
 async function cancelOrder(id, { buyer = null, force = false } = {}) {
@@ -1244,12 +1347,18 @@ async function cancelOrder(id, { buyer = null, force = false } = {}) {
   if (row.status !== 'awaiting_payment') {
     const err = new Error('Отменить можно только неоплаченный заказ');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
-  if (buyer && String(row.buyer).toLowerCase() !== String(normalizeAddress(buyer)).toLowerCase() && !force) {
-    const err = new Error('Нет доступа к заказу');
-    err.status = 403;
-    throw err;
+  if (!force) {
+    const matchesBuyer = buyer
+      && String(row.buyer).toLowerCase() === String(normalizeAddress(buyer)).toLowerCase();
+    if (!matchesBuyer) {
+      const err = new Error('Нет доступа к заказу');
+      err.status = 403;
+      err.expose = true;
+      throw err;
+    }
   }
   const { rows } = await db.getQuery()(
     `UPDATE store_orders SET status = 'cancelled', updated_at = NOW()
@@ -1264,6 +1373,7 @@ async function getProvider(chainId) {
   if (!url) {
     const err = new Error('Для этой сети нет RPC');
     err.status = 400;
+    err.expose = true;
     err.code = 'RPC_MISSING';
     throw err;
   }
@@ -1277,6 +1387,67 @@ function parseTransferFrom(log) {
     ? ethers.getAddress(ethers.dataSlice(log.topics[1], 12))
     : null;
   return { ...base, from, logIndex: log.index != null ? Number(log.index) : null };
+}
+
+function paymentVerificationError(message, code, status = 400) {
+  const err = new Error(message);
+  err.status = status;
+  err.expose = true;
+  err.code = code;
+  return err;
+}
+
+function requiredPaymentConfirmations() {
+  const raw = Number(process.env.STORE_PAYMENT_CONFIRMATIONS || 3);
+  return Number.isInteger(raw) && raw >= 1 && raw <= 100 ? raw : 3;
+}
+
+async function verifyPaymentTransfer({ provider, txHash, row, currentBlock = null }) {
+  const hash = String(txHash || '').trim();
+  if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) {
+    throw paymentVerificationError(
+      'Укажите хеш транзакции оплаты',
+      'PAYMENT_TX_HASH_REQUIRED'
+    );
+  }
+
+  const receipt = await provider.getTransactionReceipt(hash);
+  if (!receipt) return null;
+  if (Number(receipt.status) !== 1) {
+    throw paymentVerificationError('Транзакция отменена сетью', 'PAYMENT_TX_REVERTED');
+  }
+
+  const head = currentBlock == null ? await provider.getBlockNumber() : Number(currentBlock);
+  const confirmations = head - Number(receipt.blockNumber) + 1;
+  if (confirmations < requiredPaymentConfirmations()) return null;
+
+  const block = await provider.getBlock(receipt.blockNumber);
+  const createdAtMs = new Date(row.created_at).getTime();
+  if (!block || !Number.isFinite(createdAtMs) || Number(block.timestamp) * 1000 < createdAtMs) {
+    throw paymentVerificationError(
+      'Транзакция создана раньше заказа',
+      'PAYMENT_PREDATES_ORDER'
+    );
+  }
+
+  const want = BigInt(row.amount_unique_units || row.sticker_units);
+  const buyer = String(row.buyer).toLowerCase();
+  const treasury = String(row.treasury_address).toLowerCase();
+  const token = String(row.pay_token_address).toLowerCase();
+
+  for (const log of receipt.logs || []) {
+    if (String(log.address || '').toLowerCase() !== token) continue;
+    const parsed = parseTransferFrom(log);
+    if (!parsed || parsed.value !== want) continue;
+    if (String(parsed.to || '').toLowerCase() !== treasury) continue;
+    if (String(parsed.from || '').toLowerCase() !== buyer) continue;
+    return parsed;
+  }
+
+  throw paymentVerificationError(
+    'Транзакция не содержит ожидаемый перевод оплаты',
+    'PAYMENT_TRANSFER_MISMATCH'
+  );
 }
 
 async function tryRefreshBalance(treasuryAddress, tokenAddress, chainId) {
@@ -1458,6 +1629,7 @@ async function discoverBook(dleAddressRaw) {
   if (!Array.isArray(providers) || providers.length === 0) {
     const err = new Error('В базе нет RPC для связи с блокчейном');
     err.status = 400;
+    err.expose = true;
     err.code = 'RPC_MISSING';
     throw err;
   }
@@ -1500,6 +1672,7 @@ async function discoverBook(dleAddressRaw) {
   if (!found.length) {
     const err = new Error('По этому адресу книги нет контракта ни в одной сети, для которой в базе есть RPC');
     err.status = 404;
+    err.expose = true;
     err.code = 'BOOK_NOT_FOUND';
     throw err;
   }
@@ -1518,6 +1691,7 @@ async function resolveToken(tokenAddress, options = {}) {
   if (!settings.treasury_address || !settings.primary_chain_id) {
     const err = new Error('Сначала сохраните адрес казны и chain id в настройках магазина');
     err.status = 400;
+    err.expose = true;
     err.code = 'STORE_NOT_CONFIGURED';
     throw err;
   }
@@ -1547,6 +1721,7 @@ async function resolveToken(tokenAddress, options = {}) {
     } catch (error) {
       const err = new Error('Не удалось прочитать balanceOf NFT на казне');
       err.status = 400;
+      err.expose = true;
       err.code = 'NFT_BALANCE_FAIL';
       throw err;
     }
@@ -1576,6 +1751,7 @@ async function resolveToken(tokenAddress, options = {}) {
     if (tokenId == null) {
       const err = new Error('Для ERC-1155 нужен token id');
       err.status = 400;
+      err.expose = true;
       throw err;
     }
     const nft = new ethers.Contract(address, [
@@ -1588,6 +1764,7 @@ async function resolveToken(tokenAddress, options = {}) {
     } catch (error) {
       const err = new Error('Не удалось прочитать balanceOf ERC-1155 на казне');
       err.status = 400;
+      err.expose = true;
       err.code = 'NFT_BALANCE_FAIL';
       throw err;
     }
@@ -1620,6 +1797,7 @@ async function resolveToken(tokenAddress, options = {}) {
   } catch (error) {
     const err = new Error('По адресу не читается ERC-20 (symbol/decimals)');
     err.status = 400;
+    err.expose = true;
     err.code = 'NOT_ERC20';
     throw err;
   }
@@ -1678,31 +1856,50 @@ async function markPaidAtomic(orderId, matched) {
     if (!row) {
       const err = new Error('Заказ не найден');
       err.status = 404;
+      err.expose = true;
       throw err;
     }
     if (row.status === 'paid' || SLOT_STATUSES.includes(row.status)) {
       await client.query('COMMIT');
       return mapOrder(row);
     }
-    if (row.status !== 'awaiting_payment') {
+    if (!['awaiting_payment', 'expired'].includes(row.status)) {
       const err = new Error('Заказ нельзя отметить оплаченным');
       err.status = 400;
+      err.expose = true;
       throw err;
     }
 
-    const { rows: productRows } = await client.query(
-      `SELECT max_payments_per_wallet FROM store_products WHERE id = $1 FOR UPDATE`,
-      [row.product_id]
+    const { rows: currentOrders } = row.checkout_id
+      ? await client.query(
+        `SELECT * FROM store_orders WHERE checkout_id = $1 ORDER BY product_id, id FOR UPDATE`,
+        [row.checkout_id]
+      )
+      : { rows: [row] };
+    await expireAwaitingReservations(client);
+    const orderIds = currentOrders.map((item) => item.id);
+    const byProduct = new Map();
+    for (const item of currentOrders) {
+      const key = String(item.product_id);
+      if (!byProduct.has(key)) byProduct.set(key, []);
+      byProduct.get(key).push(item);
+    }
+    for (const [productId, productOrders] of [...byProduct.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      await lockWalletProduct(client, productId, row.buyer);
+      const { rows: productRows } = await client.query(
+        `SELECT max_payments_per_wallet FROM store_products WHERE id = $1 FOR UPDATE`,
+        [productId]
+      );
+      const max = Number(productRows[0]?.max_payments_per_wallet || 1);
+      const used = await countWalletReservations(client, productId, row.buyer, orderIds);
+      assertWalletCapacity(used, productOrders.length, max);
+    }
+
+    // Один tx hash нельзя одновременно привязать в двух параллельных запросах.
+    await client.query(
+      `SELECT pg_advisory_xact_lock(hashtextextended(lower($1), 0))`,
+      [matched.txHash]
     );
-    const max = Number(productRows[0]?.max_payments_per_wallet || 1);
-    const used = await countWalletSlots(client, row.product_id, row.buyer);
-    if (used >= max) {
-      const err = new Error('Достигнут лимит покупок для этого кошелька');
-      err.status = 409;
-      err.code = 'WALLET_LIMIT';
-      throw err;
-    }
-
     const { rows: replay } = await client.query(
       `SELECT id FROM store_orders WHERE lower(tx_hash) = lower($1) AND id <> $2`,
       [matched.txHash, orderId]
@@ -1710,6 +1907,7 @@ async function markPaidAtomic(orderId, matched) {
     if (replay.length) {
       const err = new Error('Транзакция уже привязана к другому заказу');
       err.status = 409;
+      err.expose = true;
       err.code = 'TX_REPLAY';
       throw err;
     }
@@ -1717,22 +1915,22 @@ async function markPaidAtomic(orderId, matched) {
     const { rows: updated } = await client.query(
       `UPDATE store_orders
        SET status = 'paid', tx_hash = $2, tx_log_index = $3, paid_at = NOW(), updated_at = NOW()
-       WHERE id = $1 AND status = 'awaiting_payment'
+       WHERE id = $1 AND status = ANY($4::text[])
        RETURNING *`,
-      [orderId, matched.txHash, matched.logIndex]
+      [orderId, matched.txHash, matched.logIndex, ['awaiting_payment', 'expired']]
     );
     if (row.checkout_id) {
       await client.query(
         `UPDATE store_checkouts
          SET status = 'paid', tx_hash = $2, tx_log_index = $3, paid_at = NOW(), updated_at = NOW()
-         WHERE id = $1 AND status = 'awaiting_payment'`,
-        [row.checkout_id, matched.txHash, matched.logIndex]
+         WHERE id = $1 AND status = ANY($4::text[])`,
+        [row.checkout_id, matched.txHash, matched.logIndex, ['awaiting_payment', 'expired']]
       );
       await client.query(
         `UPDATE store_orders
          SET status = 'paid', tx_hash = $2, tx_log_index = $3, paid_at = NOW(), updated_at = NOW()
-         WHERE checkout_id = $1 AND status = 'awaiting_payment'`,
-        [row.checkout_id, matched.txHash, matched.logIndex]
+         WHERE checkout_id = $1 AND status = ANY($4::text[])`,
+        [row.checkout_id, matched.txHash, matched.logIndex, ['awaiting_payment', 'expired']]
       );
     }
     await client.query('COMMIT');
@@ -1763,34 +1961,12 @@ async function checkOrderPayment(orderId, { txHashHint = null } = {}) {
   if (SLOT_STATUSES.includes(row.status) || row.status === 'fulfilled' || row.status === 'refunded') {
     return mapOrder(row);
   }
-  if (row.status !== 'awaiting_payment') {
+  if (!['awaiting_payment', 'expired'].includes(row.status)) {
     return mapOrder(row);
-  }
-  if (row.expires_at && new Date(row.expires_at).getTime() < Date.now()) {
-    await db.getQuery()(
-      `UPDATE store_orders SET status = 'expired', updated_at = NOW()
-       WHERE id = $1 AND status = 'awaiting_payment'`,
-      [row.id]
-    );
-    return mapOrder({ ...row, status: 'expired' });
   }
 
   const provider = await getProvider(row.chain_id);
   const currentBlock = await provider.getBlockNumber();
-  const lookback = Math.max(currentBlock - 8000, 0);
-  const filter = {
-    address: row.pay_token_address,
-    fromBlock: lookback,
-    toBlock: currentBlock,
-    topics: [TRANSFER_TOPIC, null, transferToTopic(row.treasury_address)],
-  };
-  if (txHashHint) {
-    // hint ускоряет UX; всё равно валидируем лог
-  }
-  const logs = await provider.getLogs(filter);
-  const want = BigInt(row.amount_unique_units || row.sticker_units);
-  const buyer = String(row.buyer).toLowerCase();
-  const treasury = String(row.treasury_address).toLowerCase();
 
   const { rows: usedOrderTx } = await db.getQuery()(
     `SELECT lower(tx_hash) AS h FROM store_orders
@@ -1813,43 +1989,21 @@ async function checkOrderPayment(orderId, { txHashHint = null } = {}) {
     ...usedCheckoutTx.map((x) => x.h).filter(Boolean),
   ]);
 
-  const { rows: olderRows } = await db.getQuery()(
-    `SELECT COUNT(*)::int AS c FROM store_orders
-     WHERE status = 'awaiting_payment'
-       AND checkout_id IS NULL
-       AND lower(buyer) = lower($1)
-       AND lower(pay_token_address) = lower($2)
-       AND chain_id = $3
-       AND amount_unique_units = $4::numeric
-       AND created_at < $5
-       AND id <> $6`,
-    [row.buyer, row.pay_token_address, row.chain_id, want.toString(), row.created_at, row.id]
-  );
-  const older = Number(olderRows[0]?.c || 0);
-
-  const candidates = [];
-  for (const log of logs) {
-    if (txHashHint && String(log.transactionHash).toLowerCase() !== String(txHashHint).toLowerCase()) {
-      continue;
-    }
-    const parsed = parseTransferFrom(log);
-    if (!parsed || parsed.value !== want) continue;
-    if (String(parsed.to || '').toLowerCase() !== treasury) continue;
-    if (String(parsed.from || '').toLowerCase() !== buyer) continue;
-    const h = String(parsed.txHash || '').toLowerCase();
-    if (h && usedTx.has(h)) continue;
-    candidates.push(parsed);
+  const normalizedHint = String(txHashHint || '').trim().toLowerCase();
+  if (normalizedHint && usedTx.has(normalizedHint)) {
+    throw paymentVerificationError(
+      'Транзакция уже привязана к другому заказу',
+      'TX_REPLAY',
+      409
+    );
   }
-  candidates.sort((a, b) => {
-    const ba = Number(a.blockNumber || 0) - Number(b.blockNumber || 0);
-    if (ba !== 0) return ba;
-    return Number(a.logIndex || 0) - Number(b.logIndex || 0);
+  const matched = await verifyPaymentTransfer({
+    provider,
+    txHash: txHashHint,
+    row,
+    currentBlock,
   });
-  const matched = candidates[older] || null;
-
-  if (!matched) {
-    return mapOrder(row);
-  }
+  if (!matched) return mapOrder(row);
 
   await tryRefreshBalance(row.treasury_address, row.pay_token_address, row.chain_id);
   return markPaidAtomic(row.id, matched);
@@ -1893,6 +2047,7 @@ function normalizeTokenIdList(raw) {
     } catch {
       const err = new Error(`Некорректный tokenId: ${v}`);
       err.status = 400;
+      err.expose = true;
       err.code = 'INVALID_TOKEN_ID';
       throw err;
     }
@@ -1921,6 +2076,7 @@ function buildNftPrefills(row, { tokenIds, erc1155TokenId }) {
         `Для ERC-721 нужно ${qty} tokenId (по числу штук), получено ${ids.length}`
       );
       err.status = 400;
+      err.expose = true;
       err.code = 'NFT_TOKEN_IDS_REQUIRED';
       throw err;
     }
@@ -1943,6 +2099,7 @@ function buildNftPrefills(row, { tokenIds, erc1155TokenId }) {
     if (tid == null || tid === '') {
       const err = new Error('Для ERC-1155 нужен token id (карточка или CRM)');
       err.status = 400;
+      err.expose = true;
       err.code = 'ERC1155_TOKEN_ID_REQUIRED';
       throw err;
     }
@@ -1960,6 +2117,7 @@ function buildNftPrefills(row, { tokenIds, erc1155TokenId }) {
 
   const err = new Error(`Неизвестный стандарт токен-чека: ${standard}`);
   err.status = 400;
+  err.expose = true;
   throw err;
 }
 
@@ -1969,11 +2127,13 @@ async function prepareFulfillment(orderId, options = {}) {
   if (row.status !== 'paid') {
     const err = new Error('Выдачу можно создать только для статуса paid');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   if (!row.license_token_address) {
     const err = new Error('У заказа нет токен-чека — on-chain выдача не требуется');
     err.status = 400;
+    err.expose = true;
     err.code = 'NO_RECEIPT';
     throw err;
   }
@@ -2015,6 +2175,7 @@ async function pullTreasuryFromModule() {
   if (!settings.primary_dle_address || !settings.primary_chain_id) {
     const err = new Error('Сначала укажите адрес главной книги и сеть');
     err.status = 400;
+    err.expose = true;
     err.code = 'STORE_DLE_REQUIRED';
     throw err;
   }
@@ -2030,6 +2191,7 @@ async function pullTreasuryFromModule() {
   if (!addr || addr === ethers.ZeroAddress) {
     const err = new Error('В книге нет активного модуля казны');
     err.status = 404;
+    err.expose = true;
     err.code = 'TREASURY_NOT_IN_BOOK';
     throw err;
   }
@@ -2047,6 +2209,7 @@ async function prepareRefund(orderId) {
   if (!['paid', 'fulfillment_proposed'].includes(row.status)) {
     const err = new Error('Возврат доступен из paid / fulfillment_proposed');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   await tryRefreshBalance(row.treasury_address, row.pay_token_address, row.chain_id);
@@ -2121,8 +2284,13 @@ module.exports = {
   mapOrder,
   mapProduct,
   countWalletSlots,
+  countWalletReservations,
+  lockWalletProduct,
+  assertWalletCapacity,
+  expireAwaitingReservations,
   listTreasuryTokens,
   discoverBook,
   resolveToken,
   enrichOrderTreasuryBalances,
+  verifyPaymentTransfer,
 };

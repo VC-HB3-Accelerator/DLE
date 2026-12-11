@@ -12,7 +12,7 @@
 
 <template>
   <BaseLayout
-    :is-authenticated="isAuthenticated"
+    :is-authenticated="authIsAuthenticated"
     :identities="identities"
     :token-balances="tokenBalances"
     :is-loading-tokens="isLoadingTokens"
@@ -39,16 +39,6 @@
         />
         <p class="voting-chain-hub__note">{{ t('smartcontracts.createProposal.votingChainHubHint') }}</p>
       </div>
-      <div v-if="!canGovern" class="auth-notice">
-        <div class="alert alert-info">
-          <UiGlyph name="info" />
-          <div class="alert-body">
-            <strong>{{ t('smartcontracts.createProposal.tokenHolderRequiredTitle') }}</strong>
-            <p>{{ t('smartcontracts.createProposal.tokenHolderRequiredHint') }}</p>
-          </div>
-        </div>
-      </div>
-
       <div v-if="showDelegationPrompt" class="delegation-notice">
         <div class="alert alert-warning">
           <strong>{{ t('smartcontracts.proposals.delegationNoticeTitle') }}</strong>
@@ -72,63 +62,63 @@
               <div class="operation-block">
                 <h6>{{ t('smartcontracts.createProposal.operations.transferTokens.title') }}</h6>
                 <p>{{ t('smartcontracts.createProposal.operations.transferTokens.description') }}</p>
-                <button class="create-btn" @click="openTransferForm" :disabled="!canGovern || !hasVotingChain">
+                <button class="create-btn" @click="openTransferForm" :disabled="!hasVotingChain">
                   {{ t('common.create') }}
                 </button>
               </div>
               <div class="operation-block">
                 <h6>{{ t('smartcontracts.createProposal.operations.updateDleInfo.title') }}</h6>
                 <p>{{ t('smartcontracts.createProposal.operations.updateDleInfo.description') }}</p>
-                <button class="create-btn" @click="openUpdateDLEInfoForm" :disabled="!canGovern || !hasVotingChain">
+                <button class="create-btn" @click="openUpdateDLEInfoForm" :disabled="!hasVotingChain">
                   {{ t('common.create') }}
                 </button>
               </div>
               <div class="operation-block">
                 <h6>{{ t('smartcontracts.createProposal.operations.updateQuorum.title') }}</h6>
                 <p>{{ t('smartcontracts.createProposal.operations.updateQuorum.description') }}</p>
-                <button class="create-btn" @click="openUpdateQuorumForm" :disabled="!canGovern || !hasVotingChain">
+                <button class="create-btn" @click="openUpdateQuorumForm" :disabled="!hasVotingChain">
                   {{ t('common.create') }}
                 </button>
               </div>
               <div class="operation-block">
                 <h6>{{ t('smartcontracts.createProposal.operations.updateVotingDurations.title') }}</h6>
                 <p>{{ t('smartcontracts.createProposal.operations.updateVotingDurations.description') }}</p>
-                <button class="create-btn" @click="openUpdateVotingDurationsForm" :disabled="!canGovern || !hasVotingChain">
+                <button class="create-btn" @click="openUpdateVotingDurationsForm" :disabled="!hasVotingChain">
                   {{ t('common.create') }}
                 </button>
               </div>
               <div class="operation-block">
                 <h6>{{ t('smartcontracts.createProposal.operations.offchainAction.title') }}</h6>
                 <p>{{ t('smartcontracts.createProposal.operations.offchainAction.description') }}</p>
-                <button class="create-btn" @click="openOffchainActionForm" :disabled="!canGovern || !hasVotingChain">
+                <button class="create-btn" @click="openOffchainActionForm" :disabled="!hasVotingChain">
                   {{ t('common.create') }}
                 </button>
               </div>
               <div class="operation-block">
                 <h6>{{ t('smartcontracts.createProposal.operations.addModule.title') }}</h6>
                 <p>{{ t('smartcontracts.createProposal.operations.addModule.description') }}</p>
-                <button class="create-btn" @click="openAddModuleForm" :disabled="!canGovern || !hasVotingChain">
+                <button class="create-btn" @click="openAddModuleForm" :disabled="!hasVotingChain">
                   {{ t('common.create') }}
                 </button>
               </div>
               <div class="operation-block">
                 <h6>{{ t('smartcontracts.createProposal.operations.removeModule.title') }}</h6>
                 <p>{{ t('smartcontracts.createProposal.operations.removeModule.description') }}</p>
-                <button class="create-btn" @click="openRemoveModuleForm" :disabled="!canGovern || !hasVotingChain">
+                <button class="create-btn" @click="openRemoveModuleForm" :disabled="!hasVotingChain">
                   {{ t('common.create') }}
                 </button>
               </div>
               <div class="operation-block">
                 <h6>{{ t('smartcontracts.createProposal.operations.setLogoUri.title') }}</h6>
                 <p>{{ t('smartcontracts.createProposal.operations.setLogoUri.description') }}</p>
-                <button class="create-btn" @click="openSetLogoURIForm" :disabled="!canGovern || !hasVotingChain">
+                <button class="create-btn" @click="openSetLogoURIForm" :disabled="!hasVotingChain">
                   {{ t('common.create') }}
                 </button>
               </div>
               <div class="operation-block">
                 <h6>{{ t('smartcontracts.createProposal.operations.setActive.title') }}</h6>
                 <p>{{ t('smartcontracts.createProposal.operations.setActive.description') }}</p>
-                <button class="create-btn" @click="openSetActiveForm" :disabled="!canGovern || !hasVotingChain">
+                <button class="create-btn" @click="openSetActiveForm" :disabled="!hasVotingChain">
                   {{ t('common.create') }}
                 </button>
               </div>
@@ -158,7 +148,7 @@
                 <button 
                   class="create-btn" 
                   @click="openModuleOperationForm(moduleOperation.moduleType, operation)" 
-                  :disabled="!canGovern || !hasVotingChain || isLoadingModuleOperations"
+                  :disabled="!hasVotingChain || isLoadingModuleOperations"
                 >
                   <span v-if="isLoadingModuleOperations">{{ t('common.loading') }}</span>
                   <span v-else>{{ t('common.create') }}</span>
@@ -177,10 +167,8 @@ import { ref, computed, onMounted, onUnmounted, watch, defineProps, defineEmits 
 import { useRouter, useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAuthContext } from '../../composables/useAuth';
-import { usePermissions } from '../../composables/usePermissions';
 import BaseLayout from '../../components/BaseLayout.vue';
 import PageCloseButton from '@/components/PageCloseButton.vue';
-import UiGlyph from '../../components/UiGlyph.vue';
 import { getDLEInfo } from '../../services/dleV2Service.js';
 import { createProposal as createProposalAPI } from '../../services/proposalsService.js';
 import { getModuleOperations } from '../../services/moduleOperationsService.js';
@@ -192,6 +180,7 @@ import api from '../../api/axios';
 import wsClient from '../../utils/websocket.js';
 import { ethers } from 'ethers';
 import { getDelegationStatus, delegateVotingPowerToSelf } from '../../utils/dle-contract.js';
+import { ensureDleHolderSession, ensureWalletSession } from '@/utils/walletSession.js';
 
 const showTargetChains = computed(() => {
   // Для offchain-действий не требуется ончейн исполнение (здесь типы пока ончейн)
@@ -257,8 +246,12 @@ function operationBlurb(moduleType, operation) {
     msgTree()
   );
 }
-const { address, isAuthenticated, checkTokenBalances, checkAuth } = useAuthContext();
-const { canGovern } = usePermissions();
+const {
+  address,
+  isAuthenticated: authIsAuthenticated,
+  checkTokenBalances,
+  checkAuth,
+} = useAuthContext();
 const router = useRouter();
 const route = useRoute();
 
@@ -266,7 +259,7 @@ const needsDelegation = ref(false);
 const isDelegating = ref(false);
 const connectedWallet = ref(null);
 
-const showDelegationPrompt = computed(() => Boolean(connectedWallet.value && needsDelegation.value));
+const showDelegationPrompt = computed(() => Boolean(!connectedWallet.value || needsDelegation.value));
 
 const dleAddress = computed(() => {
   return route.query.address || props.dleAddress;
@@ -307,6 +300,12 @@ const refreshDelegationStatus = async () => {
 
 const handleDelegate = async () => {
   if (!dleAddress.value) return;
+  try {
+    await ensureDleHolderSession(authIsAuthenticated, dleAddress, votingChain);
+  } catch (error) {
+    window.alert(error?.message || String(error));
+    return;
+  }
   if (!hasVotingChain.value) {
     window.alert(t('smartcontracts.createProposal.votingChainRequired'));
     return;
@@ -329,20 +328,20 @@ const handleDelegate = async () => {
   }
 };
 
-// Подписываемся на централизованные события очистки и обновления данных
+const clearApplicationData = () => {
+  selectedDle.value = null;
+};
+const refreshApplicationData = () => {
+  loadDleData();
+};
+
 onMounted(() => {
   checkAuth().catch(() => {}).then(() => refreshDelegationStatus());
-
-  window.addEventListener('clear-application-data', () => {
-    dleInfo.value = null;
-  });
-  
-  window.addEventListener('refresh-application-data', () => {
-    loadDleData();
-  });
+  window.addEventListener('clear-application-data', clearApplicationData);
+  window.addEventListener('refresh-application-data', refreshApplicationData);
 });
 
-watch([address, dleAddress, isAuthenticated], () => {
+watch([address, dleAddress, authIsAuthenticated], () => {
   refreshDelegationStatus();
 });
 
@@ -372,7 +371,8 @@ const moduleOperations = ref([]);
 const isLoadingModuleOperations = ref(false);
 const isModulesWSConnected = ref(false);
 
-function openProposalForm(path, extra = {}) {
+async function openProposalForm(path, extra = {}) {
+  if (!await ensureWalletSession(authIsAuthenticated)) return;
   router.push({ path, query: hubQuery(extra) });
 }
 
@@ -412,7 +412,7 @@ function openOffchainActionForm() {
   openDleCoreOp('offchainAction');
 }
 
-function openDleCoreOp(op) {
+async function openDleCoreOp(op) {
   if (!dleAddress.value) {
     alert(t('smartcontracts.createProposal.comingSoon.moduleOperation', {
       name: op,
@@ -423,13 +423,11 @@ function openDleCoreOp(op) {
     }));
     return;
   }
-  router.push({
-    path: '/management/dle-core-op',
-    query: hubQuery({ op }),
-  });
+  await openProposalForm('/management/dle-core-op', { op });
 }
 
-function openModuleOperationForm(moduleType, operation) {
+async function openModuleOperationForm(moduleType, operation) {
+  if (!await ensureWalletSession(authIsAuthenticated)) return;
   const formModuleType = operation.formModuleType || moduleType;
   const functionName = operation.functionName;
   if (isTreasuryFundsBridgeOp(formModuleType, functionName) && dleAddress.value) {
@@ -622,7 +620,7 @@ function resubscribeToModules() {
 }
 
 onMounted(async () => {
-  if (isAuthenticated.value && address.value) {
+  if (authIsAuthenticated.value && address.value) {
     await checkTokenBalances(address.value);
   }
   
@@ -635,6 +633,12 @@ onMounted(async () => {
 
 // Отключаем WebSocket при размонтировании компонента
 onUnmounted(() => {
+  window.removeEventListener('clear-application-data', clearApplicationData);
+  window.removeEventListener('refresh-application-data', refreshApplicationData);
+  if (typeof window !== 'undefined' && window.ethereum?.removeListener) {
+    window.ethereum.removeListener('accountsChanged', refreshDelegationStatus);
+    window.ethereum.removeListener('chainChanged', refreshDelegationStatus);
+  }
   disconnectModulesWebSocket();
 });
 
@@ -813,9 +817,7 @@ function getChainName(chainId) {
 .module-description {
   color: #666;
   font-size: 0.9rem;
-  margin: 0.5rem 0 1rem 0;
-  font-style: italic;
-}
+  margin: 0.5rem 0 1rem 0;}
 
 .module-operation-block {
   position: relative;
@@ -830,9 +832,7 @@ function getChainName(chainId) {
   align-items: center;
   justify-content: center;
   padding: 2rem;
-  color: #666;
-  font-style: italic;
-}
+  color: #666;}
 
 .loading-modules::before {
   content: '';

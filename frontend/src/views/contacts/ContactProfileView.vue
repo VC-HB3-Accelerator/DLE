@@ -14,10 +14,12 @@
   <div class="contact-profile">
     <section class="info-card">
       <div class="info-grid">
+        <h3 class="profile-section-title">{{ t('contacts.details.sectionMain') }}</h3>
+
         <div class="info-row">
           <span class="info-label">{{ t('contacts.details.name') }}</span>
           <span class="info-value">
-            <template v-if="canEditPersonalContactFields">
+            <template v-if="canEditPersonalContactFields || isOwnProfile">
               <input v-model="editableName" class="edit-input" @blur="saveName" @keyup.enter="saveName" />
               <span v-if="isSavingName" class="saving">{{ t('common.saving') }}</span>
             </template>
@@ -25,18 +27,41 @@
           </span>
         </div>
 
-        <div v-if="!isCreateMode" class="info-row consent-policy-row">
-          <span class="info-label">{{ t('contacts.details.consentsLabel') }}</span>
+        <div v-if="canEditSharedContactProfile" class="info-row">
+          <span class="info-label">{{ t('contacts.details.language') }}</span>
           <span class="info-value">
-            <a
-              class="consent-policy-link"
-              :href="privacyDocsUrl"
-              target="_blank"
-              rel="noopener noreferrer"
-            >{{ t('contacts.details.privacyLink') }}</a>
-            <span class="consent-policy-hint">{{ t('contacts.details.consentsHint') }}</span>
+            <div class="multi-select">
+              <div class="selected-langs">
+                <span v-for="lang in selectedLanguages" :key="lang" class="lang-tag">
+                  {{ getLanguageLabel(lang) }}
+                  <span v-if="canEditSharedContactProfile" class="remove-tag" @click="removeLanguage(lang)">×</span>
+                </span>
+                <input
+                  v-if="canEditSharedContactProfile"
+                  v-model="langInput"
+                  @focus="showLangDropdown = true"
+                  @input="showLangDropdown = true"
+                  @keydown.enter.prevent="addLanguageFromInput"
+                  class="lang-input"
+                  :placeholder="t('contacts.details.addLanguage')"
+                />
+              </div>
+              <ul v-if="showLangDropdown && canEditSharedContactProfile" class="lang-dropdown">
+                <li
+                  v-for="lang in filteredLanguages"
+                  :key="lang.value"
+                  @mousedown.prevent="addLanguage(lang.value)"
+                  :class="{ selected: selectedLanguages.includes(lang.value) }"
+                >
+                  {{ lang.label }}
+                </li>
+              </ul>
+            </div>
+            <span v-if="isSavingLangs" class="saving">{{ t('common.saving') }}</span>
           </span>
         </div>
+
+        <h3 class="profile-section-title">{{ t('contacts.details.sectionContacts') }}</h3>
 
         <div class="info-row info-row--stack">
           <span class="info-label">{{ t('contacts.details.email') }}</span>
@@ -49,19 +74,19 @@
                 :placeholder="t('contacts.email')"
               />
             </template>
-            <template v-else-if="canEditContacts && isOwnProfile">
+            <template v-else-if="isOwnProfile">
               <div
                 v-for="row in emailRows"
                 :key="row.id || row._key"
                 class="identity-line"
               >
-                <label class="identity-primary" :title="t('contacts.details.primaryHint')">
+                <label class="identity-primary" :title="t('contacts.details.selfPrimaryEmailHint')">
                   <input
                     type="radio"
                     name="primary-email"
                     :checked="row.is_primary"
                     :disabled="identityBusy || !row.id"
-                    @change="setPrimaryIdentity(row, 'email')"
+                    @change="setOwnPrimaryEmail(row)"
                   />
                   <span>{{ t('contacts.details.primaryShort') }}</span>
                 </label>
@@ -73,19 +98,27 @@
                   :title="t('contacts.details.selfEmailReadonlyHint')"
                 />
                 <input
+                  v-if="canEditSharedContactProfile"
                   v-model="row.label"
                   class="edit-input identity-label"
                   :placeholder="t('contacts.details.labelPlaceholder')"
                   maxlength="80"
                   @blur="persistIdentityRow(row, 'email')"
                 />
+                <span v-else-if="row.label" class="identity-label-text">{{ row.label }}</span>
                 <button
+                  v-if="!row.is_primary && canEditSharedContactProfile"
                   type="button"
                   class="identity-remove"
                   :disabled="identityBusy"
                   :title="t('contacts.details.removeIdentity')"
                   @click="removeIdentityRow(row, 'email')"
                 >×</button>
+                <span
+                  v-else-if="row.is_primary"
+                  class="identity-remove-placeholder"
+                  :title="t('contacts.details.selfPrimaryDeleteHint')"
+                ></span>
               </div>
               <button
                 v-if="!showOwnEmailVerify"
@@ -103,6 +136,15 @@
                   </template>
                 </EmailConnect>
               </div>
+              <label class="notify-email-toggle">
+                <input
+                  type="checkbox"
+                  :checked="contact?.notify_messages_email !== false"
+                  :disabled="notifyEmailBusy"
+                  @change="toggleNotifyMessagesEmail($event.target.checked)"
+                />
+                <span>{{ t('contacts.details.notifyMessagesEmail') }}</span>
+              </label>
             </template>
             <template v-else-if="canEditSharedContactProfile">
               <div
@@ -176,6 +218,22 @@
               />
               <span>{{ t('contacts.details.consentCheckbox') }}</span>
             </label>
+            <details v-if="primaryEmailHistory.length" class="primary-history">
+              <summary>{{ t('contacts.details.primaryEmailHistory') }}</summary>
+              <ul>
+                <li v-for="item in primaryEmailHistory" :key="item.id">
+                  <span class="primary-history-date">{{ formatHistoryDate(item.created_at) }}</span>
+                  <span v-if="item.action === 'detached_on_login'">
+                    {{ t('contacts.details.primaryEmailHistoryDetached', { from: item.old_value || '-', actor: item.actor_id || '-' }) }}
+                  </span>
+                  <span v-else>
+                    {{ t('contacts.details.primaryEmailHistoryChanged', { from: item.old_value || '-', to: item.new_value || '-' }) }}
+                    <template v-if="item.via_code">· {{ t('contacts.details.primaryEmailHistoryByCode') }}</template>
+                    <template v-else-if="item.actor_id">· {{ t('contacts.details.primaryEmailHistoryBy', { actor: item.actor_id }) }}</template>
+                  </span>
+                </li>
+              </ul>
+            </details>
           </span>
         </div>
 
@@ -254,7 +312,7 @@
         <div class="info-row">
           <span class="info-label">{{ t('contacts.details.telegram') }}</span>
           <span class="info-value info-value--with-consent">
-            <template v-if="canEditContacts && isOwnProfile">
+            <template v-if="isOwnProfile">
               <span
                 v-if="contact.telegram"
                 class="info-value personal-field personal-field--revealed"
@@ -344,90 +402,6 @@
           </span>
         </div>
 
-        <div v-if="canEditSharedContactProfile" class="info-row">
-          <span class="info-label">{{ t('contacts.details.language') }}</span>
-          <span class="info-value">
-            <div class="multi-select">
-              <div class="selected-langs">
-                <span v-for="lang in selectedLanguages" :key="lang" class="lang-tag">
-                  {{ getLanguageLabel(lang) }}
-                  <span v-if="canEditSharedContactProfile" class="remove-tag" @click="removeLanguage(lang)">×</span>
-                </span>
-                <input
-                  v-if="canEditSharedContactProfile"
-                  v-model="langInput"
-                  @focus="showLangDropdown = true"
-                  @input="showLangDropdown = true"
-                  @keydown.enter.prevent="addLanguageFromInput"
-                  class="lang-input"
-                  :placeholder="t('contacts.details.addLanguage')"
-                />
-              </div>
-              <ul v-if="showLangDropdown && canEditSharedContactProfile" class="lang-dropdown">
-                <li
-                  v-for="lang in filteredLanguages"
-                  :key="lang.value"
-                  @mousedown.prevent="addLanguage(lang.value)"
-                  :class="{ selected: selectedLanguages.includes(lang.value) }"
-                >
-                  {{ lang.label }}
-                </li>
-              </ul>
-            </div>
-            <span v-if="isSavingLangs" class="saving">{{ t('common.saving') }}</span>
-          </span>
-        </div>
-
-        <div v-if="!isCreateMode" class="info-row info-row--meta">
-          <span class="info-label">{{ t('contacts.details.createdAt') }}</span>
-          <span class="info-value info-value--meta">{{ formatDate(contact.created_at) }}</span>
-        </div>
-
-        <div v-if="!isCreateMode" class="info-row info-row--meta">
-          <span class="info-label">{{ t('contacts.details.lastMessageDate') }}</span>
-          <span class="info-value info-value--meta">{{ formatDate(lastMessageDate) }}</span>
-        </div>
-
-        <div v-if="!isCreateMode && canEditPersonalContactFields && !canEditSharedContactProfile" class="info-row info-row--tags">
-          <span class="info-label">{{ t('contacts.myTags') }}</span>
-          <span class="info-value">
-            <span v-for="tag in myUserTags" :key="'my-' + tag.id" class="user-tag">
-              {{ tag.name }}
-              <span class="remove-tag" @click="removeMyUserTag(tag.id)">×</span>
-            </span>
-            <el-button size="small" type="primary" plain @click="openMyTagModal">
-              {{ t('contacts.details.addTag') }}
-            </el-button>
-          </span>
-        </div>
-
-        <div v-if="!isCreateMode && canEditSharedContactProfile" class="info-row info-row--tags">
-          <span class="info-label">{{ t('contacts.crmTags') }}</span>
-          <span class="info-value">
-            <span v-for="tag in userTags" :key="tag.id" class="user-tag">
-              {{ tag.name }}
-              <span v-if="canManageTags" class="remove-tag" @click="removeUserTag(tag.id)">×</span>
-            </span>
-            <el-button v-if="canManageTags" size="small" type="primary" plain @click="openTagModal">
-              {{ t('contacts.details.addTag') }}
-            </el-button>
-          </span>
-        </div>
-
-        <div v-if="!isCreateMode && !String(contact.id).startsWith('guest_')" class="info-row">
-          <span class="info-label">{{ t('contacts.comment') }}</span>
-          <span class="info-value">
-            <textarea
-              v-if="canEditPersonalContactFields"
-              v-model="draftComment"
-              class="edit-textarea"
-              rows="3"
-              @blur="saveContactExtras"
-            />
-            <template v-else>{{ stripAutoEnrichMarkers(contact.crm_comment) || '-' }}</template>
-          </span>
-        </div>
-
         <div v-if="!isCreateMode && canEditSharedContactProfile && !String(contact.id).startsWith('guest_')" class="info-row info-row--stack">
           <span class="info-label">{{ t('contacts.link') }}</span>
           <span class="info-value info-value--stack">
@@ -488,6 +462,61 @@
           </span>
         </div>
 
+        <div v-if="!isCreateMode" class="info-row consent-policy-row">
+          <span class="info-label">{{ t('contacts.details.consentsLabel') }}</span>
+          <span class="info-value">
+            <a
+              class="consent-policy-link"
+              :href="privacyDocsUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+            >{{ t('contacts.details.privacyLink') }}</a>
+            <span class="consent-policy-hint">{{ t('contacts.details.consentsHint') }}</span>
+          </span>
+        </div>
+
+        <h3 v-if="showNotesSection" class="profile-section-title">{{ t('contacts.details.sectionNotes') }}</h3>
+
+        <div v-if="!isCreateMode && canEditPersonalContactFields && !canEditSharedContactProfile" class="info-row info-row--tags">
+          <span class="info-label">{{ t('contacts.myTags') }}</span>
+          <span class="info-value">
+            <span v-for="tag in myUserTags" :key="'my-' + tag.id" class="user-tag">
+              {{ tag.name }}
+              <span class="remove-tag" @click="removeMyUserTag(tag.id)">×</span>
+            </span>
+            <el-button size="small" type="primary" plain @click="openMyTagModal">
+              {{ t('contacts.details.addTag') }}
+            </el-button>
+          </span>
+        </div>
+
+        <div v-if="!isCreateMode && canEditSharedContactProfile" class="info-row info-row--tags">
+          <span class="info-label">{{ t('contacts.crmTags') }}</span>
+          <span class="info-value">
+            <span v-for="tag in userTags" :key="tag.id" class="user-tag">
+              {{ tag.name }}
+              <span v-if="canManageTags" class="remove-tag" @click="removeUserTag(tag.id)">×</span>
+            </span>
+            <el-button v-if="canManageTags" size="small" type="primary" plain @click="openTagModal">
+              {{ t('contacts.details.addTag') }}
+            </el-button>
+          </span>
+        </div>
+
+        <div v-if="!isCreateMode && !String(contact.id).startsWith('guest_')" class="info-row">
+          <span class="info-label">{{ t('contacts.comment') }}</span>
+          <span class="info-value">
+            <textarea
+              v-if="canEditPersonalContactFields"
+              v-model="draftComment"
+              class="edit-textarea"
+              rows="3"
+              @blur="saveContactExtras"
+            />
+            <template v-else>{{ stripAutoEnrichMarkers(contact.crm_comment) || '-' }}</template>
+          </span>
+        </div>
+
         <div v-if="!isCreateMode && canEditPersonalContactFields && !String(contact.id).startsWith('guest_')" class="info-row">
           <span class="info-label">{{ t('contacts.file') }}</span>
           <span class="info-value contact-files">
@@ -509,7 +538,34 @@
           </span>
         </div>
 
-        <div v-if="!isCreateMode && canEditSharedContactProfile" class="info-row">
+        <h3 v-if="!isCreateMode" class="profile-section-title">
+          <button
+            type="button"
+            class="profile-section-toggle"
+            :aria-expanded="serviceSectionOpen"
+            @click="serviceSectionOpen = !serviceSectionOpen"
+          >
+            <span class="profile-section-toggle__arrow" :class="{ 'is-open': serviceSectionOpen }">▸</span>
+            {{ t('contacts.details.sectionService') }}
+          </button>
+        </h3>
+
+        <div v-if="!isCreateMode && serviceSectionOpen" class="info-row info-row--meta">
+          <span class="info-label">{{ t('contacts.details.userId') }}</span>
+          <span class="info-value info-value--meta">{{ contact.id }}</span>
+        </div>
+
+        <div v-if="!isCreateMode && serviceSectionOpen" class="info-row info-row--meta">
+          <span class="info-label">{{ t('contacts.details.createdAt') }}</span>
+          <span class="info-value info-value--meta">{{ formatDate(contact.created_at) }}</span>
+        </div>
+
+        <div v-if="!isCreateMode && serviceSectionOpen" class="info-row info-row--meta">
+          <span class="info-label">{{ t('contacts.details.lastMessageDate') }}</span>
+          <span class="info-value info-value--meta">{{ formatDate(lastMessageDate) }}</span>
+        </div>
+
+        <div v-if="!isCreateMode && serviceSectionOpen && canEditSharedContactProfile" class="info-row">
           <span class="info-label">{{ t('contacts.details.blockStatus') }}</span>
           <span class="info-value block-user-value">
             <span v-if="contact.is_blocked" class="blocked-status">{{ t('contacts.details.blocked') }}</span>
@@ -535,23 +591,25 @@
         </div>
       </div>
 
-      <div v-else-if="canDeleteData" class="contact-actions">
-        <div class="contact-actions__buttons">
-          <el-button type="warning" plain @click="deleteMessagesHistory">
-            {{ t('contacts.details.deleteHistory') }}
-          </el-button>
-          <el-button type="danger" plain @click="deleteContact">
-            {{ t('contacts.details.deleteContact') }}
-          </el-button>
+      <template v-else-if="serviceSectionOpen">
+        <div v-if="canDeleteData" class="contact-actions">
+          <div class="contact-actions__buttons">
+            <el-button type="warning" plain @click="deleteMessagesHistory">
+              {{ t('contacts.details.deleteHistory') }}
+            </el-button>
+            <el-button type="danger" plain @click="deleteContact">
+              {{ t('contacts.details.deleteContact') }}
+            </el-button>
+          </div>
         </div>
-      </div>
-      <div v-else-if="canEditPersonalContactFields && !canEditSharedContactProfile && !isOwnProfile" class="contact-actions">
-        <div class="contact-actions__buttons">
-          <el-button type="danger" plain @click="unlinkFromMyList">
-            {{ t('contacts.details.unlinkFromList') }}
-          </el-button>
+        <div v-else-if="canEditPersonalContactFields && !canEditSharedContactProfile && !isOwnProfile" class="contact-actions">
+          <div class="contact-actions__buttons">
+            <el-button type="danger" plain @click="unlinkFromMyList">
+              {{ t('contacts.details.unlinkFromList') }}
+            </el-button>
+          </div>
         </div>
-      </div>
+      </template>
     </section>
 
     <el-dialog v-if="canManageTags" v-model="showTagModal" :title="t('contacts.details.addTagTitle')">
@@ -562,7 +620,6 @@
           filterable
           :placeholder="t('contacts.details.selectTags')"
           class="tag-modal-select"
-          @change="addTagsToUser"
         >
           <el-option
             v-for="tag in allTags"
@@ -583,6 +640,12 @@
         <el-input v-model="newTagDescription" :placeholder="t('contacts.details.tagDescription')" />
         <el-button type="primary" @click="createTag">{{ t('contacts.details.createTag') }}</el-button>
       </div>
+      <template #footer>
+        <el-button @click="showTagModal = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="isSavingTags" @click="saveCrmTagsFromModal">
+          {{ t('common.save') }}
+        </el-button>
+      </template>
     </el-dialog>
 
     <el-dialog v-if="canEditPersonalContactFields && !canEditSharedContactProfile" v-model="showMyTagModal" :title="t('contacts.myTags')">
@@ -593,7 +656,6 @@
           filterable
           :placeholder="t('contacts.details.selectTags')"
           class="tag-modal-select"
-          @change="addMyTagsToUser"
         >
           <el-option
             v-for="tag in myAllTags"
@@ -608,14 +670,20 @@
         <el-input v-model="myNewTagDescription" :placeholder="t('contacts.details.tagDescription')" />
         <el-button type="primary" @click="createMyTag">{{ t('contacts.details.createTag') }}</el-button>
       </div>
+      <template #footer>
+        <el-button @click="showMyTagModal = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="isSavingMyTags" @click="saveMyTagsFromModal">
+          {{ t('common.save') }}
+        </el-button>
+      </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRouter } from 'vue-router';
+import { useRouter, useRoute } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { getAddress } from 'ethers';
 import contactsService from '@/services/contactsService.js';
@@ -649,6 +717,14 @@ const isOwnProfile = computed(() => {
   return String(cid) === String(aid);
 });
 
+const serviceSectionOpen = ref(false);
+
+const showNotesSection = computed(() => {
+  if (isCreateMode.value) return false;
+  const isGuestContact = String(contact.value?.id ?? '').startsWith('guest_');
+  return canEditPersonalContactFields.value || canEditSharedContactProfile.value || !isGuestContact;
+});
+
 const showOwnEmailVerify = ref(false);
 const showOwnTelegramVerify = ref(false);
 const ownTgBotLink = ref('');
@@ -670,6 +746,21 @@ const emailRows = ref([]);
 const phoneRows = ref([]);
 const websiteRows = ref([]);
 const identityBusy = ref(false);
+const notifyEmailBusy = ref(false);
+
+async function toggleNotifyMessagesEmail(enabled) {
+  if (!contact.value) return;
+  notifyEmailBusy.value = true;
+  try {
+    await contactsService.setNotifyMessagesEmail(enabled);
+    contact.value.notify_messages_email = enabled;
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.error || t('common.unknownError'));
+  } finally {
+    notifyEmailBusy.value = false;
+  }
+}
+const primaryEmailHistory = ref([]);
 let identityRowSeq = 0;
 const draftComment = ref('');
 const isSavingCreate = ref(false);
@@ -682,6 +773,8 @@ const userTags = ref([]);
 const allTags = ref([]);
 const selectedTags = ref([]);
 const showTagModal = ref(false);
+const isSavingTags = ref(false);
+const isSavingMyTags = ref(false);
 const newTagName = ref('');
 const newTagDescription = ref('');
 const revealedFields = ref({});
@@ -856,6 +949,7 @@ async function persistIdentityRow(row, provider) {
     }
     applyIdentityPayload(data);
     await reloadContact();
+    await loadPrimaryEmailHistory();
   } catch (e) {
     ElMessageBox.alert(
       t('contacts.details.identitySaveError', {
@@ -882,6 +976,7 @@ async function setPrimaryIdentity(row, provider) {
     });
     applyIdentityPayload(data);
     await reloadContact();
+    await loadPrimaryEmailHistory();
   } catch (e) {
     ElMessageBox.alert(
       t('contacts.details.identitySaveError', {
@@ -896,6 +991,56 @@ async function setPrimaryIdentity(row, provider) {
   }
 }
 
+async function setOwnPrimaryEmail(row) {
+  if (!row?.id || row.is_primary) return;
+  identityBusy.value = true;
+  try {
+    await contactsService.requestOwnPrimaryEmailCode(row.id);
+    const { value: code } = await ElMessageBox.prompt(
+      t('contacts.details.selfPrimaryCodePrompt', { email: row.value }),
+      t('contacts.details.selfPrimaryCodeTitle'),
+      {
+        inputPattern: /^\s*\d{6}\s*$/,
+        inputErrorMessage: t('contacts.details.selfPrimaryCodeInvalid'),
+      }
+    );
+    const data = await contactsService.verifyOwnPrimaryEmail(String(code).trim());
+    applyIdentityPayload(data);
+    await checkAuth();
+    await reloadContact();
+    ElMessage.success(t('contacts.details.selfPrimaryChanged'));
+  } catch (e) {
+    syncFormFromContact();
+    if (e === 'cancel' || e === 'close') return;
+    ElMessageBox.alert(
+      t('contacts.details.identitySaveError', {
+        error: e?.response?.data?.error || e?.message || e,
+      }),
+      t('common.error'),
+      { type: 'error' }
+    );
+  } finally {
+    identityBusy.value = false;
+  }
+}
+
+async function loadPrimaryEmailHistory() {
+  primaryEmailHistory.value = [];
+  const id = contact.value?.id;
+  if (!canEditSharedContactProfile.value || !id || String(id).startsWith('guest_')) return;
+  try {
+    const data = await contactsService.getIdentityChanges(id);
+    primaryEmailHistory.value = Array.isArray(data?.items) ? data.items : [];
+  } catch {
+    primaryEmailHistory.value = [];
+  }
+}
+
+function formatHistoryDate(value) {
+  const d = value ? new Date(value) : null;
+  return d && !Number.isNaN(d.getTime()) ? d.toLocaleString() : '';
+}
+
 async function removeIdentityRow(row, provider) {
   if (!contact.value?.id) return;
   if (!row.id) {
@@ -908,6 +1053,7 @@ async function removeIdentityRow(row, provider) {
     const data = await contactsService.deleteContactIdentity(contact.value.id, row.id);
     applyIdentityPayload(data);
     await reloadContact();
+    await loadPrimaryEmailHistory();
   } catch (e) {
     ElMessageBox.alert(
       t('contacts.details.identitySaveError', {
@@ -1027,10 +1173,11 @@ async function loadAllTags() {
   allTags.value = await loadClientTagsList();
 }
 
-function openTagModal() {
+async function openTagModal() {
   if (!canManageTags.value) return;
+  selectedTags.value = userTags.value.map(t => t.id);
   showTagModal.value = true;
-  loadAllTags();
+  await loadAllTags();
 }
 
 function addLanguage(lang) {
@@ -1462,8 +1609,9 @@ async function createTag() {
   }
 
   await loadAllTags();
-  selectedTags.value = [...selectedTags.value, newRow.id];
-  await addTagsToUser();
+  if (!selectedTags.value.includes(newRow.id)) {
+    selectedTags.value = [...selectedTags.value, newRow.id];
+  }
   newTagName.value = '';
   newTagDescription.value = '';
 }
@@ -1505,19 +1653,20 @@ async function loadMyUserTags() {
   myUserTags.value = myAllTags.value.filter(tag => tagIds.includes(tag.id));
 }
 
-async function addMyTagsToUser() {
-  if (!canEditPersonalContactFields.value || !contact.value?.id || !mySelectedTags.value?.length) return;
+async function saveMyTagsFromModal() {
+  if (!canEditPersonalContactFields.value || !contact.value?.id || isSavingMyTags.value) return;
+  isSavingMyTags.value = true;
   try {
-    await contactsService.setMyContactTags(contact.value.id, mySelectedTags.value);
+    await contactsService.setMyContactTags(contact.value.id, mySelectedTags.value || []);
     await loadMyUserTags();
     showMyTagModal.value = false;
-    ElMessageBox.alert(t('contacts.details.tagsAdded'), t('common.success'), { type: 'success' });
+    ElMessage.success(t('contacts.details.tagsAdded'));
   } catch (e) {
-    ElMessageBox.alert(
-      t('contacts.details.tagsAddError', { error: e?.response?.data?.error || e?.message || e }),
-      t('common.error'),
-      { type: 'error' }
+    ElMessage.error(
+      t('contacts.details.tagsAddError', { error: e?.response?.data?.error || e?.message || e })
     );
+  } finally {
+    isSavingMyTags.value = false;
   }
 }
 
@@ -1544,17 +1693,14 @@ async function createMyTag() {
       description: myNewTagDescription.value || '',
     });
     await loadMyAllTags();
-    if (tag?.id) {
+    if (tag?.id && !mySelectedTags.value.includes(tag.id)) {
       mySelectedTags.value = [...mySelectedTags.value, tag.id];
-      await addMyTagsToUser();
     }
     myNewTagName.value = '';
     myNewTagDescription.value = '';
   } catch (e) {
-    ElMessageBox.alert(
-      t('contacts.details.tagsAddError', { error: e?.response?.data?.error || e?.message || e }),
-      t('common.error'),
-      { type: 'error' }
+    ElMessage.error(
+      t('contacts.details.tagsAddError', { error: e?.response?.data?.error || e?.message || e })
     );
   }
 }
@@ -1575,20 +1721,21 @@ async function loadUserTags() {
   userTags.value = allTags.value.filter(tag => tagIds.includes(tag.id));
 }
 
-async function addTagsToUser() {
-  if (!canManageTags.value || !contact.value?.id || !selectedTags.value?.length) return;
+async function saveCrmTagsFromModal() {
+  if (!canManageTags.value || !contact.value?.id || isSavingTags.value) return;
 
+  isSavingTags.value = true;
   try {
-    await contactsService.addTagsToContact(contact.value.id, selectedTags.value);
+    await contactsService.addTagsToContact(contact.value.id, selectedTags.value || []);
     await loadUserTags();
     showTagModal.value = false;
-    ElMessageBox.alert(t('contacts.details.tagsAdded'), t('common.success'), { type: 'success' });
+    ElMessage.success(t('contacts.details.tagsAdded'));
   } catch (e) {
-    ElMessageBox.alert(
-      t('contacts.details.tagsAddError', { error: e?.response?.data?.error || e?.message || e }),
-      t('common.error'),
-      { type: 'error' }
+    ElMessage.error(
+      t('contacts.details.tagsAddError', { error: e?.response?.data?.error || e?.message || e })
     );
+  } finally {
+    isSavingTags.value = false;
   }
 }
 
@@ -1613,7 +1760,8 @@ async function loadProfileData() {
   if (isCreateMode.value) return;
   await Promise.all([
     canEditSharedContactProfile.value ? loadUserTags() : loadMyUserTags(),
-    loadLastMessageDate()
+    loadLastMessageDate(),
+    loadPrimaryEmailHistory()
   ]);
 }
 
@@ -1750,6 +1898,44 @@ watch(contact, () => {
   flex-direction: column;
 }
 
+.profile-section-title {
+  margin: 28px 0 4px;
+  padding-bottom: 8px;
+  border-bottom: 2px solid var(--color-border);
+  font-size: var(--font-size-lg);
+  font-weight: 700;
+  color: var(--color-dark);
+}
+
+.profile-section-title:first-child {
+  margin-top: 0;
+}
+
+.profile-section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.profile-section-toggle:hover {
+  color: var(--color-primary-dark);
+}
+
+.profile-section-toggle__arrow {
+  display: inline-block;
+  transition: transform 0.15s ease;
+}
+
+.profile-section-toggle__arrow.is-open {
+  transform: rotate(90deg);
+}
+
 .info-value--stack {
   display: flex;
   flex-direction: column;
@@ -1805,6 +1991,40 @@ watch(contact, () => {
   cursor: pointer;
   color: var(--color-text-secondary, #666);
   padding: 0 4px;
+}
+
+.identity-remove-placeholder {
+  display: inline-block;
+  width: 1.25rem;
+}
+
+.notify-email-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 0.9em;
+  color: var(--color-text-secondary, #666);
+  cursor: pointer;
+}
+
+.primary-history {
+  font-size: 0.85em;
+  color: var(--color-text-secondary, #666);
+}
+
+.primary-history summary {
+  cursor: pointer;
+}
+
+.primary-history ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.primary-history-date {
+  margin-right: 6px;
+  opacity: 0.8;
 }
 
 .identity-add {

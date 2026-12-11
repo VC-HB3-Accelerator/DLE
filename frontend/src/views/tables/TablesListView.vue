@@ -14,7 +14,7 @@
   <BaseLayout>
     <AdminPageShell :show-close="true" :fallback="{ name: 'crm' }" variant="panel">
       <h2 class="tables-list-title">{{ t('tables.list.title') }}</h2>
-      <UserTablesList v-if="canViewData" />
+      <UserTablesList v-if="canViewData || demoMode" :demo-mode="demoMode" />
       <div v-else class="empty-table-placeholder">{{ t('tables.common.noDataToDisplay') }}</div>
     </AdminPageShell>
   </BaseLayout>
@@ -27,6 +27,9 @@ import UserTablesList from '../../components/tables/UserTablesList.vue';
 import { useI18n } from 'vue-i18n';
 import { usePermissions } from '@/composables/usePermissions';
 
+defineProps({
+  demoMode: { type: Boolean, default: false }
+});
 const { t } = useI18n();
 const { canViewData } = usePermissions();
 </script>

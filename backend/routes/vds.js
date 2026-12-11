@@ -37,6 +37,7 @@ const execAsync = promisify(exec);
 const fs = require('fs');
 const dockerSocket = require('../utils/dockerSocket');
 const hostStats = require('../utils/hostStats');
+const systemAgent = require('../services/systemAgentClient');
 
 function vdsSafeError(res, error, fallbackMessage) {
   if (error instanceof ShellSafeError) {
@@ -400,6 +401,55 @@ async function getVdsSettings() {
   return null;
 }
 
+router.get(
+  '/governance/actions/:actionId',
+  requireAuth,
+  requirePermission(PERMISSIONS.MANAGE_SETTINGS),
+  async (req, res) => {
+    try {
+      const data = await systemAgent.getGovernanceAction(req.params.actionId);
+      return res.json({ success: true, data });
+    } catch (error) {
+      return res.status(error.status || 503).json({
+        success: false,
+        error: error.message || 'Системная служба недоступна',
+      });
+    }
+  }
+);
+
+router.use(
+  requireAuth,
+  requirePermission(PERMISSIONS.MANAGE_SETTINGS),
+  async (req, res, next) => {
+    if (!systemAgent.configured()) return next();
+    try {
+      const settings = await getVdsSettings();
+      const safeSettings = settings ? {
+        domain: settings.domain,
+        email: settings.email,
+        ubuntuUser: settings.ubuntuUser,
+        dockerUser: settings.dockerUser,
+        dappPath: settings.dappPath,
+      } : null;
+      const data = await systemAgent.dispatchVds({
+        method: req.method,
+        path: req.path,
+        query: req.query,
+        body: req.body,
+        settings: safeSettings,
+      });
+      return res.status(data?.success === false ? 500 : 200).json(data);
+    } catch (error) {
+      logger.error(`[VDS] Системная служба: ${error.message}`);
+      return res.status(error.status || 503).json({
+        success: false,
+        error: error.message || 'Системная служба недоступна',
+      });
+    }
+  }
+);
+
 /**
  * Проверить и добавить публичный ключ на VDS, если его нет
  * Это нужно делать только один раз при первой настройке
@@ -480,7 +530,7 @@ async function execSshCommandOnVds(command, settings) {
   // Базовые опции SSH
   const sshOptions = `-F /dev/null -p ${sshPort} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR`;
   
-  // Ключ b2-b4 / auto-lends (предпочтительно) или общий id_rsa
+  // Ключ b2_b4_vds (или прежнее имя auto_lends_vds), иначе общий id_rsa
   const privateKeyPath = getVdsSshIdentityPath();
   
   // Проверяем существование ключа и используем его явно

@@ -5,6 +5,7 @@
 const { ethers } = require('ethers');
 const rpcProviderService = require('./rpcProviderService');
 const { getSupportedChainIds } = require('../utils/networkLoader');
+const logger = require('../utils/logger');
 
 /**
  * @param {string} dleAddress
@@ -16,6 +17,8 @@ async function resolveDleProvider(dleAddress, opts = {}) {
   if (!/^0x[a-fA-F0-9]{40}$/.test(address)) {
     const err = new Error('Invalid dleAddress');
     err.code = 'INVALID_DLE_ADDRESS';
+    err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -48,12 +51,14 @@ async function resolveDleProvider(dleAddress, opts = {}) {
     }
   }
 
-  const err = new Error(
-    lastError
-      ? `Не удалось найти сеть, где по адресу есть контракт (${lastError.message})`
-      : 'Не удалось найти сеть, где по адресу есть контракт'
-  );
+  if (lastError) {
+    logger.warn(`[dleNetworkResolve] ${address}: последняя ошибка RPC: ${lastError.message}`);
+  }
+  const err = new Error('Не удалось найти сеть, где по адресу есть контракт');
   err.code = 'DLE_NETWORK_NOT_FOUND';
+  err.status = 404;
+  err.expose = true;
+  if (lastError) err.cause = lastError;
   throw err;
 }
 

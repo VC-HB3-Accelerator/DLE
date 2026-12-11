@@ -124,7 +124,11 @@ import Youtube from '@tiptap/extension-youtube';
 import { Placeholder } from '@tiptap/extensions';
 import ContentMediaPickerModal from '../content/ContentMediaPickerModal.vue';
 import { uploadContentMedia, abortContentMediaUpload, isAbortError } from '../../composables/useChunkedMediaUpload';
-import { isLocalCmsMediaUrl, toRelativeCmsMediaUrl } from '../../utils/cmsMediaUrl';
+import {
+  isAllowedCmsIframeUrl,
+  isLocalCmsMediaUrl,
+  toRelativeCmsMediaUrl,
+} from '../../utils/cmsMediaUrl';
 import { TiptapVideo, isYoutubeUrl } from './tiptapVideo';
 import RteToolbarIcon from './RteToolbarIcon.vue';
 
@@ -245,7 +249,7 @@ function insertVideoAtRange(url) {
   }
   editor.value?.chain().focus().setVideo({
     src: rel,
-    embed: !isLocalCmsMediaUrl(rel) && /^https?:/i.test(rel) && !/\.(mp4|webm|ogg|ogv|mov)(\?|#|$)/i.test(rel),
+    embed: !isLocalCmsMediaUrl(rel) && isAllowedCmsIframeUrl(rel),
   }).run();
 }
 

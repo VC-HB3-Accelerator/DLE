@@ -69,12 +69,14 @@ async function createSession(owner, { packageId, invoiceId } = {}) {
   if (!settings.enabled) {
     const err = new Error('Звонки выключены');
     err.status = 403;
+    err.expose = true;
     err.code = 'CALLS_DISABLED';
     throw err;
   }
   if (!settings.model_call || !isVoiceCallRealtimeModel(settings.model_call)) {
     const err = new Error('Для звонка укажите Omni realtime-модель, не перевод и не TTS');
     err.status = 400;
+    err.expose = true;
     err.code = 'MODEL_CALL_REQUIRED';
     throw err;
   }
@@ -83,6 +85,7 @@ async function createSession(owner, { packageId, invoiceId } = {}) {
   if (active) {
     const err = new Error('Уже есть активный звонок');
     err.status = 409;
+    err.expose = true;
     err.code = 'CALL_ALREADY_ACTIVE';
     err.session = publicSession(active, { includeTicket: true });
     throw err;
@@ -92,6 +95,7 @@ async function createSession(owner, { packageId, invoiceId } = {}) {
   if (!pkg) {
     const err = new Error('Нет пакетов для звонка');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -102,6 +106,7 @@ async function createSession(owner, { packageId, invoiceId } = {}) {
     if (credits.seconds_remaining < needSeconds) {
       const err = new Error('Сначала оплатите пакет');
       err.status = 403;
+      err.expose = true;
       err.code = 'CALL_PAYMENT_REQUIRED';
       throw err;
     }
@@ -137,11 +142,13 @@ async function assertOwned(id, owner) {
   if (!row) {
     const err = new Error('Сессия не найдена');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
   if (!assertOwner(row, owner)) {
     const err = new Error('Нет доступа к звонку');
     err.status = 403;
+    err.expose = true;
     throw err;
   }
   return row;
@@ -155,6 +162,7 @@ async function consumeMicReady(sessionId, owner) {
   if (!['ready', 'connecting'].includes(row.status)) {
     const err = new Error('Сессию нельзя начать');
     err.status = 409;
+    err.expose = true;
     err.code = 'CALL_NOT_READY';
     throw err;
   }
@@ -182,6 +190,7 @@ async function extendSession(sessionId, owner, packageId) {
   if (row.status !== 'live') {
     const err = new Error('Продлить можно только текущий звонок');
     err.status = 409;
+    err.expose = true;
     throw err;
   }
   const settings = await settingsService.getSettings();
@@ -189,6 +198,7 @@ async function extendSession(sessionId, owner, packageId) {
   if (!pkg) {
     const err = new Error('Пакет не найден');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   const need = Number(pkg.minutes) * 60;
@@ -197,6 +207,7 @@ async function extendSession(sessionId, owner, packageId) {
     if (credits.seconds_remaining < need) {
       const err = new Error('Сначала оплатите продление');
       err.status = 403;
+      err.expose = true;
       err.code = 'CALL_PAYMENT_REQUIRED';
       throw err;
     }

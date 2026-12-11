@@ -28,24 +28,14 @@
 </template>
 
 <script setup>
-  import { ref, computed, onMounted } from 'vue';
+  import { ref, computed } from 'vue';
   import { useI18n } from 'vue-i18n';
   import { useAuthContext } from '@/composables/useAuth';
   import { connectWithWallet } from '@/services/wallet';
 
   const { t } = useI18n();
   const emit = defineEmits(['close']);
-  const { linkIdentity } = useAuthContext();
-
-  onMounted(() => {
-    window.addEventListener('clear-application-data', () => {
-      console.log('[WalletConnection] Clearing wallet connection data');
-    });
-    
-    window.addEventListener('refresh-application-data', () => {
-      console.log('[WalletConnection] Refreshing wallet connection data');
-    });
-  });
+  const { checkAuth } = useAuthContext();
 
   const isLoading = ref(false);
   const error = ref('');
@@ -69,7 +59,7 @@
 
       if (result.success) {
         address.value = result.address;
-        await linkIdentity('wallet', result.address);
+        await checkAuth();
         emit('close');
       } else {
         error.value = result.error || t('identity.wallet.connectFailed');

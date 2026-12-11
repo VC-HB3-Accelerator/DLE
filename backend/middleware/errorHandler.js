@@ -13,6 +13,7 @@
 const { AppError, ErrorTypes } = require('../utils/error');
 const logger = require('../utils/logger');
 const { ERROR_CODES } = require('../utils/constants');
+const { errorStatus, publicErrorMessage } = require('../utils/publicError');
 
 /**
  * Middleware для обработки ошибок
@@ -38,7 +39,7 @@ const errorHandler = (err, req, res, next) => {
   let errorMessage = 'Внутренняя ошибка сервера';
 
   // Обрабатываем разные типы ошибок
-  const httpStatus = err.statusCode || err.status;
+  const httpStatus = errorStatus(err);
   if (err.name === 'UnauthorizedError' || httpStatus === 401) {
     statusCode = 401;
     errorCode = ERROR_CODES.UNAUTHORIZED;
@@ -54,7 +55,7 @@ const errorHandler = (err, req, res, next) => {
   } else if (httpStatus === 400) {
     statusCode = 400;
     errorCode = ERROR_CODES.BAD_REQUEST;
-    errorMessage = err.message || 'Некорректный запрос';
+    errorMessage = publicErrorMessage(err, 'Некорректный запрос', httpStatus);
   } else if (
     httpStatus === 413
     || err.type === 'entity.too.large'
@@ -133,6 +134,7 @@ const errorHandler = (err, req, res, next) => {
 function createError(message, status) {
   const error = new Error(message);
   error.status = status;
+  error.expose = status < 500;
   return error;
 }
 

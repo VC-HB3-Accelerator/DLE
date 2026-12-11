@@ -84,6 +84,16 @@
           <div class="field-hint">{{ t('contacts.parser.jobConcurrencyHint') }}</div>
         </el-form-item>
 
+        <el-form-item :label="t('contacts.parser.aiConcurrency')">
+          <el-input-number
+            v-model="form.ai_concurrency"
+            :min="limits.aiConcurrencyMin"
+            :max="limits.aiConcurrencyMax"
+            :step="1"
+          />
+          <div class="field-hint">{{ t('contacts.parser.aiConcurrencyHint') }}</div>
+        </el-form-item>
+
         <el-form-item :label="t('contacts.parser.maxPages')">
           <el-input-number
             v-model="form.max_pages"
@@ -214,6 +224,10 @@
     <section class="run-section">
       <h2>{{ t('contacts.parser.runTitle') }}</h2>
       <p class="run-hint">{{ t('contacts.parser.runHint') }}</p>
+      <div class="run-ai">
+        <el-checkbox v-model="useAi">{{ t('contacts.parser.runAi') }}</el-checkbox>
+        <p class="run-hint">{{ t('contacts.parser.runAiHint') }}</p>
+      </div>
       <el-button
         type="primary"
         :loading="running"
@@ -226,53 +240,55 @@
 
     <el-divider />
 
-    <section class="jobs-section">
+    <section id="parser-runs" class="jobs-section">
       <div class="jobs-header">
-        <h2>{{ t('contacts.parser.jobsTitle') }}</h2>
-        <el-button :loading="jobsLoading" @click="loadJobs">{{ t('contacts.parser.jobsRefresh') }}</el-button>
+        <h2>{{ t('contacts.parser.runsTitle') }}</h2>
+        <el-button :loading="runsLoading" @click="loadRuns">{{ t('contacts.parser.jobsRefresh') }}</el-button>
       </div>
 
-      <p v-if="!jobs.length && !jobsLoading" class="jobs-empty">{{ t('contacts.parser.jobsEmpty') }}</p>
+      <p v-if="!runs.length && !runsLoading" class="jobs-empty">{{ t('contacts.parser.runsEmpty') }}</p>
 
-      <div v-for="job in jobs" :key="job.id" class="job-card">
+      <div v-for="run in runs" :key="run.id" class="job-card">
         <div class="job-meta">
-          {{ t('contacts.parser.jobMeta', {
-            id: job.id,
-            status: statusLabel(job.status),
-            processed: job.processed,
-            total: job.total,
-            succeeded: job.succeeded,
-            skipped: job.skipped,
-            failed: job.failed
+          <el-tag v-if="run.mode === 'ai'" size="small" type="success">{{ t('contacts.parser.modeAi') }}</el-tag>
+          {{ t('contacts.parser.runMeta', {
+            id: run.id,
+            status: statusLabel(run.status),
+            processed: run.processed,
+            total: run.total,
+            proposals: run.proposals_count ?? 0,
+            succeeded: run.succeeded,
+            skipped: run.skipped,
+            failed: run.failed
           }) }}
         </div>
-        <div v-if="activeJobDetails?.id === job.id && activeJobDetails.results?.length" class="job-results">
-          <div v-for="row in activeJobDetails.results" :key="row.id" class="job-result-row">
-            <router-link
-              v-if="row.user_id"
-              class="job-contact-link"
-              :to="{ name: 'contact-profile', params: { id: row.user_id } }"
-            >
-              {{ t('contacts.parser.openContact', { id: row.user_id }) }}
-            </router-link>
-            <span>{{ row.status }}</span>
-            <span v-if="row.pages_fetched">· {{ row.pages_fetched }} стр.</span>
-            <span v-if="row.error" class="job-error">· {{ row.error }}</span>
-            <span v-else-if="row.summary_preview" class="job-preview">· {{ row.summary_preview }}</span>
-          </div>
-        </div>
         <div class="job-actions">
+          <router-link
+            v-if="run.status === 'done' || run.status === 'cancelled' || run.proposals_count"
+            class="job-contact-link"
+            :to="{ name: 'contacts-parse-propose-report', query: { run_id: run.id } }"
+          >
+            {{ t('contacts.parser.openReport') }}
+          </router-link>
           <el-button
-            v-if="job.status === 'running' || job.status === 'pending'"
+            v-if="run.status === 'running' || run.status === 'pending'"
             link
-            type="danger"
-            :loading="stoppingJobId === job.id"
-            @click="stopJob(job.id)"
+            type="warning"
+            :loading="stoppingId === run.id"
+            @click="stopRun(run.id)"
           >
             {{ t('contacts.parser.stopJob') }}
           </el-button>
-          <el-button link type="primary" @click="inspectJob(job.id)">
-            {{ activeJobDetails?.id === job.id ? t('common.refresh') : t('contacts.parser.jobsRefresh') }}
+          <el-button
+            link
+            type="danger"
+            :loading="deletingId === run.id"
+            @click="deleteRun(run.id)"
+          >
+            {{ t('contacts.parser.deleteRun') }}
+          </el-button>
+          <el-button link type="primary" @click="inspectRun(run.id)">
+            {{ activeRun?.id === run.id ? t('common.refresh') : t('contacts.parser.jobsRefresh') }}
           </el-button>
         </div>
       </div>
@@ -284,7 +300,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute } from 'vue-router';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import contactSiteParserService from '@/services/contactSiteParserService.js';
 
 const PARSER_IDS_STORAGE_KEY = 'contactSiteParserIds';
@@ -295,11 +311,13 @@ const route = useRoute();
 const loading = ref(false);
 const saving = ref(false);
 const running = ref(false);
-const jobsLoading = ref(false);
-const stoppingJobId = ref(null);
+const useAi = ref(false);
+const runsLoading = ref(false);
 const models = ref([]);
-const jobs = ref([]);
-const activeJobDetails = ref(null);
+const runs = ref([]);
+const activeRun = ref(null);
+const stoppingId = ref(null);
+const deletingId = ref(null);
 let pollTimer = null;
 
 const form = reactive({
@@ -308,6 +326,7 @@ const form = reactive({
   interval_days: 7,
   schedule_batch_size: 10,
   job_concurrency: 4,
+  ai_concurrency: 1,
   max_pages: 5,
   max_blog_pages: 1,
   allow_path_keywords: '',
@@ -328,6 +347,7 @@ const defaults = reactive({
   interval_days: 7,
   schedule_batch_size: 10,
   job_concurrency: 4,
+  ai_concurrency: 1,
   max_pages: 5,
   max_blog_pages: 1,
   allow_path_keywords: '',
@@ -356,7 +376,9 @@ const limits = reactive({
   scheduleBatchSizeMin: 1,
   scheduleBatchSizeMax: 50,
   jobConcurrencyMin: 1,
-  jobConcurrencyMax: 10
+  jobConcurrencyMax: 10,
+  aiConcurrencyMin: 1,
+  aiConcurrencyMax: 3
 });
 
 const providerOptions = [
@@ -396,6 +418,7 @@ function applySettings(settings = {}, defaultsPayload = {}) {
   form.interval_days = Number(settings.interval_days) || defaults.interval_days;
   form.schedule_batch_size = Number(settings.schedule_batch_size) || defaults.schedule_batch_size;
   form.job_concurrency = Number(settings.job_concurrency) || defaults.job_concurrency || 4;
+  form.ai_concurrency = Number(settings.ai_concurrency) || defaults.ai_concurrency || 1;
   form.max_pages = Number(settings.max_pages) || defaults.max_pages;
   form.max_blog_pages = Number(settings.max_blog_pages) ?? defaults.max_blog_pages;
   form.allow_path_keywords = settings.allow_path_keywords || defaults.allow_path_keywords || '';
@@ -454,6 +477,7 @@ async function saveSettings() {
       interval_days: form.interval_days,
       schedule_batch_size: form.schedule_batch_size,
       job_concurrency: form.job_concurrency,
+      ai_concurrency: form.ai_concurrency,
       max_pages: form.max_pages,
       max_blog_pages: form.max_blog_pages,
       allow_path_keywords: form.allow_path_keywords,
@@ -488,57 +512,84 @@ function statusLabel(status) {
   return map[status] || status;
 }
 
-async function stopJob(jobId) {
-  stoppingJobId.value = jobId;
+async function loadRuns() {
+  runsLoading.value = true;
   try {
-    const data = await contactSiteParserService.cancelJob(jobId);
-    ElMessage.success(t('contacts.parser.stopRequested', { id: jobId }));
-    activeJobDetails.value = data.job || activeJobDetails.value;
-    await loadJobs();
-    startPolling(jobId);
-  } catch (error) {
-    ElMessage.error(error?.response?.data?.error || t('contacts.parser.stopError'));
-  } finally {
-    stoppingJobId.value = null;
-  }
-}
-
-async function loadJobs() {
-  jobsLoading.value = true;
-  try {
-    const data = await contactSiteParserService.listJobs({ limit: 10 });
-    jobs.value = data.jobs || [];
+    const data = await contactSiteParserService.listProposeRuns({ limit: 10 });
+    runs.value = data.runs || [];
   } catch {
-    jobs.value = [];
+    runs.value = [];
   } finally {
-    jobsLoading.value = false;
+    runsLoading.value = false;
   }
 }
 
-async function inspectJob(jobId) {
+async function inspectRun(runId) {
   try {
-    const data = await contactSiteParserService.getJob(jobId);
-    activeJobDetails.value = data.job || null;
-    await loadJobs();
+    const data = await contactSiteParserService.getProposeRun(runId);
+    activeRun.value = data.run || null;
+    await loadRuns();
   } catch (error) {
     ElMessage.error(error?.response?.data?.error || t('contacts.parser.loadError'));
   }
+}
+
+async function stopRun(runId) {
+  stoppingId.value = runId;
+  try {
+    await contactSiteParserService.cancelProposeRun(runId);
+    ElMessage.success(t('contacts.parser.stopRequested', { id: runId }));
+    stopPolling();
+    await loadRuns();
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.error || t('contacts.parser.stopError'));
+  } finally {
+    stoppingId.value = null;
+  }
+}
+
+async function deleteRun(runId) {
+  try {
+    await ElMessageBox.confirm(t('contacts.parser.deleteRunConfirm', { id: runId }), {
+      type: 'warning',
+      confirmButtonText: t('contacts.parser.deleteRun'),
+      cancelButtonText: t('common.cancel'),
+    });
+  } catch {
+    return;
+  }
+  deletingId.value = runId;
+  try {
+    await contactSiteParserService.deleteProposeRun(runId);
+    ElMessage.success(t('contacts.parser.deleteRunDone', { id: runId }));
+    if (activeRun.value?.id === runId) activeRun.value = null;
+    if (filtersRunMatch(runId)) stopPolling();
+    await loadRuns();
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.error || t('contacts.parser.deleteRunError'));
+  } finally {
+    deletingId.value = null;
+  }
+}
+
+function filtersRunMatch(runId) {
+  return Number(activeRun.value?.id) === Number(runId);
 }
 
 async function runNow() {
   if (!selectedContactIds.value.length) return;
   running.value = true;
   try {
-    const data = await contactSiteParserService.startJob({
+    const data = await contactSiteParserService.startProposeRun({
       userIds: selectedContactIds.value,
-      force: true
+      mode: useAi.value ? 'ai' : 'legacy'
     });
-    const jobId = data.job?.id;
-    ElMessage.success(t('contacts.parser.runStarted', { id: jobId }));
-    await loadJobs();
-    if (jobId) {
-      await inspectJob(jobId);
-      startPolling(jobId);
+    const runId = data.run?.id;
+    ElMessage.success(t('contacts.parser.runStarted', { id: runId }));
+    await loadRuns();
+    if (runId) {
+      await inspectRun(runId);
+      startPolling(runId);
     }
   } catch (error) {
     ElMessage.error(error?.response?.data?.error || t('contacts.parser.runError'));
@@ -547,14 +598,14 @@ async function runNow() {
   }
 }
 
-function startPolling(jobId) {
+function startPolling(runId) {
   stopPolling();
   pollTimer = setInterval(async () => {
     try {
-      const data = await contactSiteParserService.getJob(jobId);
-      activeJobDetails.value = data.job || null;
-      await loadJobs();
-      const status = data.job?.status;
+      const data = await contactSiteParserService.getProposeRun(runId);
+      activeRun.value = data.run || null;
+      await loadRuns();
+      const status = data.run?.status;
       if (status === 'done' || status === 'failed' || status === 'cancelled') {
         stopPolling();
       }
@@ -573,7 +624,12 @@ function stopPolling() {
 
 onMounted(async () => {
   await loadSettings();
-  await loadJobs();
+  await loadRuns();
+  if (route.hash === '#parser-runs') {
+    requestAnimationFrame(() => {
+      document.getElementById('parser-runs')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
 });
 
 onUnmounted(() => {
@@ -618,6 +674,14 @@ onUnmounted(() => {
 .jobs-section h2 {
   margin: 0 0 8px;
   font-size: 1.15rem;
+}
+
+.run-ai {
+  margin-bottom: 4px;
+}
+
+.run-ai .run-hint {
+  margin-top: 2px;
 }
 
 .run-hint {

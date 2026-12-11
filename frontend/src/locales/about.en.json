@@ -1,0 +1,33 @@
+{
+  "ariaLabel": "About B2-B4 and partnership opportunities",
+  "navigation": "Choose slide",
+  "editor": {
+    "sectionTitle": "Card slides",
+    "hint": "Each slide is text or an image, up to {max} slides. A link on its own line is shown as a button.",
+    "firstSlideHint": "The page title is shown above the text of the first slide.",
+    "slideTitle": "Slide {n}",
+    "slideOf": "Slide {n} of {total}",
+    "dragHint": "Click a thumbnail to edit the slide; drag it to change the order.",
+    "emptyText": "Empty slide",
+    "typeText": "text",
+    "typeImage": "image",
+    "textPlaceholder": "Heading, text, list, link…",
+    "altPlaceholder": "Image description (for search and screen readers)",
+    "replaceImage": "Replace image",
+    "addText": "Text slide",
+    "addImage": "Image slide",
+    "uploading": "Uploading…",
+    "moveUp": "Move left",
+    "moveDown": "Move right",
+    "remove": "Delete slide",
+    "removeConfirm": "Delete slide {n}?",
+    "empty": "No slides yet",
+    "slidesRequired": "Add at least one slide",
+    "uploadError": "Could not upload the image",
+    "tooLarge": "The image is too large",
+    "orderLabel": "Position in section",
+    "orderHint": "Section cards are sorted ascending: 1, 2, 3…",
+    "listingTail": "Show slides at the end of listing carousels",
+    "listingTailHint": "This card’s slides are appended after photos on every listing. Several cards may be enabled — order follows «Position in section»."
+  }
+}

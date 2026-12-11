@@ -14,18 +14,20 @@
   <div class="app-container" :class="{ 'app-container--document-scroll': documentScroll }">
     <!-- Основной контент -->
     <div
+      ref="mainContentRef"
       class="main-content"
       :class="{
         'no-right-sidebar': !showWalletSidebar,
-        'has-left-sidebar': showPersonalSidebar && isAuthenticated,
+        'has-left-sidebar': showPersonalSidebar && authIsAuthenticated,
         'main-content--document-scroll': documentScroll,
+        'main-content--no-scrollbar': hideScrollbar,
       }"
     >
       <!-- Шапка сайта -->
       <Header
         :is-sidebar-open="showWalletSidebar"
         :is-personal-sidebar-open="showPersonalSidebar"
-        :show-personal-toggle="isAuthenticated"
+        :show-personal-toggle="authIsAuthenticated"
         @toggle-sidebar="toggleWalletSidebar"
         @toggle-personal-sidebar="togglePersonalSidebar"
       />
@@ -37,12 +39,13 @@
     <!-- Правая панель с информацией о кошельке -->
     <Sidebar
       v-model="showWalletSidebar"
-      :is-authenticated="isAuthenticated"
+      :is-authenticated="authIsAuthenticated"
+      :auth-ready="authIsReady"
       :telegram-auth="telegramAuth"
       :email-auth="emailAuth"
       :password-auth="passwordAuth"
       :token-balances="tokenBalances"
-      :identities="identities"
+      :identities="authIdentities"
       :is-loading-tokens="isLoadingTokens"
       @wallet-auth="handleWalletAuth"
       @disconnect-wallet="disconnectWallet"
@@ -50,6 +53,7 @@
       @cancel-telegram-auth="cancelTelegramAuth"
       @confirm-telegram-deeplink="confirmTelegramDeeplink"
       @email-auth="showEmailForm"
+      @email-auth-success="onEmailAuthSuccess"
       @send-email-verification="sendEmailVerification"
       @verify-email-code="verifyEmailCode"
       @cancel-email-auth="cancelEmailAuth"
@@ -57,8 +61,11 @@
       @cancel-password-auth="cancelPasswordAuth"
     />
 
-    <!-- Компонент для отображения уведомлений -->
-    <NotificationDisplay :notifications="notifications" />
+    <!-- Назад / наверх — правый нижний угол -->
+    <PageNavWidget :scroll-container="mainContentRef" :sidebar-open="showWalletSidebar" />
+
+    <!-- Тост: сам читает useNotifications (Teleport в body) -->
+    <NotificationDisplay />
   </div>
 </template>
 
@@ -74,10 +81,22 @@ import { connectWithWallet } from '../services/wallet';
 import api from '../api/axios';
 import eventBus from '../utils/eventBus';
 import { loadListingIntent, clearListingIntent } from '../utils/listingIntent';
+import { LISTINGS_PATH, listingPath } from '../constants/listingsPath';
 import Header from './Header.vue';
 import Sidebar from './Sidebar.vue';
 import NotificationDisplay from './NotificationDisplay.vue';
+import PageNavWidget from './PageNavWidget.vue';
 import { usePersonalSidebarState } from '@/composables/usePersonalSidebarState';
+import {
+  canAccessPath,
+  ensureScreenAccessLoaded,
+  syncScreenAccessRole,
+} from '@/composables/useScreenAccess.js';
+import {
+  hasActionAccess,
+  ensureActionAccessLoaded,
+  syncActionAccessRole,
+} from '@/composables/useActionAccess.js';
 
 // =====================================================================
 // 1. ИСПОЛЬЗОВАНИЕ COMPOSABLES
@@ -87,7 +106,7 @@ const { t } = useI18n();
 const auth = useAuthContext();
 const router = useRouter();
 const route = useRoute();
-const { notifications, showSuccessMessage, showErrorMessage } = useNotifications();
+const { showSuccessMessage, showErrorMessage } = useNotifications();
 
 const props = defineProps({
   isAuthenticated: Boolean,
@@ -100,14 +119,17 @@ const props = defineProps({
    * там полоса обычно скрыта, а fixed-сайдбар остаётся в прежней модели.
    */
   documentScroll: { type: Boolean, default: false },
+  /** Без видимой полосы прокрутки у .main-content (прокрутка колесом / тачем остаётся). */
+  hideScrollbar: { type: Boolean, default: false },
 });
 
 // Определяем emits
 const emit = defineEmits(['auth-action-completed']);
 
 // Используем useAuth напрямую для получения актуальных данных
-const isAuthenticated = computed(() => auth.isAuthenticated.value);
-const identities = computed(() => auth.identities.value);
+const authIsAuthenticated = computed(() => auth.isAuthenticated.value);
+const authIsReady = computed(() => Boolean(auth.authReady?.value));
+const authIdentities = computed(() => auth.identities.value);
 const tokenBalances = computed(() => {
   const fromAuth = auth.tokenBalances?.value;
   if (Array.isArray(fromAuth) && fromAuth.length > 0) return fromAuth;
@@ -117,14 +139,14 @@ const tokenBalances = computed(() => {
 const isLoadingTokens = computed(() => Boolean(props.isLoadingTokens));
 
 // Предоставляем данные дочерним компонентам через provide/inject
-provide('isAuthenticated', isAuthenticated);
-provide('identities', identities);
+provide('isAuthenticated', authIsAuthenticated);
+provide('identities', authIdentities);
 provide('tokenBalances', tokenBalances);
 provide('isLoadingTokens', isLoadingTokens);
 
 // Отладочная информация
 console.log('[BaseLayout] Auth state:', {
-  isAuthenticated: isAuthenticated.value,
+  isAuthenticated: authIsAuthenticated.value,
   tokenBalances: tokenBalances.value,
   isLoadingTokens: isLoadingTokens.value
 });
@@ -134,35 +156,92 @@ function resumeListingIntentAfterAuth() {
   if (!intent?.page_id) return;
   if (intent.action === 'call') {
     clearListingIntent();
-    router.push({ path: '/book-call', query: { page: String(intent.page_id) } });
+    eventBus.emit('open-voice-call', { pageId: intent.page_id });
     return;
   }
   const slug = intent.slug || String(intent.page_id);
-  const targetPath = `/blog/${encodeURIComponent(slug)}`;
-  if (route.path !== targetPath && route.path !== `/blog/${slug}`) {
+  const targetPath = listingPath(slug);
+  if (route.path !== targetPath && route.path !== `${LISTINGS_PATH}/${slug}`) {
     router.push(targetPath);
+  }
+}
+
+/** Демо-хабы для гостя → рабочие экраны после логина (все 11 demo-* из router) */
+const DEMO_ROUTE_TO_PROD = {
+  'demo-ai': { name: 'settings-ai' },
+  'demo-security': { name: 'settings-security' },
+  'demo-sidebar': { name: 'settings-sidebar' },
+  'demo-sidebar-text': { name: 'settings-sidebar-text' },
+  'demo-sidebar-languages': { name: 'settings-sidebar-languages' },
+  'demo-sidebar-auth': { name: 'settings-sidebar-auth' },
+  'demo-sidebar-buttons': { name: 'settings-sidebar-buttons' },
+  'demo-updates': { name: 'settings-updates' },
+  'demo-contacts': { name: 'contacts-list' },
+  'demo-tables': { name: 'tables-list' },
+  'demo-vds': { name: 'vds-management' },
+};
+const DEMO_NO_ACCESS_FALLBACK = { name: 'management' };
+
+function sessionRoleKey() {
+  const level = String(auth.userAccessLevel?.value?.level || '').toLowerCase();
+  if (level === 'readonly' || level === 'editor' || level === 'user') return level;
+  return 'user';
+}
+
+/** B: на live только если матрица экранов + meta.permission позволяют */
+function canOpenProdTarget(targetLocation) {
+  const resolved = router.resolve(targetLocation);
+  if (!resolved?.matched?.length) return false;
+  if (!canAccessPath(resolved.path)) return false;
+  for (const record of resolved.matched) {
+    const perm = record.meta?.permission;
+    if (perm && !hasActionAccess(perm)) return false;
+    const any = record.meta?.anyPermission;
+    if (Array.isArray(any) && any.length > 0 && !any.some((p) => hasActionAccess(p))) {
+      return false;
+    }
+    if (record.meta?.requiresAuth && !auth.isAuthenticated.value) return false;
+    if (record.meta?.editorOnly) {
+      if (String(auth.userAccessLevel?.value?.level || '') !== 'editor') return false;
+    }
+  }
+  return true;
+}
+
+let leavingDemo = false;
+
+async function leaveDemoRouteIfNeeded() {
+  const demoName = route.name;
+  const target = DEMO_ROUTE_TO_PROD[demoName];
+  if (!target || !auth.isAuthenticated.value || leavingDemo) return;
+
+  leavingDemo = true;
+  try {
+    const role = sessionRoleKey();
+    await Promise.all([syncScreenAccessRole(role), syncActionAccessRole(role)]).catch(() => {});
+    await Promise.all([ensureScreenAccessLoaded(), ensureActionAccessLoaded()]).catch(() => {});
+
+    if (route.name !== demoName) return;
+
+    const dest = { ...target, query: { ...route.query } };
+    if (canOpenProdTarget(dest)) {
+      await router.replace(dest);
+      return;
+    }
+    await router.replace(DEMO_NO_ACCESS_FALLBACK);
+  } catch (err) {
+    console.warn('[BaseLayout] leaveDemoRouteIfNeeded', err?.message || err);
+  } finally {
+    leavingDemo = false;
   }
 }
 
 // Callback после успешной аутентификации/привязки через Email/Telegram
 const handleAuthFlowSuccess = (authType) => {
   eventBus.emit('auth-success', { authType });
+  leaveDemoRouteIfNeeded();
   resumeListingIntentAfterAuth();
 };
-
-// Подписываемся на централизованные события очистки и обновления данных
-onMounted(() => {
-  window.addEventListener('clear-application-data', () => {
-    console.log('[BaseLayout] Clearing base layout data');
-    // Очищаем данные при выходе из системы
-    // BaseLayout не нуждается в очистке данных
-  });
-  
-  window.addEventListener('refresh-application-data', () => {
-    console.log('[BaseLayout] Refreshing base layout data');
-    // BaseLayout не нуждается в обновлении данных
-  });
-});
 
 const {
   telegramAuth,
@@ -179,11 +258,18 @@ const {
   cancelPasswordAuth,
 } = useAuthFlow({ onAuthSuccess: handleAuthFlowSuccess });
 
+/** EmailConnect: сброс формы + выход из /demo/* (сессия уже после verify-code) */
+const onEmailAuthSuccess = () => {
+  cancelEmailAuth();
+  handleAuthFlowSuccess('email');
+};
+
 // =====================================================================
 // 2. СОСТОЯНИЯ КОМПОНЕНТА
 // =====================================================================
 
 const showWalletSidebar = ref(false);
+const mainContentRef = ref(null);
 const { showPersonalSidebar, togglePersonalSidebar, setPersonalSidebarOpen } = usePersonalSidebarState();
 const isConnectingWallet = ref(false); // Флаг процесса подключения кошелька
 
@@ -195,37 +281,30 @@ const isConnectingWallet = ref(false); // Флаг процесса подклю
  * Обрабатывает аутентификацию через кошелек
  */
 const handleWalletAuth = async () => {
-  if (isConnectingWallet.value) return;
+  if (isConnectingWallet.value) return false;
   isConnectingWallet.value = true;
   try {
     const result = await connectWithWallet();
     // console.log('[BaseLayout] Результат подключения кошелька:', result);
 
     if (result.success) {
-      if (auth.isAuthenticated.value) {
-        // Связывание кошелька с существующим аккаунтом
-        const linkResult = await auth.linkIdentity('wallet', result.address);
-        if (linkResult.success) {
-          showSuccessMessage(t('auth.walletConnected'));
-          emit('auth-action-completed');
-          eventBus.emit('auth-success', { authType: 'wallet' });
-          resumeListingIntentAfterAuth();
-        } else {
-          showErrorMessage(linkResult.error || t('auth.walletConnectFailed'));
-        }
+      // /auth/verify уже проверил SIWE-подпись и, если сессия была
+      // авторизована, безопасно привязал кошелёк к текущему пользователю.
+      const authResponse = await auth.checkAuth();
+      if (authResponse.authenticated && authResponse.authType === 'wallet') {
+        showSuccessMessage(t('auth.walletAuthSuccess'));
+        emit('auth-action-completed');
+        eventBus.emit('auth-success', { authType: 'wallet' });
+        leaveDemoRouteIfNeeded();
+        resumeListingIntentAfterAuth();
+        return true;
       } else {
-        const authResponse = await auth.checkAuth();
-        if (authResponse.authenticated && authResponse.authType === 'wallet') {
-          showSuccessMessage(t('auth.walletAuthSuccess'));
-          emit('auth-action-completed');
-          eventBus.emit('auth-success', { authType: 'wallet' });
-          resumeListingIntentAfterAuth();
-        } else {
-           showErrorMessage(t('auth.walletAuthFailed'));
-        }
+        showErrorMessage(t('auth.walletAuthFailed'));
+        return false;
       }
     } else {
       showErrorMessage(result.error || t('auth.walletConnectError'));
+      return false;
     }
   } catch (error) {
     let errorMessage = t('auth.walletGenericError');
@@ -243,6 +322,7 @@ const handleWalletAuth = async () => {
     }
 
     showErrorMessage(errorMessage);
+    return false;
   } finally {
     isConnectingWallet.value = false;
   }
@@ -280,13 +360,23 @@ const toggleWalletSidebar = () => {
   setToStorage('showWalletSidebar', showWalletSidebar.value);
 };
 
-watch(isAuthenticated, (ok) => {
+watch(authIsAuthenticated, (ok) => {
   if (!ok) {
     setPersonalSidebarOpen(false);
     showWalletSidebar.value = false;
     setToStorage('showWalletSidebar', false);
   }
 });
+
+// Уже в сессии / логин без колбэка сайдбара / F5 на /demo/* — уходим с демо по правилу B
+watch(
+  [authIsAuthenticated, authIsReady, () => route.name],
+  ([ok, ready]) => {
+    if (!ok || !ready) return;
+    if (!DEMO_ROUTE_TO_PROD[route.name]) return;
+    leaveDemoRouteIfNeeded();
+  }
+);
 
 // =====================================================================
 // 4. ЖИЗНЕННЫЙ ЦИКЛ
@@ -306,15 +396,17 @@ onMounted(() => {
     setToStorage('showWalletSidebar', false);
   }
 
-  unsubscribeOpenAuth = eventBus.on('open-auth-sidebar', () => {
+  unsubscribeOpenAuth = eventBus.on('open-auth-sidebar', (payload) => {
     showWalletSidebar.value = true;
     setToStorage('showWalletSidebar', true);
+    if (payload?.method === 'email') showEmailForm();
   });
 
-  unsubscribeWalletAuth = eventBus.on('request-wallet-auth', () => {
+  unsubscribeWalletAuth = eventBus.on('request-wallet-auth', async (payload) => {
     showWalletSidebar.value = true;
     setToStorage('showWalletSidebar', true);
-    handleWalletAuth();
+    const success = await handleWalletAuth();
+    payload?.complete?.(success);
   });
 });
 
@@ -431,10 +523,26 @@ onBeforeUnmount(() => {
     overflow: visible;
   }
 
+  /* clip, не hidden: иначе блок — контейнер прокрутки без прокрутки, и position: sticky внутри не срабатывает */
   .main-content.main-content--document-scroll {
     overflow-y: visible;
     overflow-x: hidden;
+    overflow-x: clip;
   }
+
+  /* Шапка при прокрутке окна уезжает вверх (sticky — только когда прокручивается .main-content) */
+  .main-content.main-content--document-scroll > .header {
+    position: relative;
+  }
+}
+
+.main-content.main-content--no-scrollbar {
+  scrollbar-width: none;
+  scrollbar-gutter: auto;
+}
+
+.main-content.main-content--no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 

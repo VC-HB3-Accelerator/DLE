@@ -22,8 +22,8 @@ const RAG_HINTS = new Set(['company', 'product', 'partner', 'investor']);
 const AUDIENCE_PRIORITY = ['investor-a', 'investor-b', 'partner', 'public-client'];
 
 const WELCOME_HINTS = [
-  { re: /хочу узнать об инвестициях/i, hint: 'investor' },
-  { re: /i want to learn about investing/i, hint: 'investor' },
+  { re: /хочу узнать об инвестициях\s*\/\s*stage a/i, hint: 'investor' },
+  { re: /i want to learn about investing\s*\/\s*stage a/i, hint: 'investor' },
   { re: /интересует партн[её]рство/i, hint: 'partner' },
   { re: /interested in partnership/i, hint: 'partner' },
   { re: /хочу узнать об ос dle/i, hint: 'product' },
@@ -36,7 +36,7 @@ function normalizeSlug(value) {
   return String(value || '').trim().toLowerCase();
 }
 
-/** Ярлык из диалога → один CRM-slug. */
+/** Ярлык из диалога → один CRM-slug. Stage A в вопрос не хардкодим. */
 function normalizeRoleLabel(value) {
   return String(value || '')
     .trim()
@@ -155,7 +155,7 @@ function messageRole(msg) {
 /**
  * Явное подтверждение роли (ТЗ P-4 / E9).
  * «расскажите про инвестиции» — не confirm.
- * «я инвестор» — confirm.
+ * «я инвестор Stage A» — confirm.
  * «да» — только если ассистент только что просил подтвердить роль.
  */
 function hasExplicitRoleConfirm({ history = [], userQuestion = '' } = {}) {

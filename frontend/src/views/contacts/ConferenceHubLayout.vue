@@ -14,36 +14,19 @@
           <h1 class="hub-title">{{ pageTitle }}</h1>
           <p class="hub-subtitle">{{ pageSubtitle }}</p>
           <nav v-if="!isLive" class="hub-nav">
-            <template v-if="isSchedule">
-              <router-link
-                v-if="userId"
-                :to="{ name: 'contact-conference-agent', params: { id: String(userId) } }"
-                class="hub-nav-link"
-              >
-                {{ t('contacts.conference.nav.agent') }}
-              </router-link>
-              <router-link :to="{ name: 'hub-conference-schedule' }" class="hub-nav-link is-active">
-                {{ t('contacts.conference.nav.schedule') }}
-              </router-link>
-              <router-link :to="{ name: 'ai-translation-settings' }" class="hub-nav-link">
-                {{ t('contacts.conference.nav.translation') }}
-              </router-link>
-            </template>
-            <template v-else>
-              <router-link
-                :to="{ name: 'hub-conferences' }"
-                class="hub-nav-link"
-                :class="{ 'is-active': route.name === 'hub-conferences' }"
-              >
-                {{ t('contacts.conference.nav.calls') }}
-              </router-link>
-              <router-link :to="{ name: 'hub-conference-schedule' }" class="hub-nav-link">
-                {{ t('contacts.conference.nav.schedule') }}
-              </router-link>
-              <router-link :to="{ name: 'contacts-list' }" class="hub-nav-link">
-                {{ t('contacts.conference.actions.create') }}
-              </router-link>
-            </template>
+            <router-link :to="{ name: 'personal-calls' }" class="hub-nav-link">
+              {{ t('contacts.personalCalls') }}
+            </router-link>
+            <router-link
+              v-if="userId"
+              :to="{ name: 'contact-conference-schedule', params: { id: String(userId) } }"
+              class="hub-nav-link"
+            >
+              {{ t('contacts.conference.nav.schedule') }}
+            </router-link>
+            <router-link :to="{ name: 'contacts-list' }" class="hub-nav-link">
+              {{ t('contacts.conference.actions.create') }}
+            </router-link>
           </nav>
         </div>
       </div>
@@ -65,17 +48,9 @@
   const router = useRouter();
   const { userId } = useAuthContext();
 
-  const sessionId = computed(() => route.params.sessionId || null);
   const isLive = computed(() => route.name === 'hub-conference-live');
-  const isSchedule = computed(() => route.name === 'hub-conference-schedule');
-  const pageTitle = computed(() =>
-    isSchedule.value ? t('contacts.conference.schedule.title') : t('contacts.conference.hub.title')
-  );
-  const pageSubtitle = computed(() =>
-    isSchedule.value
-      ? t('contacts.conference.schedule.subtitle')
-      : t('contacts.conference.hub.subtitle')
-  );
+  const pageTitle = computed(() => t('contacts.conference.hub.title'));
+  const pageSubtitle = computed(() => t('contacts.conference.hub.subtitle'));
 
   const pageCloseHandler = ref(null);
   provide('registerPageCloseHandler', (fn) => {
@@ -86,11 +61,7 @@
   });
 
   function goBack() {
-    if (route.name === 'hub-conferences' || !sessionId.value) {
-      router.push({ name: 'contacts-list' });
-      return;
-    }
-    router.push({ name: 'hub-conferences' });
+    router.push({ name: 'personal-calls' });
   }
 
   function handlePageClose() {

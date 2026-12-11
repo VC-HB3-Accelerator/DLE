@@ -15,6 +15,8 @@ const logger = require('../utils/logger');
 const botManager = require('./botManager');
 const broadcastService = require('./broadcastService');
 const emailTrackingService = require('./emailTrackingService');
+const broadcastDeliveryTagService = require('./broadcastDeliveryTagService');
+const broadcastChatRelayService = require('./broadcastChatRelayService');
 const conversationService = require('./conversationService');
 const { isUserBlocked } = require('../utils/userUtils');
 const { broadcastMessagesUpdate } = require('../wsHub');
@@ -61,7 +63,7 @@ async function saveBroadcastPublicMessage({
       'public',
       $8,
       'user',
-      'incoming',
+      'outgoing',
       $9::jsonb,
       NOW()
     ) RETURNING id`,
@@ -72,7 +74,7 @@ async function saveBroadcastPublicMessage({
       content,
       channel,
       'user',
-      'incoming',
+      'outgoing',
       recipientUserId,
       JSON.stringify(metadata),
       encryptionKey
@@ -83,9 +85,6 @@ async function saveBroadcastPublicMessage({
 
 /** @deprecated use conversationService.getOrCreatePublicConversation */
 async function getOrCreateConversation(recipientUserId) {
-  // Черновики/превью привязываем к public_chat паре; sender берём из кампании позже —
-  // для черновика достаточно беседы на карточке получателя с самим собой как placeholder host.
-  // Реальная отправка всегда создаёт public через getOrCreatePublicConversation(sender, recipient).
   return conversationService.getOrCreateConversation(recipientUserId);
 }
 
@@ -102,6 +101,11 @@ async function sendToRecipient({
   const encryptionUtils = require('../utils/encryptionUtils');
   const encryptionKey = encryptionUtils.getEncryptionKey();
   const trimmedContent = String(content || '').trim();
+  const trimmedSubject = String(subject || '').trim();
+  const mirrorContent = broadcastChatRelayService.formatChatMirrorContent({
+    subject: trimmedSubject,
+    body: trimmedContent
+  });
   const normalizedCampaignId = Number(campaignId) || null;
   const enabled = new Set(broadcastService.normalizeBroadcastChannels(channels));
 
@@ -154,26 +158,40 @@ async function sendToRecipient({
   const results = [];
   let sent = false;
   let publicConversationId = null;
+  let mirrored = false;
+
+  async function ensureMirror(channel) {
+    if (mirrored) return;
+    try {
+      const mirror = await broadcastChatRelayService.mirrorOutbound({
+        senderId,
+        recipientUserId,
+        content: mirrorContent || trimmedContent,
+        channel,
+        campaignId: normalizedCampaignId,
+        encryptionKey
+      });
+      if (mirror.conversationId) {
+        publicConversationId = mirror.conversationId;
+        mirrored = true;
+      }
+    } catch (err) {
+      logger.error(
+        `[broadcastSendService] mirror ${channel} failed user=${recipientUserId}: ${err.message}`
+      );
+    }
+  }
 
   // 1) Чат карточки (web/public)
   if (enabled.has('web')) {
     try {
-      const conversation = await conversationService.getOrCreatePublicConversation(
-        senderId,
-        recipientUserId
-      );
-      publicConversationId = conversation.id;
-      await saveBroadcastPublicMessage({
-        conversationId: conversation.id,
-        senderId,
-        recipientUserId,
-        content: trimmedContent,
-        channel: 'web',
-        encryptionKey,
-        campaignId: normalizedCampaignId
-      });
-      results.push({ channel: 'web', status: 'sent' });
-      sent = true;
+      await ensureMirror('web');
+      if (mirrored) {
+        results.push({ channel: 'web', status: 'sent' });
+        sent = true;
+      } else {
+        throw new Error('Не удалось записать сообщение в чат');
+      }
     } catch (err) {
       logger.error(`[broadcastSendService] Public/web error for user ${recipientUserId}:`, err);
       results.push({ channel: 'web', status: 'error', error: err.message });
@@ -188,47 +206,89 @@ async function sendToRecipient({
       || null;
     if (email) {
       try {
-        const emailBot = botManager.getBot('email');
-        if (emailBot && emailBot.isInitialized) {
-          let trackingToken = null;
-          if (normalizedCampaignId) {
-            trackingToken = await emailTrackingService.createTracking({
-              campaignId: normalizedCampaignId,
-              recipientUserId,
-              recipientEmail: email
-            });
-          }
-
-          const publicBaseUrl = await emailTrackingService.getPublicBaseUrl();
-          let legalFooter = '';
-          if (normalizedCampaignId) {
-            try {
-              const campaign = await broadcastService.getCampaignById(normalizedCampaignId);
-              legalFooter = String(campaign?.legal_footer || '').trim();
-            } catch (_) {
-              // ignore
-            }
-          }
-
-          const emailHtml = trackingToken
-            ? emailTrackingService.buildHtmlEmailBody(
-              trimmedContent,
-              trackingToken,
-              publicBaseUrl,
-              { legalFooter }
-            )
-            : emailTrackingService.buildHtmlEmailBody(
-              trimmedContent,
-              null,
-              publicBaseUrl,
-              { legalFooter }
-            );
-
-          await emailBot.sendEmail(email, subject, trimmedContent, attachments, { html: emailHtml });
-          results.push({ channel: 'email', status: 'sent' });
-          sent = true;
+        const emailStopList = require('./emailStopListService');
+        if (await emailStopList.isListed(email)) {
+          results.push({
+            channel: 'email',
+            status: 'skipped',
+            error: emailStopList.STOP_LIST_ERROR
+          });
         } else {
-          results.push({ channel: 'email', status: 'skipped', error: 'Email-бот не инициализирован' });
+          const emailBot = botManager.getBot('email');
+          if (emailBot && emailBot.isInitialized) {
+            let trackingToken = null;
+            if (normalizedCampaignId) {
+              trackingToken = await emailTrackingService.createTracking({
+                campaignId: normalizedCampaignId,
+                recipientUserId,
+                recipientEmail: email
+              });
+            }
+
+            const publicBaseUrl = await emailTrackingService.getPublicBaseUrl();
+            let legalFooter = '';
+            if (normalizedCampaignId) {
+              try {
+                const campaign = await broadcastService.getCampaignById(normalizedCampaignId);
+                legalFooter = String(campaign?.legal_footer || '').trim();
+              } catch (_) {
+                // ignore
+              }
+            }
+
+            const emailHtml = trackingToken
+              ? emailTrackingService.buildHtmlEmailBody(
+                trimmedContent,
+                trackingToken,
+                publicBaseUrl,
+                { legalFooter }
+              )
+              : emailTrackingService.buildHtmlEmailBody(
+                trimmedContent,
+                null,
+                publicBaseUrl,
+                { legalFooter }
+              );
+
+            await emailBot.ensureTransporter?.();
+            const domain = String(emailBot.settings?.from_email || '')
+              .match(/@([^>\s]+)/)?.[1] || 'b2-b4.com';
+            const outboundId = broadcastChatRelayService.buildOutboundMessageId(domain);
+
+            const sendResult = await emailBot.sendEmail(email, subject, trimmedContent, attachments, {
+              html: emailHtml,
+              messageId: `<${outboundId}>`,
+              headers: broadcastChatRelayService.NO_AUTOREPLY_HEADERS
+            });
+
+            results.push({ channel: 'email', status: 'sent' });
+            sent = true;
+
+            await ensureMirror('email');
+
+            const smtpId = broadcastChatRelayService.normId(
+              sendResult?.messageId || outboundId
+            );
+            if (publicConversationId && smtpId) {
+              await broadcastChatRelayService.remember('email', smtpId, {
+                conversationId: publicConversationId,
+                recipientId: recipientUserId,
+                senderId,
+                campaignId: normalizedCampaignId
+              });
+              // также сырой id без нормализации на случай разного регистра клиентов
+              if (smtpId !== outboundId) {
+                await broadcastChatRelayService.remember('email', outboundId, {
+                  conversationId: publicConversationId,
+                  recipientId: recipientUserId,
+                  senderId,
+                  campaignId: normalizedCampaignId
+                });
+              }
+            }
+          } else {
+            results.push({ channel: 'email', status: 'skipped', error: 'Email-бот не инициализирован' });
+          }
         }
       } catch (err) {
         logger.error(`[broadcastSendService] Email error for user ${recipientUserId}:`, err);
@@ -251,9 +311,24 @@ async function sendToRecipient({
         const telegramBot = botManager.getBot('telegram');
         if (telegramBot && telegramBot.isInitialized) {
           const bot = telegramBot.getBot();
-          await bot.telegram.sendMessage(telegram, trimmedContent);
+          const tgSent = await bot.telegram.sendMessage(telegram, trimmedContent);
           results.push({ channel: 'telegram', status: 'sent' });
           sent = true;
+
+          await ensureMirror('telegram');
+
+          if (publicConversationId && tgSent?.message_id != null && tgSent.chat?.id != null) {
+            await broadcastChatRelayService.remember(
+              'telegram',
+              `${tgSent.chat.id}:${tgSent.message_id}`,
+              {
+                conversationId: publicConversationId,
+                recipientId: recipientUserId,
+                senderId,
+                campaignId: normalizedCampaignId
+              }
+            );
+          }
         } else {
           results.push({ channel: 'telegram', status: 'skipped', error: 'Telegram-бот не инициализирован' });
         }
@@ -284,6 +359,14 @@ async function sendToRecipient({
       });
     }
 
+    try {
+      await broadcastDeliveryTagService.applyUndeliveredDeliveryTag(recipientUserId);
+    } catch (tagErr) {
+      logger.warn(
+        `[broadcastSendService] undelivered tag after error user=${recipientUserId}: ${tagErr.message}`
+      );
+    }
+
     return {
       success: false,
       statusCode: 400,
@@ -299,6 +382,14 @@ async function sendToRecipient({
       status: 'sent',
       channelResults: results
     });
+  }
+
+  try {
+    await broadcastDeliveryTagService.applySuccessfulDeliveryTag(recipientUserId);
+  } catch (tagErr) {
+    logger.warn(
+      `[broadcastSendService] delivery tag failed user=${recipientUserId}: ${tagErr.message}`
+    );
   }
 
   try {

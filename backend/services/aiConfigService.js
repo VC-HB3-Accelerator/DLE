@@ -305,8 +305,24 @@ class AIConfigService {
         'rag_behavior', 'deduplication_settings', 'dialog_settings', 'chunking_settings'
       ]);
 
+      // Ключи тела запроса подставляются в SQL как имена колонок — только реальные колонки ai_config
+      const loadColumns = async () => {
+        const { rows } = await query(
+          `SELECT column_name FROM information_schema.columns
+           WHERE table_schema = current_schema() AND table_name = 'ai_config'`
+        );
+        this._columns = new Set(rows.map((r) => r.column_name));
+      };
+      if (!this._columns) await loadColumns();
+      // Колонку могла добавить миграция после первой загрузки списка
+      else if (Object.keys(updates).some((k) => !this._columns.has(k))) await loadColumns();
+
       for (const [key, value] of Object.entries(updates)) {
         if (key === 'id' || key === 'updated_at' || key === 'updated_by') continue;
+        if (!this._columns.has(key)) {
+          logger.warn(`[aiConfigService] updateConfig: пропущен неизвестный ключ "${String(key).slice(0, 64)}"`);
+          continue;
+        }
 
         if (typeof value === 'object' && value !== null && !Array.isArray(value) && jsonbKeys.has(key)) {
           const base = current[key] || this.defaults[key] || {};

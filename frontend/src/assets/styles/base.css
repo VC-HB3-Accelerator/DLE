@@ -39,6 +39,8 @@ body {
 }
 
 body {
+  /* hidden делает body контейнером прокрутки, который не прокручивается: position: sticky внутри не срабатывает */
+  overflow-x: clip;
   background-color: var(--theme-bg);
   color: var(--theme-text);
   font-size: var(--theme-font-size-base);
@@ -77,11 +79,15 @@ button {
   font-size: inherit;
 }
 
+/*
+ * Телефон: Safari на iPhone и Samsung Internet увеличивают страницу при нажатии на поле с текстом мельче 16px
+ * и не возвращают масштаб. #app в :is() — чтобы перебить размеры полей в стилях компонентов; крупное поле
+ * (18px, 28px) задаёт размер на обёртке — 1em его сохраняет. body > * — всплывающие окна вне #app.
+ */
 @media (max-width: 768px) {
-  input,
-  select,
-  textarea {
-    font-size: 16px;
+  :is(#app, body > *) :is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color']), select, textarea),
+  :is(#app, body > *) .el-select__wrapper {
+    font-size: max(16px, 1em);
   }
 }
 

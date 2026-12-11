@@ -12,8 +12,10 @@
 
 <template>
   <div class="tables-container">
-    <header v-if="canCreateTable" class="tables-header">
-      <button type="button" class="btn btn-primary" @click="createTable">{{ t('tables.common.createTable') }}</button>
+    <header v-if="canCreateTable || demoMode" class="tables-header">
+      <button type="button" class="btn btn-primary" :disabled="demoMode" @click="createTable">
+        {{ t('tables.common.createTable') }}
+      </button>
     </header>
     <ul class="tables-list-simple">
       <li v-for="table in tables" :key="table.id">
@@ -37,6 +39,9 @@ import { useAuthContext } from '@/composables/useAuth';
 const { t } = useI18n();
 const router = useRouter();
 const route = useRoute();
+const props = defineProps({
+  demoMode: { type: Boolean, default: false }
+});
 const { isEditor, dataScope } = usePermissions();
 const { userId } = useAuthContext();
 
@@ -50,11 +55,16 @@ const profileOwnerId = computed(() => {
 });
 
 const canCreateTable = computed(() => {
+  if (props.demoMode) return false;
   if (!profileOwnerId.value) return true;
   return String(profileOwnerId.value) === String(userId.value);
 });
 
 async function fetchTables() {
+  if (props.demoMode) {
+    tables.value = [];
+    return;
+  }
   if (profileOwnerId.value) {
     tables.value = await tablesService.getTables({ owner: profileOwnerId.value });
     return;

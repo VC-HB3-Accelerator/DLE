@@ -12,6 +12,7 @@ import { computed } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useAuthContext } from '@/composables/useAuth';
 import { canAccessPath, ensureScreenAccessLoaded } from '@/composables/useScreenAccess.js';
+import { LISTINGS_PATH } from '@/constants/listingsPath';
 
 const CARD_ROUTE_NAMES = new Set([
   'contact-details',
@@ -157,13 +158,17 @@ export function usePersonalSidebarCard() {
         to: cardTarget('contact-details'),
         active: isCardNavActive('contact-details'),
       },
-      {
+    ];
+
+    // own: чужой контакт — собеседник, профиль скрыт (TZ_CONTACTS_ACCESS_AND_MESSAGING §3.2)
+    if (canShowProfileOwnedExtras.value) {
+      items.push({
         id: 'card-profile',
         labelKey: 'contacts.details.nav.profile',
         to: cardTarget('contact-profile'),
         active: isCardNavActive('contact-profile'),
-      },
-    ];
+      });
+    }
 
     if (canShowProfileOwnedExtras.value && canAccessPath('/contacts-list')) {
       items.push({
@@ -174,7 +179,7 @@ export function usePersonalSidebarCard() {
       });
     }
 
-    if (canAccessPath('/blog')) {
+    if (canAccessPath(LISTINGS_PATH)) {
       items.push({
         id: 'card-feed',
         labelKey: 'personalSidebar.feed',

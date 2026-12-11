@@ -92,13 +92,6 @@ class DbSettingsService {
   }
 
   /**
-   * Получить статус шифрования
-   */
-  getEncryptionStatus() {
-    return encryptedDb.getEncryptionStatus();
-  }
-
-  /**
    * Получить статус подключения к БД
    */
   getConnectionStatus() {

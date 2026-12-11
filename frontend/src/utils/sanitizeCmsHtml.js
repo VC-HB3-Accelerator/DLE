@@ -6,7 +6,7 @@
  */
 
 import DOMPurify from 'dompurify';
-import { isLocalCmsMediaUrl } from './cmsMediaUrl';
+import { isAllowedCmsIframeUrl, isLocalCmsMediaUrl } from './cmsMediaUrl';
 
 /** Разрешаем медиа Quill / CMS; остальное — дефолт DOMPurify (без script/on*). */
 export const CMS_HTML_SANITIZE = {
@@ -50,6 +50,21 @@ function rewriteLocalVideoIframes(html) {
   );
 }
 
+function secureExternalVideoIframes(html) {
+  const template = document.createElement('template');
+  template.innerHTML = String(html || '');
+  for (const iframe of template.content.querySelectorAll('iframe')) {
+    if (!isAllowedCmsIframeUrl(iframe.getAttribute('src'))) {
+      iframe.remove();
+      continue;
+    }
+    iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation');
+    iframe.setAttribute('referrerpolicy', 'no-referrer');
+    iframe.setAttribute('loading', 'lazy');
+  }
+  return template.innerHTML;
+}
+
 /**
  * @param {string} content
  * @param {{ config?: object }} [opts]
@@ -58,6 +73,6 @@ function rewriteLocalVideoIframes(html) {
 export function sanitizeCmsHtml(content, opts = {}) {
   if (!content || typeof content !== 'string') return '';
   const config = opts.config || CMS_HTML_SANITIZE;
-  // Сначала iframe→video для локальных URL, затем DOMPurify (один проход).
-  return DOMPurify.sanitize(rewriteLocalVideoIframes(content), config);
+  const sanitized = DOMPurify.sanitize(rewriteLocalVideoIframes(content), config);
+  return secureExternalVideoIframes(sanitized);
 }

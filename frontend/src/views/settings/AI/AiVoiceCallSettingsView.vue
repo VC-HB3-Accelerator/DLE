@@ -35,7 +35,7 @@
             <router-link class="btn btn-outline btn-sm" :to="{ name: 'voice-call-booking' }">
               {{ $t('settings.ai.voiceCall.openBookCall') }}
             </router-link>
-            <router-link class="btn btn-outline btn-sm" :to="{ name: 'hub-conference-schedule' }">
+            <router-link class="btn btn-outline btn-sm" :to="personalScheduleTo">
               {{ $t('settings.ai.voiceCall.openSchedule') }}
             </router-link>
           </div>
@@ -68,11 +68,15 @@
           <p class="section-description">{{ $t('settings.ai.voiceCall.enabledHint') }}</p>
 
           <label class="form-label">{{ $t('settings.ai.voiceCall.modelCall') }}</label>
-          <select v-model="form.model_call" class="form-control">
+          <select v-model="form.model_call" class="form-control" :disabled="modelsLoading">
             <option value="">{{ $t('settings.ai.voiceCall.modelCallEmpty') }}</option>
-            <option v-for="m in realtimeModels" :key="m.id" :value="m.id">{{ m.id }} ({{ m.provider }})</option>
+            <option v-for="m in realtimeModels" :key="m.id" :value="m.id">
+              {{ m.label || m.id }}{{ m.provider ? ` (${m.provider})` : '' }}
+            </option>
           </select>
-          <p class="form-hint">{{ $t('settings.ai.voiceCall.modelCallHint') }}</p>
+          <p v-if="modelsLoading" class="form-hint">{{ $t('settings.ai.voiceCall.modelCallLoading') }}</p>
+          <p v-else-if="modelsError" class="form-hint form-hint--warn">{{ modelsError }}</p>
+          <p v-else class="form-hint">{{ $t('settings.ai.voiceCall.modelCallHint') }}</p>
 
           <label class="check-row">
             <input v-model="form.hard_stop" type="checkbox">
@@ -278,15 +282,28 @@
         <div v-else-if="activeTab === 'booking'" class="panel section-card">
           <h3>{{ $t('settings.ai.voiceCall.tabBooking') }}</h3>
           <p class="section-description">{{ $t('settings.ai.voiceCall.bookingTabHint') }}</p>
-          <label class="form-label">{{ $t('settings.ai.voiceCall.editor') }}</label>
-          <select v-model.number="form.booking_editor_user_id" class="form-control">
-            <option :value="null">{{ $t('settings.ai.voiceCall.editorEmpty') }}</option>
-            <option v-for="ed in editors" :key="ed.id" :value="ed.id">{{ ed.name }} (#{{ ed.id }})</option>
-          </select>
+          <label class="form-label">{{ $t('settings.ai.voiceCall.editors') }}</label>
+          <p class="form-hint">{{ $t('settings.ai.voiceCall.editorsHint') }}</p>
+          <div class="editor-checklist">
+            <label
+              v-for="ed in editors"
+              :key="ed.id"
+              class="check-row"
+            >
+              <input
+                type="checkbox"
+                :value="ed.id"
+                :checked="isEditorSelected(ed.id)"
+                @change="toggleEditor(ed.id, $event.target.checked)"
+              >
+              <span>{{ ed.name }} (#{{ ed.id }})</span>
+            </label>
+            <p v-if="!editors.length" class="form-hint">{{ $t('settings.ai.voiceCall.editorsNone') }}</p>
+          </div>
           <label class="form-label">{{ $t('settings.ai.voiceCall.slotMinutes') }}</label>
           <input v-model.number="form.booking_slot_minutes" type="number" min="10" max="180" class="form-control">
           <p class="form-hint">{{ $t('settings.ai.voiceCall.scheduleHint') }}</p>
-          <router-link class="btn btn-outline btn-sm" :to="{ name: 'hub-conference-schedule' }">
+          <router-link class="btn btn-outline btn-sm" :to="personalScheduleTo">
             {{ $t('settings.ai.voiceCall.openSchedule') }}
           </router-link>
         </div>
@@ -314,13 +331,22 @@ import api from '@/api/axios';
 import BaseLayout from '@/components/BaseLayout.vue';
 import AdminPageShell from '@/components/admin/AdminPageShell.vue';
 import RpcProvidersSettings from '@/views/settings/RpcProvidersSettings.vue';
+import { useAuthContext } from '@/composables/useAuth';
 
 const { t } = useI18n();
+const { userId } = useAuthContext();
+const personalScheduleTo = computed(() => (
+  userId.value != null && userId.value !== ''
+    ? { name: 'contact-conference-schedule', params: { id: String(userId.value) } }
+    : { name: 'personal-calls' }
+));
 const loadError = ref('');
 const saving = ref(false);
 const editors = ref([]);
 const rpcConfigs = ref([]);
-const llmModels = ref([]);
+const callModels = ref([]);
+const modelsLoading = ref(false);
+const modelsError = ref('');
 const activeTab = ref('general');
 const form = ref({
   enabled: true,
@@ -335,6 +361,7 @@ const form = ref({
   token_decimals: 6,
   confirmations: 3,
   booking_editor_user_id: null,
+  booking_editor_user_ids: [],
   booking_slot_minutes: 30,
   hard_stop: true,
   write_call_stub_to_chat: false,
@@ -359,35 +386,27 @@ const form = ref({
   system_prompt: ''
 });
 
-const CANONICAL_CALL_MODELS = [
-  { id: 'qwen3.5-omni-flash-realtime', provider: 'qwencloud' },
-  { id: 'qwen3.5-omni-plus-realtime', provider: 'qwencloud' }
-];
-
-function isCallRealtimeModel(id) {
-  const n = String(id || '').toLowerCase();
-  return n.includes('omni') && n.includes('realtime')
-    && !n.includes('livetranslate')
-    && !n.includes('asr')
-    && !n.includes('tts');
-}
-
 const realtimeModels = computed(() => {
   const map = new Map();
-  for (const m of CANONICAL_CALL_MODELS) map.set(m.id, m);
-  for (const m of llmModels.value || []) {
-    if (isCallRealtimeModel(m.id)) map.set(m.id, { id: m.id, provider: m.provider || 'qwencloud' });
+  for (const m of callModels.value || []) {
+    if (!m?.id) continue;
+    map.set(m.id, {
+      id: m.id,
+      provider: m.provider || 'qwencloud',
+      label: m.label || m.id
+    });
   }
   const current = String(form.value.model_call || '').trim();
   if (current && !map.has(current)) {
-    map.set(current, { id: current, provider: 'saved' });
+    map.set(current, { id: current, provider: 'saved', label: current });
   }
   return [...map.values()];
 });
 
 const savedModelNotForCall = computed(() => {
   const current = String(form.value.model_call || '').trim();
-  return Boolean(current && !isCallRealtimeModel(current));
+  if (!current) return false;
+  return !(callModels.value || []).some((m) => m.id === current);
 });
 
 const tabs = [
@@ -399,10 +418,50 @@ const tabs = [
 ];
 
 const selectedEditorLabel = computed(() => {
-  const id = Number(form.value.booking_editor_user_id || 0);
-  const editor = (editors.value || []).find((item) => Number(item.id) === id);
-  return editor ? `${editor.name} (#${editor.id})` : t('settings.ai.voiceCall.editorEmpty');
+  const ids = Array.isArray(form.value.booking_editor_user_ids)
+    ? form.value.booking_editor_user_ids.map(Number).filter((n) => n > 0)
+    : [];
+  if (!ids.length) return t('settings.ai.voiceCall.editorEmpty');
+  const names = ids.map((id) => {
+    const editor = (editors.value || []).find((item) => Number(item.id) === id);
+    return editor ? editor.name : `#${id}`;
+  });
+  return names.join(', ');
 });
+
+function isEditorSelected(id) {
+  const n = Number(id);
+  return (form.value.booking_editor_user_ids || []).some((x) => Number(x) === n);
+}
+
+function toggleEditor(id, checked) {
+  const n = Number(id);
+  const cur = Array.isArray(form.value.booking_editor_user_ids)
+    ? [...form.value.booking_editor_user_ids]
+    : [];
+  const idx = cur.findIndex((x) => Number(x) === n);
+  if (checked && idx < 0) cur.push(n);
+  if (!checked && idx >= 0) cur.splice(idx, 1);
+  form.value.booking_editor_user_ids = cur;
+  form.value.booking_editor_user_id = cur[0] || null;
+}
+
+function applySettingsPayload(settings) {
+  const s = settings || {};
+  let ids = Array.isArray(s.booking_editor_user_ids)
+    ? s.booking_editor_user_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+    : [];
+  if (!ids.length && s.booking_editor_user_id) {
+    const legacy = Number(s.booking_editor_user_id);
+    if (Number.isInteger(legacy) && legacy > 0) ids = [legacy];
+  }
+  form.value = {
+    ...form.value,
+    ...s,
+    booking_editor_user_ids: ids,
+    booking_editor_user_id: ids[0] || null,
+  };
+}
 
 const paymentWarning = computed(() => {
   if (!form.value.paid_enabled) return '';
@@ -412,7 +471,9 @@ const paymentWarning = computed(() => {
 });
 
 const bookingWarning = computed(() => (
-  form.value.booking_editor_user_id ? '' : t('settings.ai.voiceCall.bookingWarning')
+  (form.value.booking_editor_user_ids || []).length
+    ? ''
+    : t('settings.ai.voiceCall.bookingWarning')
 ));
 
 const behaviorSummaryLabel = computed(() => {
@@ -491,14 +552,25 @@ async function loadRpc() {
   }));
 }
 
+async function loadCallModels() {
+  modelsLoading.value = true;
+  modelsError.value = '';
+  try {
+    const { data } = await api.get('/ai-calls/admin/models');
+    callModels.value = Array.isArray(data?.models) ? data.models : [];
+  } catch (error) {
+    callModels.value = [];
+    modelsError.value = error.response?.data?.error || t('settings.ai.voiceCall.modelCallLoadFailed');
+  } finally {
+    modelsLoading.value = false;
+  }
+}
+
 async function load() {
   loadError.value = '';
   try {
-    const [{ data }, models] = await Promise.all([
-      api.get('/ai-calls/admin/settings'),
-      api.get('/settings/llm-models').catch(() => ({ data: [] }))
-    ]);
-    form.value = { ...form.value, ...(data.data?.settings || {}) };
+    const { data } = await api.get('/ai-calls/admin/settings');
+    applySettingsPayload(data.data?.settings);
     if (!Array.isArray(form.value.packages) || !form.value.packages.length) {
       form.value.packages = [
         { id: 'p5', minutes: 5, price: '0' },
@@ -508,8 +580,8 @@ async function load() {
     }
     editors.value = data.data?.editors || [];
     rpcConfigs.value = data.data?.rpc || [];
-    llmModels.value = Array.isArray(models.data?.models) ? models.data.models : [];
     if (!rpcConfigs.value.length) await loadRpc();
+    await loadCallModels();
   } catch (error) {
     loadError.value = error.response?.data?.error || t('settings.ai.voiceCall.loadFailed');
   }
@@ -518,8 +590,13 @@ async function load() {
 async function save() {
   saving.value = true;
   try {
-    const { data } = await api.put('/ai-calls/admin/settings', form.value);
-    form.value = { ...form.value, ...(data.data?.settings || {}) };
+    const payload = {
+      ...form.value,
+      booking_editor_user_ids: form.value.booking_editor_user_ids || [],
+      booking_editor_user_id: (form.value.booking_editor_user_ids || [])[0] || null,
+    };
+    const { data } = await api.put('/ai-calls/admin/settings', payload);
+    applySettingsPayload(data.data?.settings);
     ElMessage.success(t('settings.ai.voiceCall.saved'));
   } catch (error) {
     ElMessage.error(error.response?.data?.error || t('settings.ai.voiceCall.saveFailed'));
@@ -582,6 +659,13 @@ onMounted(load);
   background: var(--color-primary);
   border-color: var(--color-primary);
   color: var(--color-white);
+}
+
+.editor-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0.5rem 0 1rem;
 }
 
 .check-row {

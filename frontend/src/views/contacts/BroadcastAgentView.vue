@@ -12,7 +12,7 @@
 
 <template>
   <div class="broadcast-section">
-    <div class="broadcast-section-header">
+    <div v-if="!settingsMode" class="broadcast-section-header">
       <h1>{{ t('contacts.broadcast.agent.title') }}</h1>
       <p>{{ t('contacts.broadcast.agent.description') }}</p>
     </div>
@@ -242,6 +242,11 @@ import { useRoute } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import messagesService from '@/services/messagesService.js';
 import BroadcastAgentOllamaModels from './BroadcastAgentOllamaModels.vue';
+
+defineProps({
+  /** Вложен в AdminPageShell на /settings/ai/broadcast-agent — без своего H1 */
+  settingsMode: { type: Boolean, default: false },
+});
 
 const BROADCAST_IDS_STORAGE_KEY = 'broadcastRecipientIds';
 const TEMPLATE_SUBJECT_KEY = 'broadcastTemplateSubject';

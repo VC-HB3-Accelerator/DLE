@@ -12,9 +12,9 @@
 
 <template>
   <div class="docs-content">
-    <!-- Хлебные крошки -->
+    <!-- Хлебные крошки; у объявлений вместо них плашки ленты (BlogView.vue), BreadcrumbList в JSON-LD остаётся -->
     <!-- Убираем последний элемент breadcrumbs, так как он дублирует заголовок страницы -->
-    <nav v-if="breadcrumbs.length > 1" class="breadcrumbs">
+    <nav v-if="breadcrumbs.length > 1 && !isBlogPage" class="breadcrumbs">
       <a
         v-for="(crumb, index) in breadcrumbs.slice(0, -1)"
         :key="index"
@@ -73,19 +73,19 @@
           </template>
         </div>
       </div>
-      <h1>{{ page.title }}</h1>
-      <div v-if="page.summary" class="page-summary">
+      <h1 v-if="!titleInBox">{{ titleParts.short }}<span v-if="titleParts.tail" class="visually-hidden">{{ titleParts.tail }}</span></h1>
+      <div v-if="page.summary && !isBlogPage" class="page-summary">
         {{ page.summary }}
       </div>
       <div class="page-meta">
         <span class="meta-item">
           <UiGlyph name="calendar" />
-          {{ formatDate(page.created_at) }}
+          {{ formatDate(page.listing_fresh_at || page.created_at) }}
         </span>
         <span v-if="isBlogPage && page.owner_user_id" class="meta-item">
           {{ $t('content.publicPage.authorPrefix') }}id{{ page.owner_user_id }}
         </span>
-        <span v-if="page.category" class="meta-item">
+        <span v-if="page.category && !isBlogPage" class="meta-item">
           <UiGlyph name="folder" />
           {{ page.category }}
         </span>
@@ -103,16 +103,31 @@
         <a class="btn btn-outline" :href="page.file_path" target="_blank" download>{{ $t('content.page.downloadImage') }}</a>
       </div>
       <div v-else-if="page.content || listingMediaForCarousel" class="article-body">
-        <div
-          v-if="listingMediaForCarousel"
-          class="article-media-wrap"
-        >
+        <!-- «О компании»: слайды карточки раздела вместо фото -->
+        <div v-if="aboutCard" class="article-media-wrap article-media-wrap--about">
+          <AboutInfoCarousel ref="aboutCarouselRef" :carousel="aboutCard" bare />
+          <div id="blog-article-media-rail"></div>
+        </div>
+        <!-- Столбик иконок (#blog-article-media-rail) — только вдоль фото; цена — отдельной плашкой под фото -->
+        <div v-else-if="listingMediaForCarousel" class="article-media-wrap">
           <ListingMediaCarousel
+            ref="articleCarouselRef"
             class="article-listing-carousel"
             :media="listingMediaForCarousel"
             :alt="page.title || ''"
+            :tail-slides="listingTailSlides"
+            inset-tail-for-rail
+            :portrait="!isDesktop || feedView === 'list'"
+            eager
           />
           <div id="blog-article-media-rail"></div>
+        </div>
+        <div v-if="listingBoxShown" class="article-listing-box">
+          <h1 v-if="titleInBox" class="article-listing-title">{{ titleParts.short }}<span v-if="titleParts.tail" class="visually-hidden">{{ titleParts.tail }}</span></h1>
+          <p v-if="listingPriceText" class="article-listing-price">{{ listingPriceText }}</p>
+        </div>
+        <div v-if="isBlogPage && page.summary" class="page-summary page-summary--body">
+          {{ page.summary }}
         </div>
         <div v-if="isBlogPage" id="blog-article-subscribe"></div>
         <div v-if="formatContent" class="content-text" v-html="formatContent"></div>
@@ -121,6 +136,16 @@
         <UiGlyph name="file" :size="48" />
         <p>{{ $t('content.page.noContent') }}</p>
       </div>
+      <aside v-if="isBlogPage && !isAboutPage" class="listing-disclaimer">
+        <p>
+          <strong>{{ $t('content.docsContent.disclaimerTitle') }}</strong>
+          {{ $t('content.docsContent.disclaimerText') }}
+        </p>
+        <p>
+          <strong>{{ $t('content.docsContent.rightsTitle') }}</strong>
+          {{ $t('content.docsContent.rightsBefore') }}<router-link to="/">{{ $t('content.docsContent.rightsLink') }}</router-link>{{ $t('content.docsContent.rightsAfter') }}
+        </p>
+      </aside>
     </article>
 
     <!-- Engagement: лайки, комментарии, share, подписка (сразу после текста статьи) -->
@@ -132,7 +157,10 @@
       :page-title="page.title"
       :owner-user-id="page.owner_user_id"
       :is-authenticated="isAuthenticated"
-      :media-rail="Boolean(listingMediaForCarousel)"
+      :media-rail="Boolean(aboutCard || listingMediaForCarousel)"
+      :show-subscribe="!isAboutPage"
+      :subscribe-filters="subscribeFilters"
+      @expand="(aboutCard ? aboutCarouselRef : articleCarouselRef)?.openFullscreen?.()"
     />
 
     <!-- Навигация: Предыдущая/Следующая -->
@@ -180,30 +208,33 @@
       </div>
     </nav>
 
-    <!-- Похожие статьи: временно отключено (дублирующие запросы / шум в SPA) -->
-    <section v-if="false && page && isBlogPage && relatedArticles.length > 0" class="related-articles">
-      <h3 class="related-title">
-        <UiGlyph name="file" />
-        {{ $t('content.docsContent.readAlso') }}
-      </h3>
-      <div class="related-grid">
-        <article
-          v-for="article in relatedArticles"
-          :key="article.id"
-          class="related-card"
-          @click="openRelatedArticle(article)"
-        >
-          <h4 class="related-card-title">{{ article.title }}</h4>
-          <p v-if="article.summary" class="related-card-summary">{{ truncateSummary(article.summary) }}</p>
-          <span class="related-card-link">{{ $t('content.docsContent.readMore') }}</span>
-        </article>
-      </div>
-    </section>
+    <!-- Похожая техника (тот же «Тип»), другие типы раздела, разделы — карусели как в ленте (ТЗ/выполненные/TZ_LEASING_MATCH.ru.md, п. 6.10) -->
+    <BlogFeedCarousels
+      v-if="page && isBlogPage && !isAboutPage"
+      :key="page.id"
+      class="related-articles"
+      article
+      :listings="relatedListings"
+      :article-section="page.catalog_crumbs?.section_slug || ''"
+      :article-type="page.catalog_crumbs?.type || ''"
+    />
 
     <!-- Загрузка -->
     <div v-if="!page && isLoading" class="loading-state">
       <div class="loading-spinner"></div>
       <p>{{ $t('content.publishedPage.loadingDocument') }}</p>
+    </div>
+
+    <!-- API не ответил -->
+    <div v-else-if="!page && !isLoading && loadUnavailable" class="error-state">
+      <div class="error-icon">
+        <UiGlyph name="warning" :size="48" />
+      </div>
+      <h3>{{ $t('content.docsContent.unavailableTitle') }}</h3>
+      <p>{{ $t('content.docsContent.unavailableText') }}</p>
+      <button type="button" class="retry-button" @click="loadPage">
+        {{ $t('content.docsContent.retry') }}
+      </button>
     </div>
 
     <!-- Ошибка -->
@@ -213,7 +244,7 @@
       </div>
       <h3>{{ $t('content.docsContent.notFoundTitle') }}</h3>
       <p>{{ $t('content.publicPage.notFoundDescription') }}</p>
-      <p v-if="route.path.startsWith('/blog')" class="error-hint">
+      <p v-if="isBlogPage" class="error-hint">
         <small>{{ $t('content.docsContent.blogErrorHint') }}</small>
       </p>
     </div>
@@ -226,16 +257,24 @@ const { t, locale } = useI18n();
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { marked } from 'marked';
-import DOMPurify from 'dompurify';
 import pagesService from '../../services/pagesService';
 import api from '../../api/axios';
 import { usePermissions } from '../../composables/usePermissions';
 import { useAuthContext } from '../../composables/useAuth';
 import BlogEngagementBar from '../blog/BlogEngagementBar.vue';
 import ListingMediaCarousel from '../blog/ListingMediaCarousel.vue';
+import AboutInfoCarousel from '../blog/AboutInfoCarousel.vue';
+import { ABOUT_SECTION, infoSlidesOf } from '../../constants/infoSections';
+import BlogFeedCarousels from '../blog/BlogFeedCarousels.vue';
 import UiGlyph from '../UiGlyph.vue';
 import { PERMISSIONS } from '../../composables/permissions';
-import { isLocalCmsMediaUrl } from '../../utils/cmsMediaUrl';
+import { sanitizeCmsHtml } from '../../utils/sanitizeCmsHtml';
+import { listingDisplayTitle, listingMetaTitle } from '../../constants/listingSeo';
+import { LISTINGS_PATH, listingPath, isListingsPath } from '../../constants/listingsPath';
+import { listingPriceFromPage, formatListingPrice } from '../../utils/listingPrice';
+import { stripSummaryLead } from '../../utils/listingSummary';
+import { useListingCarouselTail } from '../../composables/useListingCarouselTail';
+import { useBlogFeedView } from '../../composables/useBlogFeedView';
 
 const props = defineProps({
   pageId: {
@@ -249,13 +288,19 @@ const props = defineProps({
   isPublishedRoute: {
     type: Boolean,
     default: false
+  },
+  /** Подписка со страницы объявления — по плашкам над карточкой (BlogView.vue), а не по адресу */
+  subscribeFilters: {
+    type: Object,
+    default: null
   }
 });
 
-const emit = defineEmits(['back']);
+const emit = defineEmits(['back', 'page']);
 
 const router = useRouter();
 const route = useRoute();
+const { feedView, isDesktop } = useBlogFeedView();
 const { hasPermission } = usePermissions();
 const auth = useAuthContext();
 const isAuthenticated = computed(() => auth.isAuthenticated.value);
@@ -263,6 +308,12 @@ const isAuthenticated = computed(() => auth.isAuthenticated.value);
 const canManageDocs = computed(() => hasPermission(PERMISSIONS.MANAGE_LEGAL_DOCS));
 
 const page = ref(null);
+const articleCarouselRef = ref(null);
+const aboutCarouselRef = ref(null);
+/** BlogView: плашки ленты над объявлением по тегам страницы */
+watch(page, (p) => emit('page', p));
+
+const listingPriceText = computed(() => formatListingPrice(listingPriceFromPage(page.value)));
 
 const listingMediaForCarousel = computed(() => {
   const p = page.value;
@@ -278,30 +329,68 @@ const listingMediaForCarousel = computed(() => {
   if (!photos.length && !video) return null;
   return { photos, video };
 });
+/** Хвост карусели: слайды about-карточек с listing_carousel_tail */
+const { listingTailSlides, ensureTail } = useListingCarouselTail();
+
+function loadListingTailSlides() {
+  const wantTail = isBlogPage.value && page.value?.catalog_listing && listingMediaForCarousel.value;
+  if (!wantTail) return;
+  ensureTail();
+}
+
 const navigation = ref(null);
 const breadcrumbs = ref([]);
 const isLoading = ref(false);
+/** API не ответил (таймаут, сеть, 5xx) — не «страница не найдена» */
+const loadUnavailable = ref(false);
 const relatedArticles = ref([]);
 const engagementBarRef = ref(null);
-
 // Определяем, это страница блога
-const isBlogPage = computed(() => route.path.startsWith('/blog'));
-const isPublishedPage = computed(() => route.path.startsWith('/content/published'));
-const shouldManageNoindex = computed(() => isBlogPage.value || isPublishedPage.value);
+const isBlogPage = computed(() => isListingsPath(route.path));
+/** Страница карточки «О компании»: слайды, текст и комментарии; без лизинга, похожих и дисклеймера */
+const isAboutPage = computed(() => (
+  isBlogPage.value && page.value?.catalog_crumbs?.section_slug === ABOUT_SECTION
+));
+const aboutCard = computed(() => {
+  if (!isAboutPage.value) return null;
+  const slides = infoSlidesOf(page.value);
+  return slides.length ? { title: page.value.title || '', slides } : null;
+});
 
-function setRobotsMeta(content = 'index, follow') {
+watch(
+  () => [page.value?.id, page.value?.catalog_listing?.section_slug, Boolean(listingMediaForCarousel.value)],
+  () => { loadListingTailSlides(); },
+);
+const displayTitle = computed(() => {
+  const p = page.value;
+  if (!p) return '';
+  if (!isBlogPage.value) return p.title;
+  let seo = p.seo;
+  if (typeof seo === 'string') {
+    try { seo = JSON.parse(seo); } catch { seo = null; }
+  }
+  return listingDisplayTitle(p.title, seo?.title);
+});
+/** Объявление: на экране короткое название, «— Авто · Купить · …» остаётся в h1 для поиска */
+const titleParts = computed(() => {
+  const full = displayTitle.value;
+  const cut = isBlogPage.value ? full.indexOf(' — ') : -1;
+  return cut > 0 ? { short: full.slice(0, cut), tail: full.slice(cut) } : { short: full, tail: '' };
+});
+const listingBoxShown = computed(() => Boolean(
+  listingMediaForCarousel.value && (listingPriceText.value || page.value?.catalog_listing)
+));
+/** Объявление: h1 в плашке под фото, над ценой; без плашки — в шапке */
+const titleInBox = computed(() => isBlogPage.value && listingBoxShown.value);
+/** Все страницы документа закрыты от индексации (robots: noindex). */
+function setRobotsMeta() {
   let robotsMeta = document.querySelector('meta[name="robots"]');
   if (!robotsMeta) {
     robotsMeta = document.createElement('meta');
     robotsMeta.setAttribute('name', 'robots');
     document.head.appendChild(robotsMeta);
   }
-  // Не выставляем noindex вне документных маршрутов, чтобы не блокировать индексацию главной.
-  if (content.startsWith('noindex') && !shouldManageNoindex.value) {
-    robotsMeta.setAttribute('content', 'index, follow');
-    return;
-  }
-  robotsMeta.setAttribute('content', content);
+  robotsMeta.setAttribute('content', 'noindex, follow');
 }
 
 // Установка мета-тегов для SEO
@@ -319,22 +408,25 @@ function updateMetaTags(pageData) {
     }
   }
   
-  const title = seoData?.title || pageData.title || t('content.docsContent.defaultDocumentTitle');
+  const metaTitle = isListingsPath(window.location.pathname)
+    ? listingMetaTitle(pageData.title)
+    : seoData?.title;
+  const title = metaTitle || pageData.title || t('content.docsContent.defaultDocumentTitle');
   const description = seoData?.description || pageData.summary || '';
   const keywords = seoData?.keywords || '';
   
   // Определяем canonical URL только по slug (без fallback на ?page=, чтобы исключить дубли)
   const currentPath = window.location.pathname;
   let canonicalUrl;
-  if (currentPath.startsWith('/blog')) {
+  if (isListingsPath(currentPath)) {
     if (!pageData.slug || typeof pageData.slug !== 'string' || pageData.slug.trim() === '') {
-      setRobotsMeta('noindex, follow');
+      setRobotsMeta();
       return;
     }
-    canonicalUrl = `${window.location.origin}/blog/${encodeURIComponent(pageData.slug.trim())}`;
+    canonicalUrl = `${window.location.origin}${listingPath(pageData.slug)}`;
   } else {
     if (!pageData.slug || typeof pageData.slug !== 'string' || pageData.slug.trim() === '') {
-      setRobotsMeta('noindex, follow');
+      setRobotsMeta();
       return;
     }
     canonicalUrl = `${window.location.origin}/content/published/${encodeURIComponent(pageData.slug.trim())}`;
@@ -397,8 +489,7 @@ function updateMetaTags(pageData) {
     updateOrCreateMeta('og:image', `${window.location.origin}/og-default.png`, 'property');
   }
   
-  // Robots meta
-  setRobotsMeta('index, follow');
+  setRobotsMeta();
   
   // Добавляем JSON-LD разметку для статьи
   addArticleJsonLd(pageData, canonicalUrl);
@@ -447,7 +538,7 @@ function addArticleJsonLd(pageData, canonicalUrl) {
     articleJsonLd.image = imageUrl;
   }
   
-  if (pageData.category) {
+  if (pageData.category && !isBlogPage.value) {
     articleJsonLd.articleSection = pageData.category;
   }
   
@@ -456,109 +547,96 @@ function addArticleJsonLd(pageData, canonicalUrl) {
   script.setAttribute('data-article', 'true');
   script.textContent = JSON.stringify(articleJsonLd);
   document.head.appendChild(script);
+
+  removeBreadcrumbsJsonLd();
+  if (isBlogPage.value) {
+    const origin = window.location.origin;
+    const crumbs = document.createElement('script');
+    crumbs.type = 'application/ld+json';
+    crumbs.setAttribute('data-breadcrumbs', 'true');
+    crumbs.textContent = JSON.stringify({
+      '@context': 'https://schema.org',
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        ...blogCatalogCrumbs(pageData).map((c) => ({ name: c.name, item: `${origin}${c.path}` })),
+        { name: shortTitle(pageData.title) || pageData.title || '', item: canonicalUrl },
+      ].map((c, i) => ({ '@type': 'ListItem', position: i + 1, ...c })),
+    });
+    document.head.appendChild(crumbs);
+  }
 }
+
+function removeBreadcrumbsJsonLd() {
+  document.querySelectorAll('script[type="application/ld+json"][data-breadcrumbs]').forEach((el) => el.remove());
+}
+
+let activePageLoad = 0;
 
 // Загрузка страницы
 async function loadPage() {
   if (!props.pageId) return;
-  
+  const loadId = ++activePageLoad;
+  page.value = null;
+  navigation.value = null;
+  breadcrumbs.value = [];
+
   try {
     isLoading.value = true;
+    loadUnavailable.value = false;
     
     // Определяем, это slug или id
     // Проверяем, находимся ли мы на странице блога или published
-    const isBlogRoute = route.path.startsWith('/blog');
+    const isBlogRoute = isListingsPath(route.path);
     const isPublishedSlugRoute = props.isPublishedRoute || route.path.startsWith('/content/published/');
     
     // Если это строка и не чисто число, или мы на странице блога/published - считаем это slug
     const isSlug = isBlogRoute || isPublishedSlugRoute || (typeof props.pageId === 'string' && !/^\d+$/.test(props.pageId));
-    
-    console.log('[DocsContent] loadPage:', { 
-      pageId: props.pageId, 
-      isBlogRoute, 
-      isPublishedSlugRoute,
-      isSlug,
-      routePath: route.path 
-    });
-    
+
     if (isSlug) {
       // Загружаем по slug
       const slug = typeof props.pageId === 'string' ? props.pageId : String(props.pageId);
-      console.log('[DocsContent] Загрузка по slug:', slug, 'isPublishedSlugRoute:', isPublishedSlugRoute);
-      
-      try {
-        // Используем разные endpoints для blog и published
-        const response = isPublishedSlugRoute 
-          ? await pagesService.getPublishedPageBySlug(slug)
-          : await pagesService.getBlogPageBySlug(slug);
-        console.log('[DocsContent] Ответ от API:', {
-          hasData: !!response,
-          type: typeof response,
-          keys: response ? Object.keys(response) : [],
-          hasTitle: response?.title,
-          hasContent: !!response?.content,
-          id: response?.id,
-          redirect: !!response?.redirect
-        });
 
-        if (response?.redirect && response.redirectSlug) {
-          const targetPath = response.redirectPath
-            || (isPublishedSlugRoute
-              ? `/content/published/${encodeURIComponent(response.redirectSlug)}`
-              : `/blog/${encodeURIComponent(response.redirectSlug)}`);
-          console.log('[DocsContent] Canonical redirect:', slug, '->', targetPath);
-          await router.replace(targetPath);
-          // Не выставляем noindex в finally — идёт переход на канон
-          page.value = response.page || page.value;
-          return;
-        }
-        
-        if (!response) {
-          console.error('[DocsContent] API вернул пустой ответ');
-          throw new Error(t('content.page.notFoundTitle'));
-        }
+      // Используем разные endpoints для blog и published
+      const response = isPublishedSlugRoute
+        ? await pagesService.getPublishedPageBySlug(slug)
+        : await pagesService.getBlogPageBySlug(slug);
+      if (loadId !== activePageLoad) return;
 
-        // Канонический slug в URL (на случай 200 без redirect-обёртки)
-        if (response.slug && String(response.slug).trim() !== String(slug).trim()) {
-          const targetPath = isPublishedSlugRoute
-            ? `/content/published/${encodeURIComponent(response.slug.trim())}`
-            : `/blog/${encodeURIComponent(response.slug.trim())}`;
-          page.value = response;
-          await router.replace(targetPath);
-          return;
-        }
-        
-        // Устанавливаем page.value ДО любых других операций
-        page.value = response;
-        console.log('[DocsContent] page.value установлен:', {
-          hasPage: !!page.value,
-          hasTitle: !!page.value?.title,
-          hasContent: !!page.value?.content,
-          pageValue: page.value
-        });
-        
-        // Проверяем, что page.value действительно установлен
-        if (!page.value) {
-          console.error('[DocsContent] КРИТИЧЕСКАЯ ОШИБКА: page.value не установлен после присваивания!');
-        }
-      } catch (slugError) {
-        console.error('[DocsContent] Ошибка загрузки по slug:', slugError);
-        console.error('[DocsContent] Детали ошибки:', {
-          message: slugError.message,
-          response: slugError.response?.data,
-          status: slugError.response?.status
-        });
-        // Если ошибка 404, пробуем найти страницу по другому способу
-        if (slugError.response?.status === 404) {
-          console.warn('[DocsContent] Страница не найдена по slug, возможно slug не совпадает');
-        }
-        throw slugError;
+      if (response?.redirect && response.redirectSlug) {
+        const targetPath = response.redirectPath
+          || (isPublishedSlugRoute
+            ? `/content/published/${encodeURIComponent(response.redirectSlug)}`
+            : listingPath(response.redirectSlug));
+        console.log('[DocsContent] Canonical redirect:', slug, '->', targetPath);
+        await router.replace(targetPath);
+        if (loadId !== activePageLoad) return;
+        page.value = response.page || page.value;
+        return;
       }
+
+      if (!response) {
+        console.error('[DocsContent] API вернул пустой ответ');
+        throw new Error(t('content.page.notFoundTitle'));
+      }
+
+      // Канонический slug в URL (на случай 200 без redirect-обёртки)
+      if (response.slug && String(response.slug).trim() !== String(slug).trim()) {
+        const targetPath = isPublishedSlugRoute
+          ? `/content/published/${encodeURIComponent(response.slug.trim())}`
+          : listingPath(response.slug);
+        page.value = response;
+        await router.replace(targetPath);
+        if (loadId !== activePageLoad) return;
+        return;
+      }
+
+      page.value = response;
     } else {
       // Загружаем по id (старый способ)
       const pageId = typeof props.pageId === 'number' ? props.pageId : parseInt(props.pageId, 10);
       console.log('[DocsContent] Загрузка по id:', pageId);
       page.value = await pagesService.getPublicPage(pageId);
+      if (loadId !== activePageLoad) return;
     }
     
     // Устанавливаем мета-теги для SEO (оборачиваем в try-catch, чтобы ошибка не блокировала отображение)
@@ -575,12 +653,7 @@ async function loadPage() {
         // Продолжаем работу, даже если мета-теги не установились
       }
       
-      // Загружаем похожие статьи для блога
-      // «Читайте также» временно отключено
-      // if (isBlogPage.value) {
-      //   loadRelatedArticles();
-      // }
-      if (false && isBlogPage.value) {
+      if (isBlogPage.value) {
         loadRelatedArticles();
       }
     } else {
@@ -595,6 +668,7 @@ async function loadPage() {
     if (!isSlug && page.value && page.value.id) {
     try {
         navigation.value = await pagesService.getPublicPageNavigation(page.value.id);
+        if (loadId !== activePageLoad) return;
       breadcrumbs.value = navigation.value.breadcrumbs || [];
     } catch (navError) {
       console.warn('Ошибка загрузки навигации:', navError);
@@ -602,11 +676,13 @@ async function loadPage() {
         breadcrumbs.value = [];
       }
     } else {
-      // Для статей блога навигация не нужна
       navigation.value = null;
-      breadcrumbs.value = [];
+      breadcrumbs.value = isBlogPage.value && page.value
+        ? [...blogCatalogCrumbs(page.value), { name: shortTitle(page.value.title) }]
+        : [];
     }
   } catch (error) {
+    if (loadId !== activePageLoad) return;
     console.error('[DocsContent] Ошибка загрузки страницы:', error);
     console.error('[DocsContent] Детали ошибки:', {
       message: error.message,
@@ -617,34 +693,38 @@ async function loadPage() {
       stack: error.stack
     });
     
-    // Если это не критическая ошибка (например, 404), все равно пытаемся установить page.value
-    // если данные есть в response
-    if (error.response?.data && error.response.status !== 404) {
+    if (!error.response || error.response.status >= 500) {
+      page.value = null;
+      loadUnavailable.value = true;
+      setRobotsMeta();
+    } else if (error.response?.data && error.response.status !== 404) {
+      // Если это не критическая ошибка (например, 404), все равно пытаемся установить page.value
+      // если данные есть в response
       console.warn('[DocsContent] Пытаемся использовать данные из error.response.data');
       page.value = error.response.data;
       if (!page.value || !page.value.id) {
-        setRobotsMeta('noindex, follow');
+        setRobotsMeta();
       }
     } else {
       page.value = null;
       // Для любого error-state показываем noindex, иначе Google получает soft-404.
-      setRobotsMeta('noindex, follow');
+      setRobotsMeta();
     }
   } finally {
+    if (loadId !== activePageLoad) return;
     isLoading.value = false;
     if (!page.value) {
-      setRobotsMeta('noindex, follow');
+      setRobotsMeta();
     }
-    console.log('[DocsContent] loadPage завершен:', {
-      hasPage: !!page.value,
-      isLoading: isLoading.value,
-      pageId: props.pageId
-    });
-
-    if (page.value && isBlogPage.value && route.query.scroll === 'comments') {
+    const scrollTarget = page.value && isBlogPage.value ? String(route.query.scroll || '') : '';
+    if (scrollTarget === 'comments') {
       await nextTick();
       engagementBarRef.value?.scrollToComments?.();
-      router.replace({ path: route.path, query: {} });
+    }
+    if (scrollTarget) {
+      const query = { ...route.query };
+      delete query.scroll;
+      router.replace({ path: route.path, query });
     }
   }
 }
@@ -654,6 +734,8 @@ const formatContent = computed(() => {
   if (!page.value || !page.value.content) return '';
   let content = page.value.content;
   const title = page.value.title || '';
+
+  if (isBlogPage.value) content = stripSummaryLead(content, page.value.summary);
 
   // Если медиа уже в карусели — не дублировать столбик .listing-media
   if (listingMediaForCarousel.value) {
@@ -714,22 +796,6 @@ const formatContent = computed(() => {
     }
   }
   
-  // Конфигурация DOMPurify для разрешения медиа-контента
-  const sanitizeConfig = {
-    ADD_TAGS: ['video', 'source', 'img', 'iframe', 'pre', 'code'],
-    ADD_ATTR: [
-      'controls', 'autoplay', 'loop', 'muted', 'poster', 'preload', 'playsinline',
-      'src', 'alt', 'title', 'width', 'height', 'style', 'class', 'loading',
-      'frameborder', 'allowfullscreen', 'allow'
-    ],
-    ALLOW_DATA_ATTR: true,
-    // Сохраняем пробелы в HTML
-    KEEP_CONTENT: true,
-    // Не удаляем пробелы внутри тегов
-    FORBID_TAGS: [],
-    FORBID_ATTR: []
-  };
-  
   // Проверяем, является ли контент HTML (содержит HTML теги)
   const isHtml = /<[a-z][\s\S]*>/i.test(content);
   
@@ -747,20 +813,7 @@ const formatContent = computed(() => {
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')}</pre>`;
     }
-    // Разрешаем теги video, source, img и их атрибуты для корректного отображения медиа
-    let sanitizedHtml = DOMPurify.sanitize(rawHtml, sanitizeConfig);
-    
-    // Преобразуем iframe с видео-файлами в тег video для корректного воспроизведения
-    // Quill вставляет видео как iframe, но для локальных файлов нужен тег video
-    sanitizedHtml = sanitizedHtml.replace(/<iframe([^>]*?)src=["']([^"']+)["']([^>]*?)><\/iframe>/gi, (match, attrs1, url, attrs2) => {
-      // Проверяем, является ли это видео-файл из нашей системы (по URL)
-      if (isLocalCmsMediaUrl(url)) {
-        // Преобразуем в тег video для локальных видео-файлов
-        return `<video controls class="ql-video" style="max-width: 100%; width: 100%; height: auto; min-height: 400px; border-radius: 8px; margin: 1.5rem 0; display: block;" src="${url}"></video>`;
-      }
-      // Оставляем iframe для внешних видео (YouTube, Vimeo и т.д.)
-      return match;
-    });
+    let sanitizedHtml = sanitizeCmsHtml(rawHtml);
     
     // Еще раз удаляем заголовки h1 из HTML после парсинга markdown
     sanitizedHtml = sanitizedHtml.replace(/<h1[^>]*>([^<]*)<\/h1>/gi, (match, headerText) => {
@@ -778,20 +831,8 @@ const formatContent = computed(() => {
     
     return sanitizedHtml;
   } else if (isHtml) {
-    // Если контент уже в HTML формате, санитизируем его с сохранением медиа
-    let sanitizedHtml = DOMPurify.sanitize(content, sanitizeConfig);
-    
-    // Преобразуем iframe с видео-файлами в тег video для корректного воспроизведения
-    // Quill вставляет видео как iframe, но для локальных файлов нужен тег video
-    sanitizedHtml = sanitizedHtml.replace(/<iframe([^>]*?)src=["']([^"']+)["']([^>]*?)><\/iframe>/gi, (match, attrs1, url, attrs2) => {
-      // Проверяем, является ли это видео-файл из нашей системы (по URL)
-      if (isLocalCmsMediaUrl(url)) {
-        // Преобразуем в тег video для локальных видео-файлов
-        return `<video controls class="ql-video" style="max-width: 100%; width: 100%; height: auto; min-height: 400px; border-radius: 8px; margin: 1.5rem 0; display: block;" src="${url}"></video>`;
-      }
-      // Оставляем iframe для внешних видео (YouTube, Vimeo и т.д.)
-      return match;
-    });
+    // Если контент уже в HTML формате, санитизируем его с сохранением разрешённых медиа
+    let sanitizedHtml = sanitizeCmsHtml(content);
     
     // Удаляем заголовки h1 из HTML, если они совпадают с title
     sanitizedHtml = sanitizedHtml.replace(/<h1[^>]*>([^<]*)<\/h1>/gi, (match, headerText) => {
@@ -830,37 +871,48 @@ function formatDate(date) {
   });
 }
 
-// Загрузка похожих статей для блога
+/** Заголовок карточки без хвоста « — Спецтехника · Продать · …». */
+function shortTitle(title) {
+  return String(title || '').split(' — ')[0].trim();
+}
+
+/** Каталог › Раздел › Тип — ссылки на фильтры ленты объявлений. */
+function blogCatalogCrumbs(pageData) {
+  const crumbs = [{ name: t('content.docsContent.crumbCatalog'), path: LISTINGS_PATH }];
+  const cat = pageData?.catalog_crumbs;
+  if (!cat?.section_slug) return crumbs;
+  const sectionQuery = new URLSearchParams({ section: cat.section_slug });
+  crumbs.push({ name: cat.section_label || cat.section_slug, path: `${LISTINGS_PATH}?${sectionQuery}` });
+  if (cat.type) {
+    sectionQuery.set('Тип', cat.type);
+    crumbs.push({ name: cat.type, path: `${LISTINGS_PATH}?${sectionQuery}` });
+  }
+  return crumbs;
+}
+
+// Похожая техника (тот же «Тип») для карточки блога
 async function loadRelatedArticles() {
-  if (!isBlogPage.value || !page.value) return;
-  
+  relatedArticles.value = [];
+  const slug = typeof page.value?.slug === 'string' ? page.value.slug.trim() : '';
+  if (!isBlogPage.value || !slug) return;
+
   try {
-    const allArticles = await pagesService.getBlogPages();
-    // Исключаем текущую статью и берём до 3 других
-    relatedArticles.value = allArticles
-      .filter(article => article.id !== page.value.id)
-      .slice(0, 3);
+    const items = await pagesService.getBlogSimilar(slug, 8);
+    if (page.value?.slug?.trim() === slug) {
+      relatedArticles.value = items;
+    }
   } catch (e) {
-    console.error('[DocsContent] Ошибка загрузки похожих статей:', e);
-    relatedArticles.value = [];
+    console.error('[DocsContent] Ошибка загрузки похожей техники:', e);
   }
 }
 
-// Обрезка summary для карточек
-function truncateSummary(text, maxLength = 100) {
-  if (!text) return '';
-  if (text.length <= maxLength) return text;
-  return text.substring(0, maxLength).trim() + '...';
-}
-
-// Открытие похожей статьи
-function openRelatedArticle(article) {
-  if (article.slug) {
-    router.push({ name: 'blog-article', params: { slug: article.slug } });
-  } else if (article.id) {
-    router.push({ name: 'blog', query: { page: article.id } });
-  }
-}
+/** Похожие для карусели: первое фото и цена как в ленте */
+const relatedListings = computed(() => relatedArticles.value.map((a) => ({
+  slug: a.slug,
+  title: shortTitle(a.title),
+  photo: a.photo || null,
+  price: formatListingPrice(listingPriceFromPage(a)),
+})));
 
 function navigateTo(path) {
   // Поддержка разных форматов путей
@@ -871,6 +923,8 @@ function navigateTo(path) {
   const pageId = match1?.[1] || match2?.[1] || match3?.[1];
   if (pageId) {
     router.push({ name: 'content-published', query: { page: pageId } });
+  } else if (path === '/' || path === LISTINGS_PATH || path.startsWith(`${LISTINGS_PATH}?`)) {
+    router.push(path);
   }
 }
 
@@ -956,6 +1010,7 @@ watch(() => props.pageId, (newId, oldId) => {
     loadPage();
   } else if (!newId) {
     // Если pageId стал null, очищаем страницу
+    activePageLoad += 1;
     page.value = null;
     navigation.value = null;
     breadcrumbs.value = [];
@@ -967,6 +1022,8 @@ function setupVideoErrorHandlers() {
   nextTick(() => {
     const videoElements = document.querySelectorAll('.content-text video, .page-article video');
     videoElements.forEach((video) => {
+      if (video.dataset.errorHandlerBound === 'true') return;
+      video.dataset.errorHandlerBound = 'true';
       video.addEventListener('error', (e) => {
         console.error('Ошибка загрузки видео:', e);
         const error = e.target.error;
@@ -997,7 +1054,7 @@ function setupVideoErrorHandlers() {
         errorDiv.style.cssText = 'padding: 20px; background: #fee; border: 1px solid #fcc; border-radius: 8px; margin: 1.5rem 0; color: #c33;';
         errorDiv.textContent = `❌ ${errorMessage}`;
         video.parentNode?.replaceChild(errorDiv, video);
-      });
+      }, { once: true });
     });
   });
 }
@@ -1022,15 +1079,11 @@ watch(() => page.value?.content, () => {
 });
 
 onMounted(() => {
-  if (props.pageId) {
-    loadPage();
-  }
   setupVideoErrorHandlers();
 });
 
 onUnmounted(() => {
-  // В SPA noindex может "залипать" между маршрутами, поэтому сбрасываем его при уходе со страницы документа.
-  setRobotsMeta('index, follow');
+  removeBreadcrumbsJsonLd();
 });
 </script>
 
@@ -1172,6 +1225,22 @@ onUnmounted(() => {
   line-height: 1.6;
 }
 
+.page-summary--body {
+  margin: 0 0 1.5rem;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
 .page-meta {
   display: flex;
   gap: 20px;
@@ -1194,6 +1263,30 @@ onUnmounted(() => {
   margin-bottom: 48px;
 }
 
+.listing-disclaimer {
+  margin-top: 24px;
+  padding: 12px 16px;
+  border-left: 3px solid var(--color-border, #d1d5db);
+  border-radius: 4px;
+  background: #f9fafb;
+  color: var(--color-grey-dark, #6b7280);
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.listing-disclaimer p {
+  margin: 0;
+}
+
+.listing-disclaimer p + p {
+  margin-top: 8px;
+}
+
+.listing-disclaimer a {
+  color: inherit;
+  text-decoration: underline;
+}
+
 .content-text {
   line-height: 1.7;
   color: #333;
@@ -1212,6 +1305,61 @@ onUnmounted(() => {
   box-sizing: border-box;
   border-radius: 8px;
   overflow: hidden;
+}
+
+/* Справа белый столбик иконок: без скругления тёмный слайд не просвечивает дугой в углах */
+.article-media-wrap--about {
+  border-radius: 8px 0 0 8px;
+}
+
+.article-media-wrap:has(+ .article-listing-box) {
+  margin-bottom: 12px;
+}
+
+/* Название, цена и «Заказать» — заметная плашка под фото, как панель расчёта в LeasingCardBlock.vue */
+.article-listing-box {
+  margin: 0 0 1.5rem;
+  padding: 18px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg, 8px);
+  background: var(--color-light);
+  box-sizing: border-box;
+}
+
+.article-listing-title {
+  margin: 0 0 8px;
+  font-size: 1.75rem;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--color-primary);
+  overflow-wrap: anywhere;
+}
+
+.article-listing-price {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--color-dark, #111);
+}
+
+.article-listing-subject {
+  margin: 8px 0 0;
+  font-size: 15px;
+  line-height: 1.35;
+  color: var(--color-grey-dark, #555);
+}
+
+.article-listing-hint {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  padding: 2px;
+  border: 0;
+  background: none;
+  color: var(--color-primary);
+  vertical-align: -3px;
+  cursor: pointer;
 }
 
 #blog-article-media-rail {
@@ -1284,9 +1432,7 @@ onUnmounted(() => {
   border-left: 4px solid var(--color-primary);
   padding-left: 1rem;
   margin: 1.5rem 0;
-  color: #666;
-  font-style: italic;
-}
+  color: #666;}
 
 .content-text :deep(table) {
   width: 100%;
@@ -1531,6 +1677,21 @@ onUnmounted(() => {
   margin: 0;
 }
 
+.retry-button {
+  margin-top: 16px;
+  padding: 10px 20px;
+  border: 1px solid var(--color-primary);
+  border-radius: var(--radius-md, 8px);
+  background: var(--color-primary);
+  color: #fff;
+  font-size: var(--font-size-md);
+  cursor: pointer;
+}
+
+.retry-button:hover {
+  opacity: 0.9;
+}
+
 @media (max-width: 768px) {
   .docs-content {
     padding: 12px 0;
@@ -1560,9 +1721,26 @@ onUnmounted(() => {
     border-radius: 10px;
   }
 
+  .article-media-wrap--about {
+    border-radius: 10px 0 0 10px;
+  }
+
+  .article-listing-box {
+    margin-bottom: 1rem;
+    padding: 14px;
+  }
+
+  .article-listing-title {
+    font-size: 1.35rem;
+  }
+
+  .article-listing-price {
+    font-size: 24px;
+  }
+
   .article-media-wrap :deep(.listing-carousel__viewport) {
     width: 100%;
-    aspect-ratio: 4 / 3;
+    aspect-ratio: 9 / 16;
   }
 
   .content-text {
@@ -1618,74 +1796,14 @@ onUnmounted(() => {
   }
 }
 
-/* Похожие статьи */
+/* Похожие, типы, разделы — карусели ленты (BlogFeedCarousels, режим article) */
 .related-articles {
   margin-top: 48px;
   padding-top: 32px;
   border-top: 1px solid var(--border-color, #e5e7eb);
 }
 
-.related-title {
-  font-size: 1.25rem;
-  font-weight: 600;
-  color: var(--text-primary, #111827);
-  margin-bottom: 24px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.related-title i {
-  color: var(--color-primary);
-}
-
-.related-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 20px;
-}
-
-.related-card {
-  background: var(--bg-secondary, #f9fafb);
-  border: 1px solid var(--border-color, #e5e7eb);
-  border-radius: 12px;
-  padding: 20px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.related-card:hover {
-  border-color: var(--color-primary);
-  box-shadow: 0 4px 12px rgba(59, 130, 246, 0.15);
-  transform: translateY(-2px);
-}
-
-.related-card-title {
-  font-size: 1rem;
-  font-weight: 600;
-  color: var(--text-primary, #111827);
-  margin: 0 0 8px 0;
-  line-height: 1.4;
-}
-
-.related-card-summary {
-  font-size: 0.875rem;
-  color: var(--text-secondary, #6b7280);
-  margin: 0 0 12px 0;
-  line-height: 1.5;
-}
-
-.related-card-link {
-  font-size: 0.875rem;
-  color: var(--color-primary);
-  font-weight: 500;
-}
-
 @media (max-width: 768px) {
-  .related-grid {
-    grid-template-columns: 1fr;
-  }
-  
   .related-articles {
     margin-top: 32px;
     padding-top: 24px;

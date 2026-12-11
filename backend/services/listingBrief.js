@@ -111,7 +111,7 @@ function loadOrchLlm() {
   const root = orchRoot();
   if (!root) return null;
   try {
-    // eslint-disable-next-line import/no-dynamic-require, global-require
+    // eslint-disable-next-line global-require
     return require(path.join(root, 'runtime/llm.js'));
   } catch {
     return null;

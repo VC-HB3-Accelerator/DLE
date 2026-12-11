@@ -14,14 +14,7 @@
     <div class="treasury-bridge-op-page page-with-close">
       <PageCloseButton :on-navigate="goBack" />
 
-      <div v-if="!props.isAuthenticated" class="auth-notice">
-        <div class="alert alert-info">
-          <strong>{{ t('smartcontracts.createProposal.authRequiredTitle') }}</strong>
-          <p>{{ t('smartcontracts.createProposal.authRequiredHint') }}</p>
-        </div>
-      </div>
-
-      <div v-else class="op-form">
+      <div class="op-form">
         <h2>{{ pageTitle }}</h2>
         <p class="op-blurb">{{ pageBlurb }}</p>
         <p class="bridge-hint">{{ t('smartcontracts.treasuryBridgeOp.bridgeHint') }}</p>
@@ -169,6 +162,9 @@ import {
 import { translateIfExists } from '@/utils/helpers.js';
 import VotingChainSelect from '@/components/VotingChainSelect.vue';
 import { useVotingChains } from '@/composables/useVotingChains.js';
+import { useAuthContext } from '@/composables/useAuth';
+import { ensureDleHolderSession } from '@/utils/walletSession.js';
+import { normalizePublicDle } from '@/utils/publicDle';
 
 const props = defineProps({
   isAuthenticated: { type: Boolean, default: false },
@@ -182,6 +178,7 @@ defineEmits(['auth-action-completed']);
 const { t, locale, messages } = useI18n();
 const router = useRouter();
 const route = useRoute();
+const { isAuthenticated: authIsAuthenticated } = useAuthContext();
 
 const dleAddress = computed(() => route.query.address || '');
 const moduleType = computed(() => String(route.query.moduleType || 'treasury'));
@@ -261,7 +258,7 @@ async function loadDleInfo() {
   if (!dleAddress.value) return;
   const response = await api.get('/dle-v2');
   if (!response.data.success) return;
-  const allDles = response.data.data || [];
+  const allDles = (response.data.data || []).map(normalizePublicDle);
   for (const dle of allDles) {
     const networkMatch = dle.deployedNetworks?.find(
       (net) => net.address?.toLowerCase() === dleAddress.value.toLowerCase()
@@ -379,11 +376,11 @@ async function submitForm() {
     if (!hasVotingChain.value) {
       throw new Error(t('smartcontracts.createProposal.votingChainRequired'));
     }
-
     const chainId = Number(votingChain.value);
     const networks = dleInfo.value?.deployedNetworks || [];
     const net = networks.find((n) => Number(n.chainId) === chainId);
     const bookAddress = net?.address || dleAddress.value;
+    await ensureDleHolderSession(authIsAuthenticated, bookAddress, chainId);
 
     isSubmitting.value = true;
     const switched = await switchToVotingNetwork(chainId);

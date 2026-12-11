@@ -25,9 +25,13 @@
       <template v-if="!formOnly">
         <section class="calendar-block">
           <p v-if="calendarSlotsHint" class="list-hint">{{ calendarSlotsHint }}</p>
+          <div v-if="canCreateCrmEvent" class="crm-event-actions">
+            <el-button @click="openCreateCrmEvent">{{ t('contacts.crmCalendar.create') }}</el-button>
+          </div>
           <ConferenceAgendaCalendar
             :slots="calendarSlots"
             :sessions="calendarSessions"
+            :crm-events="crmEvents"
             :occupied="calendarBusySlots"
             :booking-hours="calendarBookingHours"
             :slot-minutes="calendarSlotMinutes"
@@ -38,6 +42,14 @@
             @range-change="onCalendarRangeChange"
             @select-slot="selectCalendarSlot"
             @select-session="onCalendarSelectSession"
+            @select-crm-event="onSelectCrmEvent"
+          />
+          <CrmEventFormDialog
+            v-model="crmEventDialogVisible"
+            :contact-id="crmEventContactId"
+            :event="crmEventEditing"
+            @saved="loadCrmEvents"
+            @deleted="loadCrmEvents"
           />
         </section>
       </template>
@@ -175,6 +187,20 @@
             {{ t('contacts.conference.participants.afterSaveHint') }}
           </p>
 
+          <div
+            v-if="selectedId && !isCreateMode"
+            class="session-meta"
+          >
+            <p>
+              <span class="session-meta__label">{{ t('contacts.conference.settings.status') }}:</span>
+              {{ t(`contacts.conference.status.${sessionStatus}`) }}
+            </p>
+            <p v-if="createdByLabel">
+              <span class="session-meta__label">{{ t('contacts.conference.settings.createdBy') }}:</span>
+              {{ createdByLabel }}
+            </p>
+          </div>
+
           <div class="form-actions">
             <el-button type="primary" :loading="saving" :disabled="!form.scheduled_at" @click="save(true)">
               {{ t('contacts.conference.settings.saveSchedule') }}
@@ -182,8 +208,40 @@
             <el-button :loading="saving" @click="save(false)">
               {{ t('contacts.conference.settings.save') }}
             </el-button>
+            <el-button
+              v-if="selectedId && !isCreateMode"
+              type="success"
+              :loading="connecting"
+              @click="connect(selectedId)"
+            >
+              {{ t('contacts.conference.actions.connect') }}
+            </el-button>
+            <el-button
+              v-if="selectedId && !isCreateMode"
+              :loading="sendingLink"
+              @click="sendMagicLink"
+            >
+              {{ t('contacts.conference.actions.sendMagicLink') }}
+            </el-button>
+            <el-button
+              v-if="selectedId && !isCreateMode"
+              @click="goPersonalCalls"
+            >
+              {{ t('contacts.conference.actions.toPersonalCalls') }}
+            </el-button>
             <el-button @click="cancelForm">{{ t('common.cancel') }}</el-button>
           </div>
+          <el-alert
+            v-if="lastMagicLinkUrl"
+            type="info"
+            :closable="true"
+            show-icon
+            class="conference-alert"
+            @close="lastMagicLinkUrl = ''"
+          >
+            <template #title>{{ t('contacts.conference.actions.magicLinkManual') }}</template>
+            <code class="magic-link-url">{{ lastMagicLinkUrl }}</code>
+          </el-alert>
         </el-form>
       </section>
     </template>
@@ -197,7 +255,9 @@
   import { ElMessage } from 'element-plus';
   import conferenceService from '@/services/conferenceService';
   import contactsService from '@/services/contactsService';
+  import crmCalendarService from '@/services/crmCalendarService';
   import ConferenceAgendaCalendar from '@/components/chat/ConferenceAgendaCalendar.vue';
+  import CrmEventFormDialog from '@/components/contacts/CrmEventFormDialog.vue';
   import { usePermissions } from '@/composables/usePermissions';
   import { useAuthContext } from '@/composables/useAuth';
   import { canAccessPath, ensureScreenAccessLoaded } from '@/composables/useScreenAccess.js';
@@ -211,7 +271,7 @@
   const { t } = useI18n();
   const route = useRoute();
   const router = useRouter();
-  const { isEditor } = usePermissions();
+  const { isEditor, canViewContacts } = usePermissions();
   const { userId: sessionUserId } = useAuthContext();
   const canManageConference = computed(() => isEditor.value);
   ensureScreenAccessLoaded();
@@ -229,6 +289,7 @@
   const isCreateMode = ref(false);
   const selectedId = ref(null);
   const sessionStatus = ref('draft');
+  const createdById = ref(null);
   const history = ref([]);
   const participants = ref([]);
   const maxParticipants = ref(3);
@@ -249,6 +310,9 @@
   const hostedForCalendar = ref([]);
   /** Записи из ai_call_bookings (календарь сотрудника). */
   const bookingsForCalendar = ref([]);
+  const crmEvents = ref([]);
+  const crmEventDialogVisible = ref(false);
+  const crmEventEditing = ref(null);
 
   const warnings = reactive({
     missingEmail: false,
@@ -274,15 +338,19 @@
     () => sessionUserId.value != null && String(sessionUserId.value) === String(contactId.value)
   );
 
+  const canCreateCrmEvent = computed(() => (
+    canViewContacts.value
+    && !isOwnContactCard.value
+    && Number(contactId.value) > 0
+  ));
+
+  const crmEventContactId = computed(() => (
+    crmEventEditing.value?.contact_user_id || contactId.value
+  ));
+
   const scheduleSettingsTo = computed(() => {
-    if (
-      !isOwnContactCard.value ||
-      !isEditor.value ||
-      !canAccessPath('/conferences/schedule')
-    ) {
-      return null;
-    }
-    return { name: 'hub-conference-schedule' };
+    if (!isOwnContactCard.value) return null;
+    return { name: 'contact-conference-schedule', params: { id: contactId.value } };
   });
 
   const calendarPeerIds = computed(() => {
@@ -308,6 +376,16 @@
       });
     }
     return '';
+  });
+
+  const createdByLabel = computed(() => {
+    const id = createdById.value;
+    if (!id) return '';
+    const host = (participants.value || []).find((p) => Number(p.user_id) === Number(id));
+    if (host?.name || host?.email) {
+      return [host.name, host.email].filter(Boolean).join(' — ');
+    }
+    return `#${id}`;
   });
 
   /** Все мероприятия для сетки: история контакта + host-сессии + брони сотрудника. */
@@ -367,6 +445,39 @@
     }
   }
 
+  async function loadCrmEvents(range) {
+    const bounds =
+      range?.from && range?.to
+        ? { from: range.from, to: range.to }
+        : calendarRange.value?.from && calendarRange.value?.to
+          ? calendarRange.value
+          : monthBoundsIso(new Date().getFullYear(), new Date().getMonth() + 1);
+    if (!canViewContacts.value) {
+      crmEvents.value = [];
+      return;
+    }
+    try {
+      const data = await crmCalendarService.listEvents({
+        from: bounds.from,
+        to: bounds.to,
+        contactId: isOwnContactCard.value ? undefined : contactId.value,
+      });
+      crmEvents.value = data.events || [];
+    } catch {
+      crmEvents.value = [];
+    }
+  }
+
+  function openCreateCrmEvent() {
+    crmEventEditing.value = null;
+    crmEventDialogVisible.value = true;
+  }
+
+  function onSelectCrmEvent(event) {
+    crmEventEditing.value = event || null;
+    crmEventDialogVisible.value = true;
+  }
+
   async function loadCalendar(range) {
     try {
       const bounds =
@@ -391,23 +502,27 @@
         isMultiPeerCalendar.value || !isOwnContactCard.value;
 
       if (!useSharedPeerSlots) {
-        // Свой календарь сотрудника: окна записи + брони
+        // Своя карточка: личная доступность + занятость конференций / book-call
         await Promise.all([loadHostedForCalendar(), loadBookingsForCalendar()]);
-        const { data } = await api.get('/ai-calls/booking/slots', {
-          params: { from: bounds.from, to: bounds.to },
+        const pack = await conferenceService.getMyAvailabilitySlots({
+          from: bounds.from,
+          to: bounds.to,
         });
-        const pack = data.data || {};
         calendarSlots.value = pack.slots || [];
-        calendarBusySlots.value = (bookingsForCalendar.value || [])
-          .filter((b) => b?.starts_at)
-          .map((b) => ({
-            starts_at: b.starts_at,
-            conference_id: b.conference_id,
-          }));
+        calendarBusySlots.value = [
+          ...(pack.occupied || []),
+          ...(bookingsForCalendar.value || [])
+            .filter((b) => b?.starts_at)
+            .map((b) => ({
+              starts_at: b.starts_at,
+              conference_id: b.conference_id,
+            })),
+        ];
         calendarBookingHours.value = pack.booking_hours || null;
         calendarSlotMinutes.value = Number(pack.slot_minutes) || 30;
         calendarTimeZone.value =
           pack.time_zone || pack.booking_hours?.timeZone || calendarTimeZone.value;
+        await loadCrmEvents(bounds);
         return;
       }
 
@@ -439,6 +554,7 @@
       calendarSlotMinutes.value = Number(data.slot_minutes) || 30;
       calendarTimeZone.value =
         data.time_zone || data.booking_hours?.timeZone || calendarTimeZone.value;
+      await loadCrmEvents(bounds);
     } catch {
       calendarSlots.value = [];
       calendarBusySlots.value = [];
@@ -483,6 +599,14 @@
     });
   }
 
+  function goPersonalCalls() {
+    if (canAccessPath('/personal-calls')) {
+      router.push({ name: 'personal-calls' });
+      return;
+    }
+    ElMessage.warning(t('contacts.conference.actions.personalCallsForbidden'));
+  }
+
   function onCalendarSelectSession(item) {
     if (!item) return;
     const sessionId = item.conference_id || item.id;
@@ -491,9 +615,16 @@
       return;
     }
     const normalized = { ...item, id: sessionId };
-    if (canManageConference.value && ['draft', 'scheduled'].includes(normalized.status)) {
-      selectSession(normalized);
-      return;
+    // TZ_CALL_SYSTEM: inbox «Личные звонки» — увидел → подключился; правка — оттуда.
+    if (['draft', 'scheduled', 'live'].includes(normalized.status)) {
+      if (canAccessPath('/personal-calls')) {
+        router.push({ name: 'personal-calls' });
+        return;
+      }
+      if (canManageConference.value && ['draft', 'scheduled'].includes(normalized.status)) {
+        selectSession(normalized);
+        return;
+      }
     }
     if (canManageConference.value) {
       connect(sessionId);
@@ -515,6 +646,7 @@
     form.presentation_outline = '';
     form.notes = '';
     sessionStatus.value = 'draft';
+    createdById.value = null;
   }
 
   function applySession(session) {
@@ -535,6 +667,7 @@
     form.presentation_outline = session.presentation_outline || '';
     form.notes = session.notes || '';
     sessionStatus.value = session.status || 'draft';
+    createdById.value = session.created_by || null;
   }
 
   function selectSession(item) {
@@ -777,6 +910,15 @@
         presentation_outline: form.presentation_outline,
         notes: form.notes,
         schedule: Boolean(schedule),
+        // Чужая карточка / мульти-peers → ждём accept (TZ_CALL_PEER_CONFIRM)
+        peer_confirm: Boolean(
+          schedule
+          && (
+            !isOwnContactCard.value
+            || isMultiPeerCalendar.value
+            || Boolean(route.query.participantIds)
+          )
+        ),
         create_new: Boolean(isCreateMode.value),
         session_id: !isCreateMode.value && selectedId.value ? selectedId.value : undefined,
       };
@@ -794,10 +936,19 @@
           ElMessage.warning(t('contacts.conference.actions.magicLinkEmailFailed'));
         }
       }
-      if (data.session) selectedId.value = data.session.id;
+      if (data.session) {
+        selectedId.value = data.session.id;
+        if (data.session.created_by) createdById.value = data.session.created_by;
+        if (data.session.status) sessionStatus.value = data.session.status;
+      }
       if (route.query.participantIds && selectedId.value) {
         isCreateMode.value = false;
         await applyParticipantIdsFromQuery();
+      }
+      // TZ_CALL_SYSTEM: после слота → inbox «Личные звонки»
+      if (schedule && canAccessPath('/personal-calls')) {
+        await router.push({ name: 'personal-calls' });
+        return;
       }
       await router.push({ name: 'contact-conference', params: { id: contactId.value } });
     } catch (e) {
@@ -907,6 +1058,10 @@
     margin-bottom: 24px;
   }
 
+  .crm-event-actions {
+    margin-bottom: 12px;
+  }
+
   .conference-form--simple :deep(.el-form-item) {
     margin-bottom: 18px;
   }
@@ -959,12 +1114,25 @@
   }
 
   .session-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    align-items: center;
-    color: var(--color-grey);
-    font-size: 0.85rem;
+    margin: 0 0 12px;
+    padding: 10px 12px;
+    border-radius: var(--block-radius, 8px);
+    background: #eef2f7;
+    color: var(--color-dark, #1f2a37);
+    font-size: var(--font-size-sm, 0.85rem);
+    line-height: 1.45;
+  }
+
+  .session-meta p {
+    margin: 0 0 4px;
+  }
+
+  .session-meta p:last-child {
+    margin-bottom: 0;
+  }
+
+  .session-meta__label {
+    font-weight: 600;
   }
 
   .settings-grid {

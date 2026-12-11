@@ -12,7 +12,7 @@
 
 const db = require('../db');
 
-const ALLOWED_KEYS = new Set(['contacts_filters']);
+const ALLOWED_KEYS = new Set(['contacts_filters', 'contact_table_columns']);
 const MAX_KEY_LENGTH = 50;
 
 class PreferenceValidationError extends Error {
@@ -20,6 +20,7 @@ class PreferenceValidationError extends Error {
     super(message);
     this.name = 'PreferenceValidationError';
     this.status = 400;
+    this.expose = true;
   }
 }
 

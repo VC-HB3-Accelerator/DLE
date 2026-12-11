@@ -69,6 +69,7 @@
           <span v-if="cell != null" class="agenda-cal__marks">
             <i v-if="hasPending(dayKeyOf(cell))" class="agenda-cal__mark agenda-cal__mark--pending" />
             <i v-if="hasScheduled(dayKeyOf(cell))" class="agenda-cal__mark agenda-cal__mark--event" />
+            <i v-if="hasCrmEvent(dayKeyOf(cell))" class="agenda-cal__mark agenda-cal__mark--crm" />
           </span>
         </div>
       </div>
@@ -90,11 +91,12 @@
           <span class="agenda-cal__marks">
             <i v-if="hasPending(key)" class="agenda-cal__mark agenda-cal__mark--pending" />
             <i v-if="hasScheduled(key)" class="agenda-cal__mark agenda-cal__mark--event" />
+            <i v-if="hasCrmEvent(key)" class="agenda-cal__mark agenda-cal__mark--crm" />
           </span>
         </div>
       </div>
       <div class="agenda-cal__day-head">{{ dayTitle }}</div>
-      <p v-if="!dayItems.length" class="agenda-cal__hint">
+      <p v-if="!dayListItems.length && !freeDaySlots.length" class="agenda-cal__hint">
         {{
           isPastKey(focusKey)
             ? t('contacts.conference.calendar.emptyPastDay')
@@ -103,24 +105,38 @@
       </p>
       <div v-else class="agenda-cal__slots">
         <button
-          v-for="item in dayItems"
+          v-for="item in dayListItems"
           :key="item.id"
           type="button"
           class="agenda-cal__slot"
           :class="{
-            'is-selected': item.kind === 'free' && item.iso === selectedIso,
             'is-session': item.kind === 'session' && item.tone !== 'pending',
             'is-pending': item.kind === 'session' && item.tone === 'pending',
+            'is-crm': item.kind === 'crm',
             'is-busy': item.kind === 'busy',
           }"
-          :disabled="
-            item.kind === 'busy' ||
-            (item.kind === 'free' && (!canSelectSlot || isPastKey(focusKey) || isPastSlot(item.iso)))
-          "
+          :disabled="item.kind === 'busy'"
           @click="onDayItemClick(item)"
         >
           {{ item.label }}
         </button>
+        <el-select
+          v-if="freeDaySlots.length"
+          class="agenda-cal__slot-select"
+          :model-value="selectedFreeSlot"
+          :placeholder="t('contacts.conference.calendar.pickFreeSlot')"
+          :disabled="!canSelectSlot || isPastKey(focusKey)"
+          clearable
+          filterable
+          @change="onFreeSlotChange"
+        >
+          <el-option
+            v-for="item in freeDaySlots"
+            :key="item.id"
+            :label="item.label"
+            :value="item.iso"
+          />
+        </el-select>
       </div>
     </template>
 
@@ -162,6 +178,7 @@
   const props = defineProps({
     slots: { type: Array, default: () => [] },
     sessions: { type: Array, default: () => [] },
+    crmEvents: { type: Array, default: () => [] },
     occupied: { type: Array, default: () => [] },
     bookingHours: { type: Object, default: null },
     slotMinutes: { type: Number, default: 30 },
@@ -173,7 +190,7 @@
     settingsTo: { type: [String, Object], default: null },
   });
 
-  const emit = defineEmits(['range-change', 'select-slot', 'select-session']);
+  const emit = defineEmits(['range-change', 'select-slot', 'select-session', 'select-crm-event']);
 
   const { t, locale } = useI18n();
   const { viewMode: sharedViewMode, showScheduleView: sharedShowSchedule } =
@@ -271,6 +288,18 @@
     return set;
   });
 
+  const crmByDay = computed(() => {
+    const map = new Map();
+    for (const event of props.crmEvents || []) {
+      const at = event?.starts_at;
+      if (!at) continue;
+      const key = dayKey(at, props.timeZone);
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(event);
+    }
+    return map;
+  });
+
   const dayItems = computed(() => {
     const key = focusKey.value;
     const past = isPastKey(key);
@@ -292,6 +321,20 @@
         iso,
         session,
         label: `${formatSlotTime(iso, props.timeZone)} · ${title}${badge}`,
+        sort: new Date(iso).getTime(),
+      });
+    }
+
+    for (const event of crmByDay.value.get(key) || []) {
+      const iso = new Date(event.starts_at).toISOString();
+      taken.add(iso);
+      const title = event.title || t('contacts.crmCalendar.untitled');
+      items.push({
+        id: `crm-${event.id}`,
+        kind: 'crm',
+        iso,
+        event,
+        label: `${formatSlotTime(iso, props.timeZone)} · ${title}`,
         sort: new Date(iso).getTime(),
       });
     }
@@ -332,6 +375,16 @@
     return items.sort((a, b) => a.sort - b.sort);
   });
 
+  const dayListItems = computed(() => dayItems.value.filter((item) => item.kind !== 'free'));
+
+  const freeDaySlots = computed(() => dayItems.value.filter((item) => item.kind === 'free'));
+
+  const selectedFreeSlot = computed(() => {
+    const iso = selectedIso.value;
+    if (!iso) return '';
+    return freeDaySlots.value.some((item) => item.iso === iso) ? iso : '';
+  });
+
   function normalizeViewType(type) {
     if (type === 'timeGridDay' || type === 'dayGridDay' || type === 'listDay') {
       return 'timeGridDay';
@@ -360,8 +413,13 @@
 
   function sessionTone(session) {
     const status = String(session?.status || '').toLowerCase();
-    if (status === 'ended') return 'ended';
-    if (status === 'draft' || String(session?.id || '').startsWith('booking-')) {
+    if (status === 'ended' || status === 'cancelled') return 'ended';
+    // TZ_CALL_PEER_CONFIRM: pending_confirm = ожидает peer; draft — черновик host
+    if (
+      status === 'pending_confirm'
+      || status === 'draft'
+      || String(session?.id || '').startsWith('booking-')
+    ) {
       return 'pending';
     }
     return 'scheduled';
@@ -382,8 +440,13 @@
     return (sessionsByDay.value.get(key) || []).some((s) => sessionTone(s) !== 'pending');
   }
 
+  function hasCrmEvent(key) {
+    if (!key) return false;
+    return (crmByDay.value.get(key) || []).length > 0;
+  }
+
   function hasAvailability(key) {
-    return hasFreeSlots(key) || hasPending(key) || hasScheduled(key);
+    return hasFreeSlots(key) || hasPending(key) || hasScheduled(key) || hasCrmEvent(key);
   }
 
   function weekdayShort(key) {
@@ -480,17 +543,17 @@
     if (!item) return;
     if (item.kind === 'session' && item.session) {
       emit('select-session', item.session);
-      return;
     }
-    if (
-      item.kind === 'free' &&
-      props.canSelectSlot &&
-      item.iso &&
-      !isPastKey(focusKey.value) &&
-      !isPastSlot(item.iso)
-    ) {
-      emit('select-slot', item.iso);
+    if (item.kind === 'crm' && item.event) {
+      emit('select-crm-event', item.event);
     }
+  }
+
+  function onFreeSlotChange(iso) {
+    if (!props.canSelectSlot || isPastKey(focusKey.value)) return;
+    const next = typeof iso === 'string' ? iso : '';
+    if (next && isPastSlot(next)) return;
+    emit('select-slot', next);
   }
 
   watch(currentView, (val) => {
@@ -653,6 +716,10 @@
     background: var(--color-warning);
   }
 
+  .agenda-cal__mark--crm {
+    background: var(--color-info, #409eff);
+  }
+
   .agenda-cal__weekdays span {
     font-size: var(--font-size-sm);
     color: var(--color-grey);
@@ -740,6 +807,16 @@
     gap: 10px;
   }
 
+  .agenda-cal__slot-select {
+    width: 100%;
+  }
+
+  .agenda-cal__slot-select :deep(.el-select__wrapper) {
+    min-height: 48px;
+    border-radius: 12px;
+    font-size: var(--font-size-md);
+  }
+
   .agenda-cal__slot {
     width: 100%;
     min-height: 48px;
@@ -767,6 +844,15 @@
   .agenda-cal__slot.is-session {
     border-color: var(--color-primary);
     font-weight: 600;
+  }
+
+  .agenda-cal__slot.is-crm {
+    border-color: var(--color-info, #409eff);
+    font-weight: 600;
+  }
+
+  .agenda-cal__mark--crm {
+    background: var(--color-info, #409eff);
   }
 
   .agenda-cal__slot.is-pending {

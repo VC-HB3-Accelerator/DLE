@@ -7,6 +7,7 @@
 
 const db = require('../db');
 const path = require('path');
+const { getPool } = db;
 
 function loadSpeechLanguages() {
   const candidates = [
@@ -15,7 +16,7 @@ function loadSpeechLanguages() {
   ];
   for (const file of candidates) {
     try {
-      // eslint-disable-next-line import/no-dynamic-require, global-require
+      // eslint-disable-next-line global-require
       return require(file);
     } catch (_) {
       /* next */
@@ -28,7 +29,13 @@ const {
   normalizeConferenceSpeechLanguage
 } = loadSpeechLanguages();
 
-const STATUSES = new Set(['draft', 'scheduled', 'live', 'ended', 'cancelled']);
+const STATUSES = new Set(['draft', 'pending_confirm', 'scheduled', 'live', 'ended', 'cancelled']);
+/** Блокируют слот в календаре / overlap */
+const OCCUPY_STATUSES = ['draft', 'pending_confirm', 'scheduled', 'live'];
+/** Inbox «Личные звонки» */
+const UPCOMING_STATUSES = ['pending_confirm', 'scheduled', 'live'];
+/** Можно start/join (не pending_confirm — TZ_CALL_PEER_CONFIRM) */
+const STARTABLE_STATUSES = ['draft', 'scheduled', 'live'];
 
 function getEncryptionKey() {
   const encryptionUtils = require('../utils/encryptionUtils');
@@ -88,11 +95,155 @@ function mapSessionRow(row) {
 /** Максимум участников с role=participant (без host). */
 const MAX_PARTICIPANTS = 3;
 
+async function getScheduleSlotMinutes() {
+  const settingsService = require('./voiceCallSettingsService');
+  const settings = await settingsService.getSettings();
+  const minutes = Number(settings.booking_slot_minutes) || 30;
+  return Math.min(Math.max(minutes, 10), 180);
+}
+
+function formatMoscowDateTime(value) {
+  return new Date(value).toLocaleString('ru-RU', {
+    timeZone: 'Europe/Moscow',
+  });
+}
+
+async function getSessionStartWindow(session, { now = new Date(), slotMinutes = null } = {}) {
+  if (!session?.scheduled_at) {
+    return { canStart: true, scheduled: false };
+  }
+  const start = new Date(session.scheduled_at);
+  if (Number.isNaN(start.getTime())) {
+    return { canStart: true, scheduled: false };
+  }
+  const minutes = slotMinutes || await getScheduleSlotMinutes();
+  const end = new Date(start.getTime() + minutes * 60 * 1000);
+  const current = now instanceof Date ? now : new Date(now);
+  const nowMs = current.getTime();
+  const startMs = start.getTime();
+  const endMs = end.getTime();
+
+  if (nowMs < startMs) {
+    return {
+      canStart: false,
+      scheduled: true,
+      code: 'SCHEDULED_NOT_READY',
+      message: `Конференция запланирована на ${formatMoscowDateTime(start)}. Подключение откроется в назначенное время.`,
+      startAt: start.toISOString(),
+      endAt: end.toISOString(),
+      slotMinutes: minutes,
+    };
+  }
+  if (nowMs >= endMs) {
+    return {
+      canStart: false,
+      scheduled: true,
+      code: 'SCHEDULED_SLOT_PASSED',
+      message: `Слот конференции ${formatMoscowDateTime(start)} уже прошёл.`,
+      startAt: start.toISOString(),
+      endAt: end.toISOString(),
+      slotMinutes: minutes,
+    };
+  }
+  return {
+    canStart: true,
+    scheduled: true,
+    code: 'SCHEDULED_IN_WINDOW',
+    startAt: start.toISOString(),
+    endAt: end.toISOString(),
+    slotMinutes: minutes,
+  };
+}
+
+async function assertSessionStartWindow(session) {
+  if (!session || session.status === 'live' || !session.scheduled_at) return null;
+  const window = await getSessionStartWindow(session);
+  if (window.canStart) return window;
+  const err = new Error(window.message || 'Конференция недоступна для подключения в это время');
+  err.status = 400;
+  err.expose = true;
+  err.code = window.code || 'SCHEDULED_NOT_READY';
+  err.startAt = window.startAt;
+  err.endAt = window.endAt;
+  throw err;
+}
+
+async function canStartSessionNow(session) {
+  if (!session) return false;
+  if (session.status === 'live') return true;
+  if (!STARTABLE_STATUSES.includes(session.status)) return false;
+  if (!session.scheduled_at) return true;
+  const window = await getSessionStartWindow(session);
+  return Boolean(window.canStart);
+}
+
+async function lockScheduleParticipants(client, userIds) {
+  const ids = [...new Set((userIds || [])
+    .map(Number)
+    .filter((id) => Number.isInteger(id) && id > 0))]
+    .sort((a, b) => a - b);
+  for (const id of ids) {
+    await client.query(
+      `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+      [`conference-user:${id}`]
+    );
+  }
+  return ids;
+}
+
+async function assertNoParticipantOverlap(
+  client,
+  userIds,
+  scheduledAt,
+  { excludeConferenceId = null, slotMinutes = null } = {}
+) {
+  if (!scheduledAt) return;
+  const ids = await lockScheduleParticipants(client, userIds);
+  if (!ids.length) return;
+  const start = new Date(scheduledAt);
+  if (Number.isNaN(start.getTime())) {
+    const err = new Error('Некорректная дата конференции');
+    err.status = 400;
+    err.expose = true;
+    throw err;
+  }
+  const minutes = slotMinutes || await getScheduleSlotMinutes();
+  const end = new Date(start.getTime() + minutes * 60 * 1000);
+  const { rows } = await client.query(
+    `SELECT s.id
+     FROM conference_sessions s
+     WHERE s.status = ANY($6::text[])
+       AND s.scheduled_at IS NOT NULL
+       AND ($4::int IS NULL OR s.id <> $4)
+       AND s.scheduled_at < $3::timestamptz
+       AND s.scheduled_at + ($5::text || ' minutes')::interval > $2::timestamptz
+       AND (
+         s.created_by = ANY($1::int[])
+         OR s.contact_user_id = ANY($1::int[])
+         OR EXISTS (
+           SELECT 1 FROM conference_participants cp
+           WHERE cp.conference_id = s.id AND cp.user_id = ANY($1::int[])
+         )
+       )
+     LIMIT 1
+     FOR UPDATE`,
+    [ids, start.toISOString(), end.toISOString(), excludeConferenceId, String(minutes), OCCUPY_STATUSES]
+  );
+  if (rows.length) {
+    const err = new Error('У одного из участников уже есть конференция в это время');
+    err.status = 409;
+    err.expose = true;
+    err.code = 'SLOT_OVERLAP';
+    throw err;
+  }
+}
+
 async function assertRegisteredUser(userId) {
   const id = parseContactUserId(userId);
   if (!id) {
     const err = new Error('Конференция доступна только зарегистрированным пользователям');
     err.status = 403;
+    err.expose = true;
     err.code = 'GUEST_NOT_ALLOWED';
     throw err;
   }
@@ -101,6 +252,7 @@ async function assertRegisteredUser(userId) {
   if (!rows.length) {
     const err = new Error('Пользователь не найден');
     err.status = 404;
+    err.expose = true;
     err.code = 'USER_NOT_FOUND';
     throw err;
   }
@@ -202,7 +354,7 @@ async function getEditableSessionForContact(contactUserId) {
             ELSE decrypt_text(s.presentation_outline_encrypted, $2) END AS presentation_outline
      FROM conference_sessions s
      WHERE s.contact_user_id = $1
-       AND s.status IN ('draft', 'scheduled')
+       AND s.status IN ('draft', 'pending_confirm', 'scheduled')
      ORDER BY s.updated_at DESC
      LIMIT 1`,
     [userId, encryptionKey]
@@ -220,11 +372,12 @@ async function getEditableSessionForContact(contactUserId) {
   };
 }
 
-async function ensureParticipants(conferenceId, hostUserId, participantUserId) {
+async function ensureParticipants(conferenceId, hostUserId, participantUserId, client = null) {
+  const q = client ? client.query.bind(client) : db.getQuery();
   const hostId = Number(hostUserId);
   const participantId = Number(participantUserId);
   if (Number.isInteger(hostId) && hostId > 0) {
-    await db.getQuery()(
+    await q(
       `INSERT INTO conference_participants (conference_id, user_id, role)
        VALUES ($1, $2, 'host')
        ON CONFLICT (conference_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
@@ -237,7 +390,7 @@ async function ensureParticipants(conferenceId, hostUserId, participantUserId) {
     && participantId > 0
     && participantId !== hostId
   ) {
-    await db.getQuery()(
+    await q(
       `INSERT INTO conference_participants (conference_id, user_id, role)
        VALUES ($1, $2, 'participant')
        ON CONFLICT (conference_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
@@ -262,6 +415,7 @@ async function listParticipants(conferenceId) {
   if (!session) {
     const err = new Error('Конференция не найдена');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
 
@@ -305,11 +459,13 @@ async function addParticipant(conferenceId, userId, actorId = null) {
   if (!session) {
     const err = new Error('Конференция не найдена');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
   if (!['draft', 'scheduled', 'live'].includes(session.status)) {
     const err = new Error('Нельзя добавить участника в завершённую конференцию');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -317,41 +473,60 @@ async function addParticipant(conferenceId, userId, actorId = null) {
   if (uid === session.created_by) {
     const err = new Error('Редактор уже host этой конференции');
     err.status = 400;
+    err.expose = true;
     err.code = 'IS_HOST';
     throw err;
   }
 
-  const existing = await db.getQuery()(
-    `SELECT role FROM conference_participants WHERE conference_id = $1 AND user_id = $2`,
-    [id, uid]
-  );
-  if (existing.rows.length) {
-    return listParticipants(id);
-  }
-
-  const cnt = await countParticipants(id);
-  if (cnt >= MAX_PARTICIPANTS) {
-    const err = new Error(`Максимум ${MAX_PARTICIPANTS} участников`);
-    err.status = 400;
-    err.code = 'MAX_PARTICIPANTS';
-    throw err;
-  }
-
-  if (session.created_by || actorId) {
-    await db.getQuery()(
-      `INSERT INTO conference_participants (conference_id, user_id, role)
-       VALUES ($1, $2, 'host')
-       ON CONFLICT (conference_id, user_id) DO NOTHING`,
-      [id, session.created_by || actorId]
+  const client = await getPool().connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`SELECT id FROM conference_sessions WHERE id = $1 FOR UPDATE`, [id]);
+    const existing = await client.query(
+      `SELECT role FROM conference_participants WHERE conference_id = $1 AND user_id = $2`,
+      [id, uid]
     );
+    if (!existing.rows.length) {
+      const { rows: countRows } = await client.query(
+        `SELECT COUNT(*)::int AS cnt
+         FROM conference_participants
+         WHERE conference_id = $1 AND role = 'participant'`,
+        [id]
+      );
+      if (Number(countRows[0]?.cnt || 0) >= MAX_PARTICIPANTS) {
+        const err = new Error(`Максимум ${MAX_PARTICIPANTS} участников`);
+        err.status = 400;
+        err.expose = true;
+        err.code = 'MAX_PARTICIPANTS';
+        throw err;
+      }
+      if (session.scheduled_at) {
+        await assertNoParticipantOverlap(client, [uid], session.scheduled_at, {
+          excludeConferenceId: id,
+        });
+      }
+      if (session.created_by || actorId) {
+        await client.query(
+          `INSERT INTO conference_participants (conference_id, user_id, role)
+           VALUES ($1, $2, 'host')
+           ON CONFLICT (conference_id, user_id) DO NOTHING`,
+          [id, session.created_by || actorId]
+        );
+      }
+      await client.query(
+        `INSERT INTO conference_participants (conference_id, user_id, role)
+         VALUES ($1, $2, 'participant')
+         ON CONFLICT (conference_id, user_id) DO NOTHING`,
+        [id, uid]
+      );
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch (_) { /* ignore */ }
+    throw error;
+  } finally {
+    client.release();
   }
-
-  await db.getQuery()(
-    `INSERT INTO conference_participants (conference_id, user_id, role)
-     VALUES ($1, $2, 'participant')
-     ON CONFLICT (conference_id, user_id) DO NOTHING`,
-    [id, uid]
-  );
 
   return listParticipants(id);
 }
@@ -362,6 +537,7 @@ async function removeParticipant(conferenceId, userId) {
   if (!session) {
     const err = new Error('Конференция не найдена');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
 
@@ -369,12 +545,14 @@ async function removeParticipant(conferenceId, userId) {
   if (uid === session.contact_user_id) {
     const err = new Error('Нельзя удалить основного участника (контакт конференции)');
     err.status = 400;
+    err.expose = true;
     err.code = 'PRIMARY_REQUIRED';
     throw err;
   }
   if (uid === session.created_by) {
     const err = new Error('Нельзя удалить host');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -445,11 +623,13 @@ async function upsertSessionForContact(contactUserId, payload = {}, actorId = nu
     if (!existingById || existingById.contact_user_id !== userId) {
       const err = new Error('Конференция не найдена');
       err.status = 404;
+      err.expose = true;
       throw err;
     }
     if (!['draft', 'scheduled'].includes(existingById.status)) {
       const err = new Error('Редактировать можно только черновик или запланированную конференцию');
       err.status = 400;
+      err.expose = true;
       throw err;
     }
     sessionId = sid;
@@ -497,11 +677,21 @@ async function upsertSessionForContact(contactUserId, payload = {}, actorId = nu
       if (Number.isNaN(dt.getTime())) {
         const err = new Error('Некорректная дата конференции');
         err.status = 400;
+        err.expose = true;
         throw err;
       }
       scheduledAt = dt.toISOString();
     }
   }
+  const previousScheduledAt = current.scheduled_at
+    ? new Date(current.scheduled_at).toISOString()
+    : null;
+  const scheduleEventKind = sessionId
+    && previousScheduledAt
+    && scheduledAt
+    && previousScheduledAt !== scheduledAt
+    ? 'rescheduled'
+    : 'invite';
 
   let status = current.status || 'draft';
   if (payload.status) {
@@ -509,6 +699,7 @@ async function upsertSessionForContact(contactUserId, payload = {}, actorId = nu
     if (!STATUSES.has(next)) {
       const err = new Error('Некорректный статус');
       err.status = 400;
+      err.expose = true;
       throw err;
     }
     status = next;
@@ -516,93 +707,116 @@ async function upsertSessionForContact(contactUserId, payload = {}, actorId = nu
     if (!scheduledAt || new Date(scheduledAt).getTime() <= Date.now()) {
       const err = new Error('Для планирования укажите дату в будущем');
       err.status = 400;
+      err.expose = true;
       throw err;
     }
-    status = 'scheduled';
+    // TZ_CALL_PEER_CONFIRM: CRM-бронь → pending_confirm; /book-call передаёт status:'scheduled'
+    status = payload.peer_confirm === true ? 'pending_confirm' : 'scheduled';
   } else if (payload.create_new) {
     status = 'draft';
   }
 
-  if (sessionId) {
-    await db.getQuery()(
-      `UPDATE conference_sessions SET
-         title = $2,
-         notes_encrypted = CASE WHEN $3::text IS NULL THEN NULL ELSE encrypt_text($3, $13) END,
-         presentation_outline_encrypted = CASE WHEN $4::text IS NULL THEN NULL ELSE encrypt_text($4, $13) END,
-         scheduled_at = $5,
-         notify_telegram = $6,
-         notify_email = $7,
-         guest_language = $8,
-         host_language = $9,
-         agent_voice = $10,
-         status = $11,
-         interpretation_enabled = $12,
-         updated_at = NOW()
-       WHERE id = $1`,
-      [
-        sessionId,
-        title,
-        notes,
-        presentationOutline,
-        scheduledAt,
-        notifyTelegram,
-        notifyEmail,
-        guestLanguage,
-        hostLanguage,
-        agentVoice,
-        status,
-        interpretationEnabled,
-        encryptionKey
-      ]
-    );
-  } else {
-    const hostId = actorId || null;
-    const { rows } = await db.getQuery()(
-      `INSERT INTO conference_sessions (
-         contact_user_id, created_by, title,
-         notes_encrypted, presentation_outline_encrypted,
-         scheduled_at, notify_telegram, notify_email,
-         guest_language, host_language, agent_voice,
-         interpretation_enabled, status
-       ) VALUES (
-         $1, $2, $3,
-         CASE WHEN $4::text IS NULL THEN NULL ELSE encrypt_text($4, $13) END,
-         CASE WHEN $5::text IS NULL THEN NULL ELSE encrypt_text($5, $13) END,
-         $6, $7, $8, $9, $10, $11, $12, $14
-       )
-       RETURNING id`,
-      [
-        userId,
-        hostId,
-        title,
-        notes,
-        presentationOutline,
-        scheduledAt,
-        notifyTelegram,
-        notifyEmail,
-        guestLanguage,
-        hostLanguage,
-        agentVoice,
-        interpretationEnabled,
-        encryptionKey,
-        status
-      ]
-    );
-    sessionId = rows[0].id;
-    if (hostId) {
-      await ensureParticipants(sessionId, hostId, userId);
+  const client = await getPool().connect();
+  try {
+    await client.query('BEGIN');
+    const hostId = actorId || current.created_by || null;
+    let involved = [hostId, userId];
+    if (sessionId) {
+      const { rows: participantRows } = await client.query(
+        `SELECT user_id FROM conference_participants WHERE conference_id = $1`,
+        [sessionId]
+      );
+      involved = [...involved, ...participantRows.map((row) => row.user_id)];
+    }
+    if (scheduledAt && OCCUPY_STATUSES.includes(status)) {
+      await assertNoParticipantOverlap(client, involved, scheduledAt, {
+        excludeConferenceId: sessionId,
+      });
+    }
+
+    if (sessionId) {
+      await client.query(
+        `UPDATE conference_sessions SET
+           title = $2,
+           notes_encrypted = CASE WHEN $3::text IS NULL THEN NULL ELSE encrypt_text($3, $13) END,
+           presentation_outline_encrypted = CASE WHEN $4::text IS NULL THEN NULL ELSE encrypt_text($4, $13) END,
+           scheduled_at = $5,
+           notify_telegram = $6,
+           notify_email = $7,
+           guest_language = $8,
+           host_language = $9,
+           agent_voice = $10,
+           status = $11,
+           interpretation_enabled = $12,
+           updated_at = NOW()
+         WHERE id = $1`,
+        [
+          sessionId,
+          title,
+          notes,
+          presentationOutline,
+          scheduledAt,
+          notifyTelegram,
+          notifyEmail,
+          guestLanguage,
+          hostLanguage,
+          agentVoice,
+          status,
+          interpretationEnabled,
+          encryptionKey
+        ]
+      );
     } else {
-      await db.getQuery()(
+      const { rows } = await client.query(
+        `INSERT INTO conference_sessions (
+           contact_user_id, created_by, title,
+           notes_encrypted, presentation_outline_encrypted,
+           scheduled_at, notify_telegram, notify_email,
+           guest_language, host_language, agent_voice,
+           interpretation_enabled, status
+         ) VALUES (
+           $1, $2, $3,
+           CASE WHEN $4::text IS NULL THEN NULL ELSE encrypt_text($4, $13) END,
+           CASE WHEN $5::text IS NULL THEN NULL ELSE encrypt_text($5, $13) END,
+           $6, $7, $8, $9, $10, $11, $12, $14
+         )
+         RETURNING id`,
+        [
+          userId,
+          hostId,
+          title,
+          notes,
+          presentationOutline,
+          scheduledAt,
+          notifyTelegram,
+          notifyEmail,
+          guestLanguage,
+          hostLanguage,
+          agentVoice,
+          interpretationEnabled,
+          encryptionKey,
+          status
+        ]
+      );
+      sessionId = rows[0].id;
+    }
+
+    if (hostId) {
+      await ensureParticipants(sessionId, hostId, userId, client);
+    } else {
+      await client.query(
         `INSERT INTO conference_participants (conference_id, user_id, role)
          VALUES ($1, $2, 'participant')
          ON CONFLICT (conference_id, user_id) DO NOTHING`,
         [sessionId, userId]
       );
     }
-  }
-
-  if (actorId) {
-    await ensureParticipants(sessionId, actorId, userId);
+    await client.query('COMMIT');
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch (_) { /* ignore */ }
+    throw error;
+  } finally {
+    client.release();
   }
 
   const session = await fetchSessionById(sessionId);
@@ -617,7 +831,8 @@ async function upsertSessionForContact(contactUserId, payload = {}, actorId = nu
         channels: {
           email: Boolean(notifyEmail && contact.email),
           telegram: Boolean(notifyTelegram && contact.telegram)
-        }
+        },
+        eventKind: scheduleEventKind,
       });
       notificationsQueued = Boolean(
         notificationResult?.emailed || notificationResult?.telegramSent
@@ -628,6 +843,25 @@ async function upsertSessionForContact(contactUserId, payload = {}, actorId = nu
         telegramSent: false,
         emailError: e.message || String(e)
       };
+    }
+  } else if (payload.schedule === true) {
+    try {
+      notificationResult = {
+        eventNotifications: await require('./chatEventNotifyService').notifyChatEvent({
+          eventKey: 'call_event',
+          recipientUserId: userId,
+          actorUserId: session.created_by,
+          conversationId: session.id,
+          sourceChannel: 'web',
+          redirect: '/personal-calls',
+          notificationKey: `conference:${session.id}:${scheduleEventKind}:${session.scheduled_at || 'now'}:user:${userId}`,
+          callLabel: scheduleEventKind === 'rescheduled' ? 'время звонка изменено' : 'звонок назначен',
+          occurredAt: session.scheduled_at || new Date().toISOString(),
+        }),
+      };
+      notificationsQueued = true;
+    } catch (e) {
+      notificationResult = { error: e.message || String(e) };
     }
   }
 
@@ -648,6 +882,7 @@ async function startSession(conferenceId, actorId = null) {
   if (!Number.isInteger(id) || id <= 0) {
     const err = new Error('Некорректный id конференции');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -655,13 +890,23 @@ async function startSession(conferenceId, actorId = null) {
   if (!session) {
     const err = new Error('Конференция не найдена');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
-  if (!['draft', 'scheduled', 'live'].includes(session.status)) {
+  if (session.status === 'pending_confirm') {
+    const err = new Error('Дождитесь подтверждения участником');
+    err.status = 400;
+    err.expose = true;
+    err.code = 'PENDING_CONFIRM';
+    throw err;
+  }
+  if (!STARTABLE_STATUSES.includes(session.status)) {
     const err = new Error('Нельзя подключиться к завершённой или отменённой конференции');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
+  await assertSessionStartWindow(session);
 
   if (session.status !== 'live') {
     await db.getQuery()(
@@ -695,6 +940,7 @@ async function endSession(conferenceId, actorId = null) {
   if (!Number.isInteger(id) || id <= 0) {
     const err = new Error('Некорректный id конференции');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -702,6 +948,7 @@ async function endSession(conferenceId, actorId = null) {
   if (!session) {
     const err = new Error('Конференция не найдена');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
   if (session.status === 'ended' || session.status === 'cancelled') {
@@ -729,6 +976,12 @@ async function endSession(conferenceId, actorId = null) {
     );
   }
 
+  try {
+    require('../wsHub').broadcastConferenceInvitesUpdate();
+  } catch {
+    /* optional */
+  }
+
   const updated = await fetchSessionById(id);
   const contact = await getContactIdentities(session.contact_user_id);
   return { session: updated, contact, analytics: updated.analytics || analytics };
@@ -748,6 +1001,7 @@ async function createMultiSession(userIdsRaw, payload = {}, actorId = null) {
   if (unique.length < 2 || unique.length > MAX_PARTICIPANTS) {
     const err = new Error(`Multi-конференция: выберите от 2 до ${MAX_PARTICIPANTS} registered участников`);
     err.status = 400;
+    err.expose = true;
     err.code = 'MULTI_COUNT';
     throw err;
   }
@@ -755,6 +1009,7 @@ async function createMultiSession(userIdsRaw, payload = {}, actorId = null) {
   if (actorId && unique.includes(Number(actorId))) {
     const err = new Error('Редактор (host) не должен быть в списке участников');
     err.status = 400;
+    err.expose = true;
     err.code = 'HOST_IN_PARTICIPANTS';
     throw err;
   }
@@ -778,56 +1033,76 @@ async function createMultiSession(userIdsRaw, payload = {}, actorId = null) {
     if (Number.isNaN(dt.getTime()) || dt.getTime() <= Date.now()) {
       const err = new Error('Для планирования укажите дату в будущем');
       err.status = 400;
+      err.expose = true;
       throw err;
     }
     scheduledAt = dt.toISOString();
-    status = payload.schedule === false ? 'draft' : 'scheduled';
+    if (payload.schedule === false) {
+      status = 'draft';
+    } else if (payload.peer_confirm === true) {
+      status = 'pending_confirm';
+    } else {
+      status = 'scheduled';
+    }
   }
 
-  const { rows } = await db.getQuery()(
-    `INSERT INTO conference_sessions (
-       contact_user_id, created_by, title,
-       notes_encrypted, presentation_outline_encrypted,
-       scheduled_at, notify_telegram, notify_email,
-       guest_language, host_language, agent_voice,
-       interpretation_enabled, status, is_multi
-     ) VALUES (
-       $1, $2, $3,
-       NULL, NULL,
-       $9, $6, $7,
-       $4, $5, NULL, $8, $10, true
-     )
-     RETURNING id`,
-    [
-      primaryId,
-      actorId || null,
-      title,
-      guestLanguage,
-      hostLanguage,
-      notifyTelegram,
-      notifyEmail,
-      interpretationEnabled,
-      scheduledAt,
-      status
-    ]
-  );
-
-  const conferenceId = rows[0].id;
-  if (actorId) {
-    await db.getQuery()(
-      `INSERT INTO conference_participants (conference_id, user_id, role)
-       VALUES ($1, $2, 'host')
-       ON CONFLICT (conference_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
-      [conferenceId, actorId]
+  const client = await getPool().connect();
+  let conferenceId;
+  try {
+    await client.query('BEGIN');
+    if (scheduledAt) {
+      await assertNoParticipantOverlap(client, [actorId, ...unique], scheduledAt);
+    }
+    const { rows } = await client.query(
+      `INSERT INTO conference_sessions (
+         contact_user_id, created_by, title,
+         notes_encrypted, presentation_outline_encrypted,
+         scheduled_at, notify_telegram, notify_email,
+         guest_language, host_language, agent_voice,
+         interpretation_enabled, status, is_multi
+       ) VALUES (
+         $1, $2, $3,
+         NULL, NULL,
+         $9, $6, $7,
+         $4, $5, NULL, $8, $10, true
+       )
+       RETURNING id`,
+      [
+        primaryId,
+        actorId || null,
+        title,
+        guestLanguage,
+        hostLanguage,
+        notifyTelegram,
+        notifyEmail,
+        interpretationEnabled,
+        scheduledAt,
+        status
+      ]
     );
-  }
-  for (const uid of unique) {
-    await db.getQuery()(
-      `INSERT INTO conference_participants (conference_id, user_id, role)
-       VALUES ($1, $2, 'participant')
-       ON CONFLICT (conference_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
-      [conferenceId, uid]
-    );
+    conferenceId = rows[0].id;
+    if (actorId) {
+      await client.query(
+        `INSERT INTO conference_participants (conference_id, user_id, role)
+         VALUES ($1, $2, 'host')
+         ON CONFLICT (conference_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
+        [conferenceId, actorId]
+      );
+    }
+    for (const uid of unique) {
+      await client.query(
+        `INSERT INTO conference_participants (conference_id, user_id, role)
+         VALUES ($1, $2, 'participant')
+         ON CONFLICT (conference_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
+        [conferenceId, uid]
+      );
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch (_) { /* ignore */ }
+    throw error;
+  } finally {
+    client.release();
   }
 
   const session = await fetchSessionById(conferenceId);
@@ -855,6 +1130,7 @@ async function listMultiSessionsForEditor(actorId, { limit = 30 } = {}) {
   if (!Number.isInteger(hostId) || hostId <= 0) {
     const err = new Error('Нужна авторизация редактора');
     err.status = 401;
+    err.expose = true;
     throw err;
   }
   const safeLimit = Math.min(Math.max(Number(limit) || 30, 1), 100);
@@ -892,6 +1168,7 @@ async function listHostedSessions(actorId, { limit = 40 } = {}) {
   if (!Number.isInteger(hostId) || hostId <= 0) {
     const err = new Error('Нужна авторизация');
     err.status = 401;
+    err.expose = true;
     throw err;
   }
   const safeLimit = Math.min(Math.max(Number(limit) || 40, 1), 100);
@@ -905,10 +1182,10 @@ async function listHostedSessions(actorId, { limit = 40 } = {}) {
             ELSE decrypt_text(s.presentation_outline_encrypted, $2) END AS presentation_outline
      FROM conference_sessions s
      WHERE s.created_by = $1
-       AND s.status IN ('draft', 'scheduled', 'live')
+       AND s.status = ANY($3::text[])
      ORDER BY COALESCE(s.scheduled_at, s.updated_at) ASC
-     LIMIT $3`,
-    [hostId, encryptionKey, safeLimit]
+     LIMIT $4`,
+    [hostId, encryptionKey, OCCUPY_STATUSES, safeLimit]
   );
 
   const sessions = [];
@@ -941,16 +1218,19 @@ async function updateSessionById(conferenceId, payload = {}, actorId = null) {
   if (!current) {
     const err = new Error('Конференция не найдена');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
   if (actorId && current.created_by && Number(current.created_by) !== Number(actorId)) {
     const err = new Error('Только создатель конференции может менять настройки');
     err.status = 403;
+    err.expose = true;
     throw err;
   }
   if (!['draft', 'scheduled'].includes(current.status)) {
     const err = new Error('Редактировать можно только черновик или запланированную конференцию');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -975,14 +1255,19 @@ async function listInvitesForUser(userId) {
      FROM conference_sessions s
      INNER JOIN conference_participants cp
        ON cp.conference_id = s.id AND cp.user_id = $1 AND cp.role = 'participant'
-     WHERE s.status IN ('draft', 'scheduled', 'live')
+     WHERE s.status = ANY($3::text[])
      ORDER BY s.updated_at DESC
      LIMIT 20`,
-    [uid, encryptionKey]
+    [uid, encryptionKey, UPCOMING_STATUSES]
   );
+  const hostNames = new Map();
+  for (const hostId of new Set(rows.map((row) => row.created_by).filter(Boolean))) {
+    hostNames.set(hostId, (await getContactIdentities(hostId)).name);
+  }
   return rows.map((row) => ({
     ...mapSessionRow(row),
-    host_id: row.created_by
+    host_id: row.created_by,
+    host_name: hostNames.get(row.created_by) || null
   }));
 }
 
@@ -1013,7 +1298,7 @@ async function listMyUpcomingCalls(userId, { limit = 50 } = {}) {
          )
        END AS my_role
      FROM conference_sessions s
-     WHERE s.status IN ('draft', 'scheduled', 'live')
+     WHERE s.status = ANY($4::text[])
        AND (
          s.created_by = $1
          OR EXISTS (
@@ -1022,10 +1307,14 @@ async function listMyUpcomingCalls(userId, { limit = 50 } = {}) {
          )
        )
      ORDER BY
-       CASE WHEN s.status = 'live' THEN 0 ELSE 1 END,
+       CASE
+         WHEN s.status = 'live' THEN 0
+         WHEN s.status = 'pending_confirm' THEN 1
+         ELSE 2
+       END,
        COALESCE(s.scheduled_at, s.updated_at) ASC
      LIMIT $3`,
-    [uid, encryptionKey, safeLimit]
+    [uid, encryptionKey, safeLimit, UPCOMING_STATUSES]
   );
 
   const calls = [];
@@ -1067,7 +1356,7 @@ async function countMyUpcomingCalls(userId) {
   const { rows } = await db.getQuery()(
     `SELECT COUNT(*)::int AS cnt
      FROM conference_sessions s
-     WHERE s.status IN ('draft', 'scheduled', 'live')
+     WHERE s.status = ANY($2::text[])
        AND (
          s.created_by = $1
          OR EXISTS (
@@ -1075,13 +1364,16 @@ async function countMyUpcomingCalls(userId) {
            WHERE cp.conference_id = s.id AND cp.user_id = $1
          )
        )`,
-    [uid]
+    [uid, UPCOMING_STATUSES]
   );
   return rows[0]?.cnt || 0;
 }
 
 /**
- * Слоты календаря для кнопки «Звонок»: часы организатора (системные booking_hours).
+ * Слоты календаря для кнопки «Звонок» (TZ_CALL_SYSTEM):
+ * 1:1 — окна peer (личная доступность, иначе система);
+ * мульти / solo — окна организатора (actor).
+ * Занятость: окна-владелец + остальные участники (чтобы не назначить поверх чужого звонка).
  */
 async function listCallCalendarSlots(actorId, { peerIds = [], from, to } = {}) {
   const hostId = await assertRegisteredUser(actorId);
@@ -1098,26 +1390,33 @@ async function listCallCalendarSlots(actorId, { peerIds = [], from, to } = {}) {
   if (!solo && peers.length > MAX_PARTICIPANTS) {
     const err = new Error(`Максимум ${MAX_PARTICIPANTS} участника`);
     err.status = 400;
+    err.expose = true;
     err.code = 'MULTI_COUNT';
     throw err;
   }
 
-  const settingsService = require('./voiceCallSettingsService');
-  const { normalizeBookingHours, slotRange } = require('./voiceCallSlotTime');
-  const settings = await settingsService.getSettings();
-  const hours = normalizeBookingHours(settings.booking_hours);
-  const slotMinutes = Number(settings.booking_slot_minutes) || 30;
+  const mode = solo ? 'solo' : peers.length === 1 ? 'one_to_one' : 'multi';
+  // 1:1 → peer; solo/мульти → организатор
+  const hoursOwnerId = mode === 'one_to_one' ? peers[0] : hostId;
+  const availability = await require('./userCallAvailabilityService').resolveAvailability(
+    hoursOwnerId,
+    { fallback: mode === 'one_to_one' ? 'open' : 'system' }
+  );
+  const { slotRange } = require('./voiceCallSlotTime');
+  const hours = availability.booking_hours;
+  const slotMinutes = availability.slot_minutes;
   const all = slotRange(
-    { ...settings, booking_hours: hours, booking_slot_minutes: slotMinutes },
+    { booking_hours: hours, booking_slot_minutes: slotMinutes },
     from,
     to
   );
 
   const involved = solo ? [hostId] : [hostId, ...peers];
   const { rows } = await db.getQuery()(
-    `SELECT DISTINCT s.scheduled_at
+    `SELECT DISTINCT s.scheduled_at,
+       s.scheduled_at + ($2::text || ' minutes')::interval AS occupied_until
      FROM conference_sessions s
-     WHERE s.status IN ('draft', 'scheduled', 'live')
+     WHERE s.status = ANY($3::text[])
        AND s.scheduled_at IS NOT NULL
        AND s.scheduled_at >= NOW()
        AND (
@@ -1128,18 +1427,31 @@ async function listCallCalendarSlots(actorId, { peerIds = [], from, to } = {}) {
            WHERE cp.conference_id = s.id AND cp.user_id = ANY($1::int[])
          )
        )`,
-    [involved]
+    [involved, String(slotMinutes), OCCUPY_STATUSES]
   );
-  const taken = new Set(rows.map((r) => new Date(r.scheduled_at).toISOString()));
+  const occupied = rows.map((row) => ({
+    starts_at: new Date(row.scheduled_at).toISOString(),
+    occupied_until: new Date(row.occupied_until).toISOString(),
+  }));
+  const free = all.filter((iso) => {
+    const start = new Date(iso).getTime();
+    const end = start + slotMinutes * 60 * 1000;
+    return !occupied.some((item) => (
+      new Date(item.starts_at).getTime() < end
+      && new Date(item.occupied_until).getTime() > start
+    ));
+  });
 
   return {
-    mode: solo ? 'solo' : peers.length === 1 ? 'one_to_one' : 'multi',
+    mode,
     peer_ids: peers,
+    hours_owner_id: hoursOwnerId,
+    availability_source: availability.source,
     slot_minutes: slotMinutes,
     time_zone: hours.timeZone,
     booking_hours: hours,
-    slots: all.filter((iso) => !taken.has(iso)).map((starts_at) => ({ starts_at })),
-    occupied: [...taken].map((starts_at) => ({ starts_at }))
+    slots: free.map((starts_at) => ({ starts_at })),
+    occupied
   };
 }
 
@@ -1160,20 +1472,24 @@ async function scheduleCallFromContacts(actorId, payload = {}) {
   if (!peers.length) {
     const err = new Error('Выберите хотя бы одного участника');
     err.status = 400;
+    err.expose = true;
     err.code = 'NO_PEERS';
     throw err;
   }
   if (peers.length > MAX_PARTICIPANTS) {
     const err = new Error(`Максимум ${MAX_PARTICIPANTS} участника`);
     err.status = 400;
+    err.expose = true;
     err.code = 'MULTI_COUNT';
     throw err;
   }
 
   const scheduledAt = payload.scheduled_at;
-  if (!scheduledAt) {
+  const startNow = payload.start_now === true;
+  if (!scheduledAt && (!startNow || peers.length !== 1)) {
     const err = new Error('Выберите слот в календаре');
     err.status = 400;
+    err.expose = true;
     err.code = 'SLOT_REQUIRED';
     throw err;
   }
@@ -1189,13 +1505,55 @@ async function scheduleCallFromContacts(actorId, payload = {}) {
       {
         create_new: true,
         title: title || 'Звонок 1:1',
-        scheduled_at: scheduledAt,
-        schedule: true,
+        scheduled_at: scheduledAt || null,
+        schedule: Boolean(scheduledAt),
+        peer_confirm: Boolean(scheduledAt),
         notify_email: payload.notify_email !== undefined ? Boolean(payload.notify_email) : true,
         notify_telegram: payload.notify_telegram !== undefined ? Boolean(payload.notify_telegram) : false
       },
       hostId
     );
+    if (startNow && !scheduledAt) {
+      const liveData = await startSession(data.session.id, hostId);
+      let notificationResult = null;
+      let notificationsQueued = false;
+      try {
+        const conferenceMagicLinkService = require('./conferenceMagicLinkService');
+        notificationResult = await conferenceMagicLinkService.sendMagicLinkNotifications(liveData.session.id, {
+          channels: {
+            email: Boolean(data.contact?.email),
+            telegram: Boolean(data.contact?.telegram)
+          },
+          userId: peerId
+        });
+        notificationsQueued = Boolean(
+          notificationResult?.emailed || notificationResult?.telegramSent
+        );
+      } catch (e) {
+        notificationResult = {
+          emailed: false,
+          telegramSent: false,
+          emailError: e.message || String(e)
+        };
+      }
+      // Время в календарях — момент старта; после письма, чтобы к «сейчас» не цеплялся .ics
+      await db.getQuery()(
+        `UPDATE conference_sessions SET scheduled_at = started_at
+         WHERE id = $1 AND scheduled_at IS NULL AND started_at IS NOT NULL`,
+        [liveData.session.id]
+      );
+      return {
+        kind: 'one_to_one',
+        start_now: true,
+        session: {
+          ...liveData.session,
+          scheduled_at: liveData.session.scheduled_at || liveData.session.started_at
+        },
+        contact: liveData.contact || data.contact,
+        notificationsQueued,
+        notificationResult
+      };
+    }
     return {
       kind: 'one_to_one',
       session: data.session,
@@ -1211,6 +1569,7 @@ async function scheduleCallFromContacts(actorId, payload = {}) {
       title: title || `Конференция (${peers.length})`,
       scheduled_at: scheduledAt,
       schedule: true,
+      peer_confirm: true,
       notify_email: payload.notify_email !== undefined ? Boolean(payload.notify_email) : true,
       notify_telegram: payload.notify_telegram !== undefined ? Boolean(payload.notify_telegram) : false,
       guest_language: payload.guest_language,
@@ -1233,6 +1592,7 @@ async function updateSessionLanguages(conferenceId, actorId, payload = {}) {
   if (!Number.isInteger(id) || id <= 0 || !Number.isInteger(uid) || uid <= 0) {
     const err = new Error('Некорректный запрос');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -1240,11 +1600,13 @@ async function updateSessionLanguages(conferenceId, actorId, payload = {}) {
   if (!session) {
     const err = new Error('Конференция не найдена');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
   if (!['draft', 'scheduled', 'live'].includes(session.status)) {
     const err = new Error('Язык можно менять только в активной или запланированной конференции');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -1263,6 +1625,7 @@ async function updateSessionLanguages(conferenceId, actorId, payload = {}) {
     if (!isPrimary && !isHost) {
       const err = new Error('Язык клиента может менять только основной участник или host');
       err.status = 403;
+      err.expose = true;
       throw err;
     }
     guestLanguage = normalizeLanguage(payload.guest_language, session.guest_language || 'en');
@@ -1271,6 +1634,7 @@ async function updateSessionLanguages(conferenceId, actorId, payload = {}) {
     if (!isHost) {
       const err = new Error('Язык редактора может менять только host');
       err.status = 403;
+      err.expose = true;
       throw err;
     }
     hostLanguage = normalizeLanguage(payload.host_language, session.host_language || 'ru');
@@ -1279,6 +1643,7 @@ async function updateSessionLanguages(conferenceId, actorId, payload = {}) {
   if (payload.guest_language === undefined && payload.host_language === undefined) {
     const err = new Error('Укажите guest_language и/или host_language');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -1299,18 +1664,206 @@ async function getSession(conferenceId) {
   if (!Number.isInteger(id) || id <= 0) {
     const err = new Error('Некорректный id конференции');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   const session = await fetchSessionById(id);
   if (!session) {
     const err = new Error('Конференция не найдена');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
   const contact = await getContactIdentities(session.contact_user_id);
   return {
     session,
     contact
+  };
+}
+
+async function assertPeerParticipant(session, actorId) {
+  const uid = Number(actorId);
+  const hostId = Number(session.created_by);
+  if (!Number.isInteger(uid) || uid <= 0) {
+    const err = new Error('Требуется аутентификация');
+    err.status = 401;
+    err.expose = true;
+    throw err;
+  }
+  if (uid === hostId) {
+    const err = new Error('Организатор не подтверждает свой запрос этим действием');
+    err.status = 403;
+    err.expose = true;
+    err.code = 'HOST_NOT_PEER';
+    throw err;
+  }
+  const { rows } = await db.getQuery()(
+    `SELECT 1 FROM conference_participants
+     WHERE conference_id = $1 AND user_id = $2 AND role = 'participant'
+     LIMIT 1`,
+    [session.id, uid]
+  );
+  const isPrimaryContact = Number(session.contact_user_id) === uid;
+  if (!rows.length && !isPrimaryContact) {
+    const err = new Error('Только участник может принять или отклонить звонок');
+    err.status = 403;
+    err.expose = true;
+    err.code = 'NOT_PEER';
+    throw err;
+  }
+  return uid;
+}
+
+/**
+ * Peer accept: pending_confirm → scheduled (мульти — достаточно одного peer).
+ */
+async function acceptCallByPeer(conferenceId, actorId) {
+  const session = await fetchSessionById(conferenceId);
+  if (!session) {
+    const err = new Error('Конференция не найдена');
+    err.status = 404;
+    err.expose = true;
+    throw err;
+  }
+  await assertPeerParticipant(session, actorId);
+  if (session.status !== 'pending_confirm') {
+    const err = new Error(
+      session.status === 'scheduled'
+        ? 'Звонок уже подтверждён'
+        : 'Нельзя подтвердить звонок в текущем статусе'
+    );
+    err.status = 400;
+    err.expose = true;
+    err.code = 'NOT_PENDING';
+    throw err;
+  }
+  await db.getQuery()(
+    `UPDATE conference_sessions
+     SET status = 'scheduled', updated_at = NOW()
+     WHERE id = $1 AND status = 'pending_confirm'`,
+    [session.id]
+  );
+  const updated = await fetchSessionById(session.id);
+  let notify = null;
+  try {
+    notify = await require('./conferenceMagicLinkService').notifyCallAccepted(
+      session.id,
+      actorId
+    );
+  } catch (e) {
+    const logger = require('../utils/logger');
+    logger.error('[conference] accept notify ics:', e);
+  }
+  return {
+    session: updated,
+    contact: await getContactIdentities(session.contact_user_id),
+    notify
+  };
+}
+
+/**
+ * Peer decline: pending_confirm|scheduled → cancelled + уведомления.
+ */
+async function declineCallByPeer(conferenceId, actorId, { reason = null } = {}) {
+  const session = await fetchSessionById(conferenceId);
+  if (!session) {
+    const err = new Error('Конференция не найдена');
+    err.status = 404;
+    err.expose = true;
+    throw err;
+  }
+  const peerId = await assertPeerParticipant(session, actorId);
+  if (!['pending_confirm', 'scheduled'].includes(session.status)) {
+    const err = new Error('Нельзя отклонить звонок в текущем статусе');
+    err.status = 400;
+    err.expose = true;
+    err.code = 'NOT_DECLINABLE';
+    throw err;
+  }
+  await db.getQuery()(
+    `UPDATE conference_sessions
+     SET status = 'cancelled', updated_at = NOW()
+     WHERE id = $1 AND status = ANY($2::text[])`,
+    [session.id, ['pending_confirm', 'scheduled']]
+  );
+  const updated = await fetchSessionById(session.id);
+  let notify = null;
+  try {
+    notify = await require('./conferenceMagicLinkService').notifyCallDeclined(
+      session.id,
+      peerId,
+      { reason }
+    );
+  } catch (e) {
+    const logger = require('../utils/logger');
+    logger.error('[conference] decline notify:', e);
+  }
+  return {
+    session: updated,
+    contact: await getContactIdentities(session.contact_user_id),
+    notify
+  };
+}
+
+/**
+ * Host cancel: draft|pending_confirm|scheduled → cancelled + уведомления участникам.
+ */
+async function cancelCallByHost(conferenceId, actorId, { reason = null } = {}) {
+  const session = await fetchSessionById(conferenceId);
+  if (!session) {
+    const err = new Error('Конференция не найдена');
+    err.status = 404;
+    err.expose = true;
+    throw err;
+  }
+  const uid = Number(actorId);
+  if (!Number.isInteger(uid) || uid <= 0) {
+    const err = new Error('Требуется аутентификация');
+    err.status = 401;
+    err.expose = true;
+    throw err;
+  }
+  if (Number(session.created_by) !== uid) {
+    const err = new Error('Только организатор может отменить звонок');
+    err.status = 403;
+    err.expose = true;
+    err.code = 'NOT_HOST';
+    throw err;
+  }
+  const cancellable = ['draft', 'pending_confirm', 'scheduled'];
+  if (!cancellable.includes(session.status)) {
+    const err = new Error(
+      session.status === 'live'
+        ? 'Эфир уже идёт — завершите звонок, а не отменяйте'
+        : 'Нельзя отменить звонок в текущем статусе'
+    );
+    err.status = 400;
+    err.expose = true;
+    err.code = 'NOT_CANCELLABLE';
+    throw err;
+  }
+  await db.getQuery()(
+    `UPDATE conference_sessions
+     SET status = 'cancelled', updated_at = NOW()
+     WHERE id = $1 AND status = ANY($2::text[])`,
+    [session.id, cancellable]
+  );
+  const updated = await fetchSessionById(session.id);
+  let notify = null;
+  try {
+    notify = await require('./conferenceMagicLinkService').notifyCallCancelledByHost(
+      session.id,
+      uid,
+      { reason }
+    );
+  } catch (e) {
+    const logger = require('../utils/logger');
+    logger.error('[conference] host cancel notify:', e);
+  }
+  return {
+    session: updated,
+    contact: await getContactIdentities(session.contact_user_id),
+    notify
   };
 }
 
@@ -1339,6 +1892,18 @@ module.exports = {
   countMyUpcomingCalls,
   listCallCalendarSlots,
   scheduleCallFromContacts,
+  acceptCallByPeer,
+  declineCallByPeer,
+  cancelCallByHost,
+  getScheduleSlotMinutes,
+  getSessionStartWindow,
+  assertSessionStartWindow,
+  canStartSessionNow,
+  lockScheduleParticipants,
+  assertNoParticipantOverlap,
   MAX_PARTICIPANTS,
-  STATUSES
+  STATUSES,
+  OCCUPY_STATUSES,
+  UPCOMING_STATUSES,
+  STARTABLE_STATUSES
 };

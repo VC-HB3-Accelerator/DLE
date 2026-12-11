@@ -497,7 +497,7 @@ router.post('/is-module-active', async (req, res) => {
     console.error('[DLE Modules] Ошибка при проверке активности модуля:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при проверке активности модуля: ' + error.message
+      error: 'Ошибка при проверке активности модуля'
     });
   }
 });
@@ -528,7 +528,7 @@ router.get('/deployed/:dleAddress', async (req, res) => {
     console.error('[DLE Modules] Ошибка при получении информации о модулях:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении информации о модулях: ' + error.message
+      error: 'Ошибка при получении информации о модулях'
     });
   }
 });
@@ -572,92 +572,8 @@ router.post('/get-module-address', async (req, res) => {
     console.error('[DLE Modules] Ошибка при получении адреса модуля:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении адреса модуля: ' + error.message
+      error: 'Ошибка при получении адреса модуля'
     });
-  }
-});
-
-// Подготовить транзакции инициализации модулей для подписи в кошельке (во всех сетях)
-router.post('/prepare-initialize-modules-all-networks', async (req, res) => {
-  try {
-    const { dleAddress } = req.body;
-    if (!dleAddress) {
-      return res.status(400).json({ success: false, error: 'Адрес DLE обязателен' });
-    }
-
-    // Получаем поддерживаемые сети из контракта
-    const supportedNetworks = await getSupportedNetworksFromDLE(dleAddress);
-    if (supportedNetworks.length === 0) {
-      return res.status(400).json({ success: false, error: 'Не найдены поддерживаемые сети для DLE' });
-    }
-
-    // Модули инициализируются только через governance предложения
-
-    // Module IDs - используем константы
-    const moduleIds = MODULE_TYPE_TO_ID;
-
-    const results = [];
-    for (const network of supportedNetworks) {
-      try {
-        // Получаем RPC URL из базы данных
-        const rpcUrl = await rpcProviderService.getRpcUrlByChainId(network.chainId);
-        if (!rpcUrl) {
-          console.warn(`[DLE Modules] RPC URL не найден для chainId ${network.chainId}`);
-          continue;
-        }
-        const provider = new ethers.JsonRpcProvider(await rpcProviderService.getRpcUrlByChainId(chainId));
-        const dle = new ethers.Contract(
-          dleAddress,
-          [
-            'function getModuleAddress(bytes32 _moduleId) external view returns (address)',
-          ],
-          provider
-        );
-
-        // Модули теперь инициализируются только через governance
-        const already = false;
-        const treasuryAddress = await slotAddr(dle, 'treasury');
-        const timelockAddress = await slotAddr(dle, 'timelock');
-        const readerAddress = await slotAddr(dle, 'reader');
-
-        if (
-          treasuryAddress === '0x0000000000000000000000000000000000000000' ||
-          timelockAddress === '0x0000000000000000000000000000000000000000' ||
-          readerAddress === '0x0000000000000000000000000000000000000000'
-        ) {
-          results.push({
-            chainId: network.chainId,
-            networkName: network.networkName,
-            status: 'modules_not_deployed',
-            message: 'Не все модули задеплоены'
-          });
-          continue;
-        }
-
-        // Модули инициализируются через governance предложения, а не напрямую
-        const data = null;
-
-        results.push({
-          chainId: network.chainId,
-          networkName: network.networkName,
-          status: already ? 'already_initialized' : 'ready',
-          to: dleAddress,
-          data
-        });
-      } catch (e) {
-        results.push({
-          chainId: network.chainId,
-          networkName: network.networkName,
-          status: 'error',
-          message: e.message
-        });
-      }
-    }
-
-    return res.json({ success: true, data: { results } });
-  } catch (error) {
-    console.error('[DLE Modules] Ошибка подготовки инициализации:', error);
-    res.status(500).json({ success: false, error: 'Ошибка подготовки инициализации: ' + error.message });
   }
 });
 
@@ -746,7 +662,7 @@ router.post('/prepare-deploy-module-all-networks', async (req, res) => {
     return res.json({ success: true, data: { results } });
   } catch (error) {
     console.error('[DLE Modules] Ошибка подготовки деплоя модуля:', error);
-    res.status(500).json({ success: false, error: 'Ошибка подготовки деплоя модуля: ' + error.message });
+    res.status(500).json({ success: false, error: 'Ошибка подготовки деплоя модуля' });
   }
 });
 
@@ -998,7 +914,7 @@ router.post('/get-all-modules', async (req, res) => {
     console.error('[DLE Modules] Ошибка при получении всех модулей:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении всех модулей: ' + error.message,
+      error: 'Ошибка при получении всех модулей',
     });
   }
 });
@@ -1155,7 +1071,7 @@ router.post('/get-treasury-holdings', async (req, res) => {
     console.error('[DLE Modules] get-treasury-holdings:', error);
     res.status(500).json({
       success: false,
-      error: error.message || 'Ошибка чтения казны',
+      error: 'Ошибка чтения казны',
     });
   }
 });
@@ -1202,7 +1118,7 @@ router.post('/get-deployment-id', async (req, res) => {
     console.error('[DLE Modules] Ошибка при получении deploymentId:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении deploymentId: ' + error.message
+      error: 'Ошибка при получении deploymentId'
     });
   }
 });
@@ -1516,118 +1432,6 @@ function getModuleDescription(moduleType) {
   return moduleDescriptions[moduleType] || "Описание не найдено";
 }
 
-// Верификация модуля на Etherscan
-router.post('/verify-module', async (req, res) => {
-  try {
-    const { dleAddress, moduleId, moduleAddress, moduleName } = req.body;
-    
-    if (!dleAddress || !moduleId || !moduleAddress || !moduleName) {
-      return res.status(400).json({
-        success: false,
-        error: 'Все параметры обязательны: dleAddress, moduleId, moduleAddress, moduleName'
-      });
-    }
-
-    console.log(`[DLE Modules] Верификация модуля ${moduleName} по адресу ${moduleAddress}`);
-
-    // Получаем API ключ Etherscan из секретов
-    const { getSecret } = require('../services/secretStore');
-    let apiKey = await getSecret('ETHERSCAN_V2_API_KEY');
-    
-    if (!apiKey) {
-      return res.status(500).json({
-        success: false,
-        error: 'API ключ Etherscan не найден в секретах'
-      });
-    }
-
-    // Получаем chainId из параметров запроса
-    const { chainId } = req.body;
-    
-    if (!chainId) {
-      return res.status(400).json({
-        success: false,
-        error: 'chainId обязателен для верификации'
-      });
-    }
-    
-    // Определяем имя контракта на основе moduleId
-    let contractName;
-    if (moduleId === "0x7472656173757279000000000000000000000000000000000000000000000000") {
-      contractName = "TreasuryModule";
-    } else if (moduleId === "0x74696d656c6f636b000000000000000000000000000000000000000000000000") {
-      contractName = "TimelockModule";
-    } else if (moduleId === "0x7265616465720000000000000000000000000000000000000000000000000000") {
-      contractName = "DLEReader";
-    } else {
-      contractName = "UnknownModule";
-    }
-
-    console.log(`[DLE Modules] Верификация ${contractName} на Etherscan...`);
-
-    // ContractVerificationService удален - используем Hardhat verify
-    
-    // Получаем RPC URL для Sepolia
-    const rpcProviderService = require('../services/rpcProviderService');
-    const rpcUrl = await rpcProviderService.getRpcUrlByChainId(chainId);
-    
-    if (!rpcUrl) {
-      return res.status(500).json({
-        success: false,
-        error: 'RPC URL для Sepolia не найден'
-      });
-    }
-
-    // Получаем ABI и bytecode для модуля
-    const { ethers } = require('ethers');
-    const provider = new ethers.JsonRpcProvider(await rpcProviderService.getRpcUrlByChainId(chainId));
-
-    // Получаем код контракта для проверки существования
-    const code = await provider.getCode(moduleAddress);
-    
-    if (code === '0x') {
-      return res.status(400).json({
-        success: false,
-        error: 'По указанному адресу нет контракта'
-      });
-    }
-
-    // Создаем стандартный JSON input для компиляции
-    const standardJsonInput = await createStandardJsonInput(contractName, moduleAddress, dleAddress, chainId);
-
-    // Отправляем верификацию на Etherscan
-    const verificationResult = await etherscanV2.submitVerification({
-      chainId: chainId,
-      contractAddress: moduleAddress,
-      contractName: `${contractName}.sol:${contractName}`, // Формат: filename.sol:contractname
-      compilerVersion: "v0.8.20+commit.a1b79de6", // Версия компилятора (точно как в основном контракте)
-      standardJsonInput: standardJsonInput.standardJsonInput,
-      constructorArgsHex: standardJsonInput.constructorArgsHex,
-      apiKey: apiKey
-    });
-
-    console.log(`[DLE Modules] Результат верификации:`, verificationResult);
-
-    res.json({
-      success: true,
-      data: {
-        message: `Модуль ${moduleName} успешно верифицирован`,
-        verificationResult: verificationResult,
-        contractName: contractName,
-        moduleAddress: moduleAddress
-      }
-    });
-
-  } catch (error) {
-    console.error('[DLE Modules] Ошибка верификации модуля:', error);
-    
-    res.status(500).json({
-      success: false,
-      error: 'Ошибка верификации модуля: ' + error.message
-    });
-  }
-});
-
 // Получить информацию о поддерживаемых сетях
 router.post('/get-networks-info', async (req, res) => {
   try {
@@ -1657,98 +1461,7 @@ router.post('/get-networks-info', async (req, res) => {
     console.error('[DLE Modules] Ошибка при получении информации о сетях:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении информации о сетях: ' + error.message
-    });
-  }
-});
-
-// Проверить статус инициализации модулей
-router.post('/check-modules-status', async (req, res) => {
-  try {
-    const { dleAddress } = req.body;
-    
-    if (!dleAddress) {
-      return res.status(400).json({
-        success: false,
-        error: 'Адрес DLE обязателен'
-      });
-    }
-
-    console.log(`[DLE Modules] Проверка статуса модулей для DLE: ${dleAddress}`);
-
-    // Получаем поддерживаемые сети
-    const supportedNetworks = await getSupportedNetworksFromDLE(dleAddress);
-    
-    if (supportedNetworks.length === 0) {
-      return res.json({
-        success: true,
-        data: {
-          requiresGovernance: true,
-          initializer: null,
-          modules: [],
-          networks: []
-        }
-      });
-    }
-
-    // Проверяем первую доступную сеть
-    const network = supportedNetworks[0];
-    const rpcUrl = await rpcProviderService.getRpcUrlByChainId(network.chainId);
-    if (!rpcUrl) {
-      return res.status(400).json({ success: false, message: `RPC URL не найден для chainId ${network.chainId}` });
-    }
-    const provider = new ethers.JsonRpcProvider(await rpcProviderService.getRpcUrlByChainId(chainId));
-    
-    const dleAbi = [
-      "function initializer() external view returns (address)",
-      "function isModuleActive(bytes32 _moduleId) external view returns (bool)",
-      "function getModuleAddress(bytes32 _moduleId) external view returns (address)"
-    ];
-
-    const dle = new ethers.Contract(dleAddress, dleAbi, provider);
-
-    // Модули инициализируются только через governance
-    const initializer = await dle.initializer();
-
-    // Проверяем модули
-    const moduleIds = MODULE_TYPE_TO_ID;
-
-    const modules = [];
-    for (const name of Object.keys(moduleIds)) {
-      try {
-        const slot = await readSlot(dle, name);
-        modules.push({
-          name: name.toUpperCase(),
-          moduleId: slot.moduleId,
-          isActive: slot.isActive,
-          address: slot.moduleAddress
-        });
-      } catch (error) {
-        modules.push({
-          name: name.toUpperCase(),
-          moduleId: moduleIds[name],
-          isActive: false,
-          address: null,
-          error: error.message
-        });
-      }
-    }
-
-    res.json({
-      success: true,
-      data: {
-        requiresGovernance: true,
-        initializer: initializer,
-        modules: modules,
-        networks: supportedNetworks
-      }
-    });
-
-  } catch (error) {
-    console.error('[DLE Modules] Ошибка при проверке статуса модулей:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Ошибка при проверке статуса модулей: ' + error.message
+      error: 'Ошибка при получении информации о сетях'
     });
   }
 });
@@ -1918,7 +1631,7 @@ router.post('/initialize-modules-all-networks', requireAuth, requirePermission(P
           console.warn(`[DLE Modules] RPC URL не найден для chainId ${network.chainId}`);
           continue;
         }
-        const provider = new ethers.JsonRpcProvider(await rpcProviderService.getRpcUrlByChainId(chainId));
+        const provider = new ethers.JsonRpcProvider(rpcUrl);
         const wallet = new ethers.Wallet(privateKey, provider);
         const dle = new ethers.Contract(dleAddress, dleAbi, wallet);
 
@@ -2046,7 +1759,7 @@ router.post('/verify-modules-all-networks', requireAuth, requirePermission(PERMI
           console.warn(`[DLE Modules] RPC URL не найден для chainId ${network.chainId}`);
           continue;
         }
-        const provider = new ethers.JsonRpcProvider(await rpcProviderService.getRpcUrlByChainId(chainId));
+        const provider = new ethers.JsonRpcProvider(rpcUrl);
         const dle = new ethers.Contract(dleAddress, dleAbi, provider);
 
         for (const [moduleKey, moduleId] of Object.entries(moduleIds)) {
@@ -2298,7 +2011,7 @@ router.post('/check-dle-deployment-status', async (req, res) => {
     console.error('[DLE Modules] Ошибка проверки статуса деплоя DLE:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка проверки статуса деплоя DLE: ' + error.message
+      error: 'Ошибка проверки статуса деплоя DLE'
     });
   }
 });
@@ -2429,7 +2142,7 @@ router.post('/check-module-deployment-status', async (req, res) => {
     console.error('[DLE Modules] Ошибка проверки статуса деплоя модуля:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка проверки статуса деплоя модуля: ' + error.message
+      error: 'Ошибка проверки статуса деплоя модуля'
     });
   }
 });
@@ -3380,7 +3093,7 @@ router.post('/final-deployment-check', async (req, res) => {
     console.error('[DLE Modules] Ошибка финальной проверки:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка финальной проверки: ' + error.message
+      error: 'Ошибка финальной проверки'
     });
   }
 });
@@ -3414,229 +3127,11 @@ router.post('/get-deployment-status', async (req, res) => {
       }
     });
 
-    // Проверяем статус каждого компонента
-    const stages = [
-      { name: 'deploy_dle', description: 'Деплой DLE контракта' },
-      { name: 'verify_dle', description: 'Верификация DLE контракта' },
-      { name: 'deploy_treasury', description: 'Деплой TreasuryModule' },
-      { name: 'verify_treasury', description: 'Верификация TreasuryModule' },
-      { name: 'initialize_treasury', description: 'Инициализация TreasuryModule' },
-      { name: 'deploy_timelock', description: 'Деплой TimelockModule' },
-      { name: 'verify_timelock', description: 'Верификация TimelockModule' },
-      { name: 'initialize_timelock', description: 'Инициализация TimelockModule' },
-      { name: 'deploy_reader', description: 'Деплой DLEReader' },
-      { name: 'verify_reader', description: 'Верификация DLEReader' },
-      { name: 'initialize_reader', description: 'Инициализация DLEReader' },
-      { name: 'final_initialization', description: 'Финальная инициализация всех модулей' }
-    ];
-
-    const completedStages = [];
-    const failedStages = [];
-    let currentStage = null;
-    let progress = 0;
-
-    // Проверяем DLE контракт
-    let dleDeployed = false;
-    let dleVerified = false;
-    
-    try {
-      const result = await executeWithRetries(
-        async () => {
-          const rpcUrl = await rpcProviderService.getRpcUrlByChainId(supportedNetworks[0].chainId);
-          const provider = new ethers.JsonRpcProvider(await rpcProviderService.getRpcUrlByChainId(chainId));
-          const dleCode = await provider.getCode(dleAddress);
-          return dleCode !== '0x';
-        },
-        'Проверка деплоя DLE контракта',
-        3,
-        30000
-      );
-      
-      dleDeployed = result;
-      
-      if (dleDeployed) {
-        completedStages.push('deploy_dle');
-        progress += 8.33; // 1/12 этапов
-        
-        // Проверяем верификацию (упрощенно - если контракт работает, считаем верифицированным)
-        try {
-          const verificationResult = await executeWithRetries(
-            async () => {
-              const rpcUrl = await rpcProviderService.getRpcUrlByChainId(supportedNetworks[0].chainId);
-              const provider = new ethers.JsonRpcProvider(await rpcProviderService.getRpcUrlByChainId(chainId));
-              // Простая проверка - если код контракта не пустой, считаем верифицированным
-              const code = await provider.getCode(dleAddress);
-              return code !== '0x' && code.length > 2;
-            },
-            'Проверка верификации DLE контракта',
-            3,
-            30000
-          );
-          
-          dleVerified = verificationResult;
-          if (dleVerified) {
-            completedStages.push('verify_dle');
-            progress += 8.33;
-          }
-        } catch (error) {
-          failedStages.push('verify_dle');
-        }
-      } else {
-        currentStage = 'deploy_dle';
-      }
-    } catch (error) {
-      failedStages.push('deploy_dle');
-      currentStage = 'deploy_dle';
-    }
-
-    // Если DLE не задеплоен, останавливаемся здесь
-    if (!dleDeployed) {
-      return res.json({
-        success: true,
-        data: {
-          status: 'in_progress',
-          currentStage: 'deploy_dle',
-          completedStages: [],
-          failedStages: failedStages,
-          progress: 0,
-          canShowCards: false,
-          errors: ['DLE контракт не задеплоен'],
-          nextAction: 'deploy_dle'
-        }
-      });
-    }
-
-    // Проверяем модули
-    const moduleIds = MODULE_TYPE_TO_ID;
-
-    const moduleStages = [
-      { type: 'treasury', stages: ['deploy_treasury', 'verify_treasury', 'initialize_treasury'] },
-      { type: 'timelock', stages: ['deploy_timelock', 'verify_timelock', 'initialize_timelock'] },
-      { type: 'reader', stages: ['deploy_reader', 'verify_reader', 'initialize_reader'] }
-    ];
-
-    for (const moduleGroup of moduleStages) {
-      try {
-        const result = await executeWithRetries(
-          async () => {
-            const rpcUrl = await rpcProviderService.getRpcUrlByChainId(supportedNetworks[0].chainId);
-            const provider = new ethers.JsonRpcProvider(await rpcProviderService.getRpcUrlByChainId(chainId));
-            const dle = new ethers.Contract(dleAddress, [
-              "function getModuleAddress(bytes32 _moduleId) external view returns (address)",
-              "function isModuleActive(bytes32 _moduleId) external view returns (bool)"
-            ], provider);
-
-            const moduleAddress = await slotAddr(dle, moduleGroup.type);
-            const isActive = (await readSlot(dle, moduleGroup.type)).isActive;
-
-            return { moduleAddress, isActive };
-          },
-          `Проверка модуля ${moduleGroup.type}`,
-          3,
-          30000
-        );
-
-        const { moduleAddress, isActive } = result;
-
-        if (moduleAddress !== "0x0000000000000000000000000000000000000000") {
-          completedStages.push(moduleGroup.stages[0]); // deploy
-          progress += 8.33;
-          
-          // Проверяем верификацию (упрощенно)
-          try {
-            const verificationResult = await executeWithRetries(
-              async () => {
-                const rpcUrl = await rpcProviderService.getRpcUrlByChainId(supportedNetworks[0].chainId);
-                const provider = new ethers.JsonRpcProvider(await rpcProviderService.getRpcUrlByChainId(chainId));
-                const moduleCode = await provider.getCode(moduleAddress);
-                return moduleCode !== '0x';
-              },
-              `Проверка верификации модуля ${moduleGroup.type}`,
-              3,
-              30000
-            );
-            
-            if (verificationResult) {
-              completedStages.push(moduleGroup.stages[1]); // verify
-              progress += 8.33;
-            } else {
-              failedStages.push(moduleGroup.stages[1]);
-            }
-          } catch (error) {
-            failedStages.push(moduleGroup.stages[1]);
-          }
-
-          // Проверяем инициализацию
-          if (isActive) {
-            completedStages.push(moduleGroup.stages[2]); // initialize
-            progress += 8.33;
-          } else {
-            if (!currentStage) currentStage = moduleGroup.stages[2];
-          }
-        } else {
-          if (!currentStage) currentStage = moduleGroup.stages[0];
-        }
-      } catch (error) {
-        if (!currentStage) currentStage = moduleGroup.stages[0];
-      }
-    }
-
-    // Проверяем финальную инициализацию
-    try {
-      const result = await executeWithRetries(
-        async () => {
-          const rpcUrl = await rpcProviderService.getRpcUrlByChainId(supportedNetworks[0].chainId);
-          const provider = new ethers.JsonRpcProvider(await rpcProviderService.getRpcUrlByChainId(chainId));
-          const dle = new ethers.Contract(dleAddress, [
-          ], provider);
-          
-          // Модули инициализируются только через governance
-          return false;
-        },
-        'Проверка финальной инициализации модулей',
-        3,
-        30000
-      );
-      
-      if (result) {
-        completedStages.push('final_initialization');
-        progress += 8.33;
-      } else {
-        if (!currentStage) currentStage = 'final_initialization';
-      }
-    } catch (error) {
-      if (!currentStage) currentStage = 'final_initialization';
-    }
-
-    // Определяем общий статус
-    let status = 'in_progress';
-    if (progress >= 100) {
-      status = 'completed';
-      currentStage = null;
-    } else if (failedStages.length > 0 && completedStages.length === 0) {
-      status = 'failed';
-    }
-
-    res.json({
-      success: true,
-      data: {
-        status: status,
-        currentStage: currentStage,
-        completedStages: completedStages,
-        failedStages: failedStages,
-        progress: Math.round(progress),
-        canShowCards: status === 'completed',
-        errors: failedStages.length > 0 ? [`Ошибки в этапах: ${failedStages.join(', ')}`] : [],
-        nextAction: status === 'completed' ? 'none' : 
-                   status === 'failed' ? 'restart_deployment' : 'continue_deployment'
-      }
-    });
-
   } catch (error) {
     console.error('[DLE Modules] Ошибка получения статуса деплоя:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка получения статуса деплоя: ' + error.message
+      error: 'Ошибка получения статуса деплоя'
     });
   }
 });
@@ -3743,7 +3238,7 @@ router.post('/get-module-operations', async (req, res) => {
     console.error('[DLE Modules] Ошибка при получении операций модулей:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении операций модулей: ' + error.message
+      error: 'Ошибка при получении операций модулей'
     });
   }
 });
@@ -3790,7 +3285,7 @@ router.post('/get-module-specific-operations', async (req, res) => {
     console.error('[DLE Modules] Ошибка при получении операций конкретного модуля:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении операций конкретного модуля: ' + error.message
+      error: 'Ошибка при получении операций конкретного модуля'
     });
   }
 });
@@ -3833,7 +3328,7 @@ router.post('/get-module-interface', async (req, res) => {
     console.error('[DLE Modules] Ошибка при получении интерфейса модуля:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении интерфейса модуля: ' + error.message
+      error: 'Ошибка при получении интерфейса модуля'
     });
   }
 });
@@ -3871,7 +3366,7 @@ router.post('/get-module-available-functions', async (req, res) => {
     console.error('[DLE Modules] Ошибка при получении доступных функций модуля:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении доступных функций модуля: ' + error.message
+      error: 'Ошибка при получении доступных функций модуля'
     });
   }
 });
@@ -3906,7 +3401,7 @@ router.post('/get-module-function-parameters', async (req, res) => {
     console.error('[DLE Modules] Ошибка при получении параметров функции модуля:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении параметров функции модуля: ' + error.message
+      error: 'Ошибка при получении параметров функции модуля'
     });
   }
 });
@@ -3962,7 +3457,7 @@ router.post('/create-module-operation-proposal', async (req, res) => {
     console.error('[DLE Modules] Ошибка при создании предложения для операции модуля:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при создании предложения для операции модуля: ' + error.message
+      error: 'Ошибка при создании предложения для операции модуля'
     });
   }
 });
@@ -3998,7 +3493,7 @@ router.post('/validate-module-operation', async (req, res) => {
     console.error('[DLE Modules] Ошибка при валидации операции модуля:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при валидации операции модуля: ' + error.message
+      error: 'Ошибка при валидации операции модуля'
     });
   }
 });
@@ -4034,7 +3529,7 @@ router.post('/get-module-operations-history', async (req, res) => {
     console.error('[DLE Modules] Ошибка при получении истории операций модуля:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении истории операций модуля: ' + error.message
+      error: 'Ошибка при получении истории операций модуля'
     });
   }
 });
@@ -4069,7 +3564,7 @@ router.post('/get-module-operation-status', async (req, res) => {
     console.error('[DLE Modules] Ошибка при получении статуса операции модуля:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении статуса операции модуля: ' + error.message
+      error: 'Ошибка при получении статуса операции модуля'
     });
   }
 });

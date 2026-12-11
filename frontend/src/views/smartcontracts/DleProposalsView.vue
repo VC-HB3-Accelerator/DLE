@@ -44,13 +44,6 @@
         <p class="voting-chain-hub__note">{{ t('smartcontracts.proposals.networkNote') }}</p>
       </div>
 
-      <!-- Уведомление о необходимости авторизации -->
-      <div v-if="!canGovern" class="auth-notice">
-        <div class="alert alert-info">
-          <strong>{{ t('smartcontracts.proposals.authNoticeTitle') }}</strong> {{ t('smartcontracts.proposals.tokenHolderVoteHint') }}
-        </div>
-      </div>
-
       <!-- Делегация голосов (ERC20Votes) — без неё getPastVotes = 0 -->
       <div v-if="showDelegationPrompt" class="delegation-notice">
         <div class="alert alert-warning">
@@ -123,6 +116,9 @@
             </div>
             
             <div class="proposal-title">{{ proposal.description }}</div>
+            <p v-if="isSystemActionProposal(proposal)" class="system-action-note">
+              {{ t('smartcontracts.proposals.systemActionNote') }}
+            </p>
             
             <div class="proposal-meta">
               <div class="meta-item">
@@ -264,7 +260,7 @@
             
             <div class="proposal-actions">
               <button 
-                v-if="canGovern && (proposal.chains && proposal.chains.length > 1 ? canVoteMultichain(proposal) : canVote(proposal))" 
+                v-if="proposal.chains && proposal.chains.length > 1 ? canVoteMultichain(proposal) : canVote(proposal)" 
                 @click="voteOnProposal(proposal.uniqueId, true)" 
                 class="btn-action"
                 :disabled="isVoting"
@@ -272,7 +268,7 @@
                 {{ isVoting ? t('common.voting') : t('common.forVote') }}
               </button>
               <button 
-                v-if="canGovern && (proposal.chains && proposal.chains.length > 1 ? canVoteMultichain(proposal) : canVote(proposal))" 
+                v-if="proposal.chains && proposal.chains.length > 1 ? canVoteMultichain(proposal) : canVote(proposal)" 
                 @click="voteOnProposal(proposal.uniqueId, false)" 
                 class="btn-action"
                 :disabled="isVoting"
@@ -280,7 +276,7 @@
                 {{ isVoting ? t('common.voting') : t('common.againstVote') }}
               </button>
               <button 
-                v-if="canGovern && (proposal.chains && proposal.chains.length > 1 ? canExecuteMultichain(proposal) : canExecute(proposal))" 
+                v-if="!isSystemActionProposal(proposal) && (proposal.chains && proposal.chains.length > 1 ? canExecuteMultichain(proposal) : canExecute(proposal))" 
                 @click="executeProposal(proposal.uniqueId)" 
                 class="btn-action"
                 :disabled="isExecuting"
@@ -288,7 +284,7 @@
                 {{ isExecuting ? t('common.executing') : t('common.execute') }}
               </button>
               <button 
-                v-if="canGovern && canCancel(proposal)" 
+                v-if="canCancel(proposal)" 
                 @click="cancelProposal(proposal.uniqueId)" 
                 class="btn-action"
                 :disabled="isCancelling"
@@ -309,9 +305,9 @@ import { useRouter, useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAuthContext } from '@/composables/useAuth';
 import { useProposals } from '@/composables/useProposals';
-import { usePermissions } from '@/composables/usePermissions';
 import { useVotingChains } from '@/composables/useVotingChains';
 import { getDelegationStatus, delegateVotingPowerToSelf } from '@/utils/dle-contract';
+import { ensureDleHolderSession } from '@/utils/walletSession';
 import BaseLayout from '@/components/BaseLayout.vue';
 import PageCloseButton from '@/components/PageCloseButton.vue';
 import VotingChainSelect from '@/components/VotingChainSelect.vue';
@@ -345,9 +341,8 @@ export default {
   setup(props) {
     const router = useRouter();
     const route = useRoute();
-    const { address } = useAuthContext();
+    const { address, isAuthenticated: authIsAuthenticated } = useAuthContext();
     const { t } = useI18n();
-    const { canGovern } = usePermissions();
 
     const dleAddress = computed(() => {
       return route.query.address;
@@ -385,13 +380,13 @@ export default {
       canExecute,
       canExecuteMultichain,
       canCancel
-    } = useProposals(dleAddress, computed(() => props.isAuthenticated), address, votingChain);
+    } = useProposals(dleAddress, authIsAuthenticated, address, votingChain);
 
     const needsDelegation = ref(false);
     const isDelegating = ref(false);
     const connectedWallet = ref(null);
 
-    const showDelegationPrompt = computed(() => Boolean(connectedWallet.value && needsDelegation.value));
+    const showDelegationPrompt = computed(() => Boolean(!connectedWallet.value || needsDelegation.value));
 
     const refreshDelegationStatus = async () => {
       if (!dleAddress.value) {
@@ -420,6 +415,12 @@ export default {
 
     const handleDelegate = async () => {
       if (!dleAddress.value) return;
+      try {
+        await ensureDleHolderSession(authIsAuthenticated, dleAddress, votingChain);
+      } catch (error) {
+        window.alert(error?.message || String(error));
+        return;
+      }
       if (!hasVotingChain.value) {
         window.alert(t('smartcontracts.createProposal.votingChainRequired'));
         return;
@@ -458,6 +459,10 @@ export default {
       if (!chain) return 'N/A';
       return chain.networkName || t('common.chainFallback', { chainId: chain.chainId });
     };
+
+    const isSystemActionProposal = (proposal) => (
+      String(proposal?.description || '').includes('"format":"B2B4_GOVERNANCE_ACTION_V1"')
+    );
 
     const goBack = () => {
       router.push('/management/dle-blocks');
@@ -500,8 +505,6 @@ export default {
       votingChains,
       isLoadingVotingChains,
       hasVotingChain,
-      isAuthenticated: props.isAuthenticated,
-      canGovern,
       loadProposals,
       filterProposals,
       voteOnProposal,
@@ -511,6 +514,7 @@ export default {
       getProposalStatusClass,
       getProposalStatusTextI18n,
       getChainDisplayName,
+      isSystemActionProposal,
       getQuorumPercentage,
       getRequiredQuorumPercentage,
       formatVoteTokens,
@@ -760,6 +764,16 @@ export default {
   overflow-wrap: anywhere;
   word-break: break-word;
   min-width: 0;
+}
+
+.system-action-note {
+  margin: -4px 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-grey-light, #e4e7ed);
+  border-radius: var(--radius-sm);
+  color: var(--color-grey-dark, #555);
+  background: var(--theme-bg, #fff);
+  font-size: 0.875rem;
 }
 
 .proposal-meta {

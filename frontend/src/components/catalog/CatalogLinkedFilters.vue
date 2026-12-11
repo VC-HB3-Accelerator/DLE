@@ -101,7 +101,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { emptyCatalogSelection, fetchCatalogFilters, isFilterActiveInCascade, resolveCatalogOptions } from '@/services/catalogFiltersService';
+import { emptyCatalogSelection, fetchCatalogFilters, resolveCatalogOptions } from '@/services/catalogFiltersService';
 
 const props = defineProps({
   modelValue: { type: Object, default: () => emptyCatalogSelection() },
@@ -159,15 +159,9 @@ function optionsForFilter(f) {
 
 const activeFilter = computed(() => {
   if (!selection.value.section || loading.value) return null;
-  const keys = filters.value.map((x) => x.key);
   for (const f of filters.value) {
     const key = f?.key;
     if (!key) continue;
-    if (!isFilterActiveInCascade(key, {
-      filterKeys: keys,
-      filterLinks: filterLinks.value,
-      selection: selection.value,
-    })) continue;
     if (!selection.value[key]) {
       return { ...f, options: optionsForFilter(f) };
     }
@@ -179,15 +173,9 @@ const cascadeComplete = computed(() => {
   if (!selection.value.section) return false;
   if (loading.value || !filtersReady.value) return false;
   if (!filters.value.length) return true;
-  const keys = filters.value.map((x) => x.key);
   return filters.value.every((f) => {
     const key = f?.key;
     if (!key) return true;
-    if (!isFilterActiveInCascade(key, {
-      filterKeys: keys,
-      filterLinks: filterLinks.value,
-      selection: selection.value,
-    })) return true;
     return Boolean(selection.value[key]);
   });
 });

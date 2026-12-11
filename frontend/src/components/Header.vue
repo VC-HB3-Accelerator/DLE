@@ -24,6 +24,9 @@
           @click="togglePersonalSidebar"
         >
           <UiGlyph name="sidebar-left" :size="20" />
+          <span v-if="unreadTotal > 0" class="header-unread-badge" :title="t('newMessageNotice.unread', { count: unreadTotal })">
+            {{ unreadTotal > 99 ? '99+' : unreadTotal }}
+          </span>
         </button>
       </div>
 
@@ -44,16 +47,6 @@
       </div>
 
       <div class="header-actions">
-        <button
-          v-if="showClose"
-          type="button"
-          class="header-close-btn"
-          :aria-label="backLabel"
-          :title="backLabel"
-          @click="closePage"
-        >
-          <UiGlyph name="arrow-left" :size="20" />
-        </button>
         <button
           v-if="!isSidebarOpen"
           type="button"
@@ -77,9 +70,9 @@ import { useAuthContext } from '../composables/useAuth';
 import { useFooterDle } from '../composables/useFooterDle';
 import { useSiteBrand } from '../composables/useSiteBrand';
 import { formatDleDisplayTitle } from '../utils/sitePageTitle';
-import { usePageClose } from '../composables/usePageClose';
 import eventBus from '../utils/eventBus';
 import UiGlyph from './UiGlyph.vue';
+import { useInboxUnread } from '@/composables/useInboxUnread';
 
 const props = defineProps({
   isSidebarOpen: {
@@ -99,10 +92,9 @@ const props = defineProps({
 const emit = defineEmits(['toggle-sidebar', 'toggle-personal-sidebar']);
 
 const { t } = useI18n();
-const { showClose, closePage } = usePageClose();
-const backLabel = computed(() => t('common.back'));
 const personalToggleLabel = computed(() => t('personalSidebar.toggle'));
 const osToggleLabel = computed(() => t('personalSidebar.osToggle'));
+const { unreadTotal } = useInboxUnread();
 
 const toggleSidebar = () => {
   emit('toggle-sidebar');
@@ -115,13 +107,14 @@ const togglePersonalSidebar = () => {
 const auth = useAuthContext();
 const { isAuthenticated } = auth;
 
-const { footerDle } = useFooterDle();
+const { footerDle, ensureFooterDleLoaded, refreshFooterDle } = useFooterDle({ load: false });
 const {
   headerTitle,
   headerDescription,
   headerLogoUrl,
   loadSiteBrand,
 } = useSiteBrand();
+const needsDleTitle = () => !String(headerTitle.value || '').trim();
 
 const blockchainDisplayTitle = computed(() => {
   if (!footerDle.value?.name) return '';
@@ -162,12 +155,17 @@ onMounted(() => {
     }
   });
 
-  const { refreshFooterDle } = useFooterDle();
   refreshInterval = setInterval(() => {
-    refreshFooterDle();
+    if (needsDleTitle()) refreshFooterDle();
     loadSiteBrand({ force: true });
   }, 5 * 60 * 1000);
-  loadSiteBrand();
+  loadSiteBrand().then(() => {
+    if (needsDleTitle()) ensureFooterDleLoaded();
+  });
+});
+
+watch(headerTitle, () => {
+  if (needsDleTitle()) ensureFooterDleLoaded();
 });
 
 onBeforeUnmount(() => {
@@ -248,6 +246,24 @@ onBeforeUnmount(() => {
   min-width: 44px;
   min-height: 44px;
   box-sizing: border-box;
+  position: relative;
+}
+
+.header-unread-badge {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--color-danger, #f56c6c);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  box-sizing: border-box;
 }
 
 .header-personal-btn:hover {
@@ -256,39 +272,6 @@ onBeforeUnmount(() => {
 
 .header-personal-btn.active {
   background-color: var(--color-light);
-}
-
-.header-close-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  min-width: 44px;
-  min-height: 44px;
-  margin: 0;
-  padding: 0;
-  border: none;
-  border-radius: var(--radius-lg, 8px);
-  background: transparent;
-  box-shadow: none;
-  color: var(--color-primary);
-  font-size: 1.5rem;
-  font-weight: 400;
-  line-height: 1;
-  cursor: pointer;
-  transition: color var(--transition-fast, 0.15s ease), background var(--transition-fast, 0.15s ease);
-  box-sizing: border-box;
-}
-
-.header-close-btn:hover {
-  color: var(--color-primary);
-  background: var(--color-light, #f3f4f6);
-}
-
-.header-close-btn:focus-visible {
-  outline: 2px solid var(--color-primary, #2563eb);
-  outline-offset: 2px;
 }
 
 .footer-dle-info {
@@ -316,7 +299,7 @@ onBeforeUnmount(() => {
   height: clamp(22px, 4.2vw + 10px, 32px);
   border-radius: 6px;
   object-fit: contain;
-  border: 2px solid var(--color-border);
+  border: 2px solid var(--color-white);
   background: var(--color-white);
   flex-shrink: 0;
 }
@@ -387,7 +370,6 @@ onBeforeUnmount(() => {
     gap: 6px;
   }
 
-  .header-close-btn,
   .header-wallet-btn,
   .header-personal-btn {
     min-width: 48px;
@@ -421,15 +403,10 @@ onBeforeUnmount(() => {
     border-width: 1px;
   }
 
-  .header-close-btn,
   .header-wallet-btn,
   .header-personal-btn {
     min-width: 48px;
     min-height: 48px;
-  }
-
-  .header-close-btn {
-    padding: 0;
   }
 }
 

@@ -13,12 +13,22 @@
 // ВАЖНО: используем общий axios-инстанс с baseURL `/api`,
 // чтобы все запросы шли через один и тот же API-слой
 import api from '../api/axios';
-import { ethers } from 'ethers';
-import { SiweMessage } from 'siwe';
 import { i18n } from '@/locales/index.js';
 import siweStatements from '@shared/siweStatements.json';
 
 const t = (key, params) => i18n.global.t(key, params);
+
+// ethers и siwe (~1 МБ) грузятся только при подключении кошелька, не в основном бандле.
+let walletLibsPromise = null;
+let getAddress = null;
+let SiweMessage = null;
+
+const loadWalletLibs = async () => {
+  walletLibsPromise ??= Promise.all([import('ethers'), import('siwe')]);
+  const [ethersModule, siweModule] = await walletLibsPromise;
+  getAddress = ethersModule.ethers.getAddress;
+  SiweMessage = siweModule.SiweMessage;
+};
 
 function getSiweStatement() {
   const locale = i18n.global.locale.value;
@@ -34,7 +44,7 @@ function getSiweLocale() {
  * Нормализует Ethereum адрес
  */
 const normalizeAddress = (address) => {
-  return ethers.getAddress(address);
+  return getAddress(address);
 };
 
 /**
@@ -115,6 +125,8 @@ export const connectWallet = async () => {
         error: t('auth.providerNotFound'),
       };
     }
+
+    await loadWalletLibs();
 
     // Запрашиваем доступ к аккаунтам
     const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });

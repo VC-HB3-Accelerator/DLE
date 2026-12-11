@@ -20,6 +20,7 @@ function createError(message, statusCode = 500) {
   const error = new Error(message);
   error.statusCode = statusCode;
   error.status = statusCode;
+  error.expose = statusCode < 500;
   return error;
 }
 

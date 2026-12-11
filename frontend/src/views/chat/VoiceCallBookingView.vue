@@ -57,9 +57,31 @@
         <template v-else>
           <p class="section-description">{{ $t('chat.voiceCall.bookPageHint') }}</p>
           <p v-if="listingHint" class="section-description listing-hint">{{ listingHint }}</p>
+
+          <div class="book-call__employee">
+            <select
+              v-model.number="selectedEditorId"
+              class="form-control"
+              :aria-label="$t('chat.voiceCall.pickEmployee')"
+              :disabled="!bookableEditors.length || loading"
+              @change="onEditorChange"
+            >
+              <option
+                v-for="ed in bookableEditors"
+                :key="ed.id"
+                :value="ed.id"
+              >
+                {{ ed.name }}
+              </option>
+            </select>
+            <p v-if="!bookableEditors.length && !loading && !loadError" class="section-description">
+              {{ $t('chat.voiceCall.noEmployees') }}
+            </p>
+          </div>
+
           <p v-if="loadError" class="error">{{ loadError }}</p>
           <p
-            v-else-if="!slots.length && !scheduledSessions.length && !loading"
+            v-else-if="bookableEditors.length && !slots.length && !scheduledSessions.length && !loading"
             class="section-description"
           >
             {{ $t('chat.voiceCall.noSlots') }}
@@ -143,6 +165,8 @@
   const step = ref('calendar');
   const formTitle = ref('');
   const formNotes = ref('');
+  const bookableEditors = ref([]);
+  const selectedEditorId = ref(null);
 
   const canSeeScheduled = computed(() => isEditor.value);
 
@@ -233,12 +257,14 @@
     if (selectedSlot.value) nextQuery.scheduledAt = selectedSlot.value;
     if (viewMode.value) nextQuery.view = viewMode.value;
     if (step.value === 'form') nextQuery.step = 'form';
+    if (selectedEditorId.value) nextQuery.editor = String(selectedEditorId.value);
     const cur = route.query;
     const same =
       String(cur.page || '') === String(nextQuery.page || '') &&
       String(cur.scheduledAt || '') === String(nextQuery.scheduledAt || '') &&
       String(cur.view || '') === String(nextQuery.view || '') &&
-      String(cur.step || '') === String(nextQuery.step || '');
+      String(cur.step || '') === String(nextQuery.step || '') &&
+      String(cur.editor || '') === String(nextQuery.editor || '');
     if (!same) {
       router.replace({ query: nextQuery });
     }
@@ -249,6 +275,9 @@
     const qSlot = String(route.query.scheduledAt || draft.scheduledAt || '').trim();
     const qView = String(route.query.view || draft.viewMode || '').trim();
     const qStep = String(route.query.step || draft.step || '').trim();
+    /* Тема звонка из ссылки (заявка лизинга «Позвонить») */
+    const qTitle = String(route.query.title || '').trim().slice(0, 200);
+    if (qTitle && !formTitle.value) formTitle.value = qTitle;
 
     if (qView) viewMode.value = qView;
     if (qSlot && !Number.isNaN(new Date(qSlot).getTime())) {
@@ -266,13 +295,38 @@
     persistDraft();
   }
 
+  async function loadEditors() {
+    try {
+      const { data } = await api.get('/ai-calls/booking/editors');
+      const list = data.data?.editors || [];
+      bookableEditors.value = list;
+      const fromQuery = Number(route.query.editor || 0);
+      const def = Number(data.data?.default_editor_user_id || list[0]?.id || 0);
+      if (list.some((e) => Number(e.id) === fromQuery)) {
+        selectedEditorId.value = fromQuery;
+      } else if (list.some((e) => Number(e.id) === Number(selectedEditorId.value))) {
+        /* keep */
+      } else {
+        selectedEditorId.value = def || null;
+      }
+    } catch (error) {
+      bookableEditors.value = [];
+      selectedEditorId.value = null;
+      if (!loadError.value) {
+        loadError.value = error.response?.data?.error || t('chat.voiceCall.noEmployees');
+      }
+    }
+  }
+
   async function loadScheduled() {
     if (!canSeeScheduled.value) {
       bookings.value = [];
       return;
     }
     try {
-      const { data } = await api.get('/ai-calls/booking/schedule');
+      const { data } = await api.get('/ai-calls/booking/schedule', {
+        params: selectedEditorId.value ? { editor_user_id: selectedEditorId.value } : {},
+      });
       bookings.value = data.data?.bookings || [];
     } catch {
       bookings.value = [];
@@ -283,6 +337,14 @@
     loading.value = true;
     loadError.value = '';
     try {
+      if (!bookableEditors.value.length) {
+        await loadEditors();
+      }
+      if (!selectedEditorId.value) {
+        slots.value = [];
+        bookings.value = [];
+        return;
+      }
       const bounds =
         range?.from && range?.to
           ? { from: range.from, to: range.to }
@@ -291,13 +353,20 @@
             : monthBoundsIso(new Date().getFullYear(), new Date().getMonth() + 1);
 
       const { data } = await api.get('/ai-calls/booking/slots', {
-        params: { from: bounds.from, to: bounds.to },
+        params: {
+          from: bounds.from,
+          to: bounds.to,
+          editor_user_id: selectedEditorId.value,
+        },
       });
       const pack = data.data || {};
-      slots.value = (pack.slots || []).filter((slot) => !isPastSlot(slot));
+      slots.value = (pack.slots || [])
+        .map((slot) => (typeof slot === 'string' ? slot : slot?.starts_at))
+        .filter((slot) => slot && !isPastSlot(slot));
       timeZone.value = pack.time_zone || pack.booking_hours?.timeZone || timeZone.value;
       bookingHours.value = pack.booking_hours || null;
       slotMinutes.value = Number(pack.slot_minutes) || 30;
+      if (pack.editor_user_id) selectedEditorId.value = Number(pack.editor_user_id);
       clearPastSelection();
       await loadScheduled();
     } catch (error) {
@@ -307,6 +376,14 @@
     } finally {
       loading.value = false;
     }
+  }
+
+  function onEditorChange() {
+    selectedSlot.value = '';
+    if (step.value === 'form') step.value = 'calendar';
+    persistDraft();
+    syncUrl();
+    loadSlots(calendarRange.value);
   }
 
   function onRangeChange({ from, to, preserveSelection }) {
@@ -417,6 +494,7 @@
     loadError.value = '';
     try {
       const payload = { starts_at: selectedSlot.value };
+      if (selectedEditorId.value) payload.editor_user_id = selectedEditorId.value;
       if (listingPageId.value) payload.page_id = listingPageId.value;
       if (formTitle.value.trim()) payload.title = formTitle.value.trim();
       if (formNotes.value.trim()) payload.notes = formNotes.value.trim();
@@ -455,9 +533,10 @@
     }
   });
 
-  onMounted(() => {
+  onMounted(async () => {
     restoreFromQueryAndDraft();
-    loadSlots();
+    await loadEditors();
+    await loadSlots();
   });
 </script>
 
@@ -500,10 +579,13 @@
     color: var(--color-grey, #666);
   }
 
-  .form-label {
-    display: block;
-    margin: 12px 0 6px;
-    font-size: 0.9rem;
+  .book-call__employee {
+    margin: 0 0 var(--spacing-xl, 1.5rem);
+  }
+
+  .book-call__employee .section-description {
+    margin-top: 8px;
+    margin-bottom: 0;
   }
 
   .form-control {

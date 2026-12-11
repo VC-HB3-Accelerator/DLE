@@ -13,6 +13,10 @@
 const { ethers } = require('ethers');
 const encryptedDb = require('./encryptedDatabaseService');
 const rpcProviderService = require('./rpcProviderService');
+const {
+  withEphemeralJsonRpcProvider,
+  withRpcTimeout,
+} = require('../utils/ephemeralJsonRpc');
 
 /** Пишем только network_id из rpc_providers, не сырой chainId вроде «1». */
 async function resolveStoredNetworkId(rawNetwork, address) {
@@ -35,8 +39,12 @@ async function resolveStoredNetworkId(rawNetwork, address) {
     for (const p of list) {
       if (!p.rpc_url || !p.network_id) continue;
       try {
-        const provider = new ethers.JsonRpcProvider(p.rpc_url);
-        const code = await provider.getCode(addr);
+        const code = await withEphemeralJsonRpcProvider(
+          p.rpc_url,
+          p.chain_id,
+          8000,
+          (provider) => withRpcTimeout(provider.getCode(addr), 8000, 'getCode')
+        );
         if (code && code !== '0x') return String(p.network_id).trim();
       } catch (_) {
         // следующий провайдер из БД

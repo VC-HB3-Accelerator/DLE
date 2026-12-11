@@ -23,8 +23,8 @@
         <button
           type="button"
           class="btn btn-primary"
-          :disabled="!canManageSettings"
-          @click="canManageSettings ? openAkash() : null"
+          :disabled="demoMode || !canManageSettings"
+          @click="!demoMode && canManageSettings ? openAkash() : null"
         >
           {{ t('common.details') }}
         </button>
@@ -44,14 +44,14 @@
         <button
           type="button"
           class="btn btn-primary"
-          :disabled="!canManageSettings"
-          @click="canManageSettings ? openFlux() : null"
+          :disabled="demoMode || !canManageSettings"
+          @click="!demoMode && canManageSettings ? openFlux() : null"
         >
           {{ t('common.details') }}
         </button>
       </article>
 
-      <article v-if="canAccessPath('/settings/interface/webssh')" class="server-hosting__block">
+      <article v-if="demoMode || canAccessPath('/settings/interface/webssh')" class="server-hosting__block">
         <div class="server-hosting__head">
           <h3>{{ t('settings.interface.vds.title') }}</h3>
           <span class="server-hosting__badge">{{ t('settings.interface.vds.badge') }}</span>
@@ -65,8 +65,8 @@
         <button
           type="button"
           class="btn btn-primary"
-          :disabled="!canManageSettings"
-          @click="canManageSettings ? openWebSsh() : null"
+          :disabled="demoMode || !canManageSettings"
+          @click="!demoMode && canManageSettings ? openWebSsh() : null"
         >
           {{ t('common.details') }}
         </button>
@@ -83,6 +83,7 @@ import { canAccessPath } from '@/composables/useScreenAccess.js';
 
 defineProps({
   hideTitle: { type: Boolean, default: false },
+  demoMode: { type: Boolean, default: false },
 });
 
 const { t } = useI18n();

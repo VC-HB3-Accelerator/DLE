@@ -13,6 +13,7 @@ const crypto = require('crypto');
 
 const limits = require('./contentMediaLimits');
 const db = require('../db');
+const { setSafeMediaHeaders } = require('../utils/safeMediaHeaders');
 
 const META_COLUMNS = [
   'id', 'page_id', 'file_name', 'mime_type', 'file_size', 'file_hash',
@@ -91,6 +92,7 @@ function assertSafeMediaAbs(abs) {
   if (abs !== mediaRoot && !abs.startsWith(mediaRoot + path.sep)) {
     const err = new Error('unsafe media path');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
   return abs;
@@ -105,6 +107,7 @@ function publicFileUrl(row) {
 function httpError(status, code, message) {
   const err = new Error(message);
   err.status = status;
+  err.expose = status < 500;
   err.code = code;
   err.payload = { success: false, code, message };
   return err;
@@ -261,6 +264,22 @@ function toListItem(row) {
   };
 }
 
+/**
+ * Без COUNT(*): в content_media миллионы строк, полный подсчёт — десятки секунд.
+ * Берём на одну запись больше: total = загружено до конца этой порции (+1, если есть ещё) — для «подгрузить ещё».
+ */
+function pageResult(rows, take, skip) {
+  const hasMore = rows.length > take;
+  const data = hasMore ? rows.slice(0, take) : rows;
+  return {
+    data,
+    total: skip + data.length + (hasMore ? 1 : 0),
+    has_more: hasMore,
+    limit: take,
+    offset: skip,
+  };
+}
+
 function mimeToMediaType(mimeType, contentType) {
   const mime = String(mimeType || '').toLowerCase();
   const ct = String(contentType || '').toLowerCase();
@@ -320,7 +339,7 @@ async function listMedia({
     }
 
     const whereSql = `WHERE ${where.join(' AND ')}`;
-    params.push(take, skip);
+    params.push(take + 1, skip);
     const { rows } = await db.getQuery()(
       `SELECT ${META_COLUMNS}
        FROM content_media
@@ -329,16 +348,7 @@ async function listMedia({
        LIMIT $${i++} OFFSET $${i++}`,
       params
     );
-    const { rows: countRows } = await db.getQuery()(
-      `SELECT COUNT(*)::int AS total FROM content_media ${whereSql}`,
-      params.slice(0, -2)
-    );
-    return {
-      data: rows.map(toListItem),
-      total: countRows[0].total,
-      limit: take,
-      offset: skip,
-    };
+    return pageResult(rows.map(toListItem), take, skip);
   }
 
   // Библиотека-очистка: CMS + чат + гости (без байтов в JSON)
@@ -362,8 +372,13 @@ async function listMedia({
     params.push(`%${needle}%`);
   }
 
+  /* Каждый источник отдаёт не больше offset + limit + 1 свежих строк (индекс по created_at), затем общий порядок */
+  params.push(skip + take + 1);
+  const cap = `$${i++}`;
+  const branchEnd = `) AS b WHERE ${outerWhere.join(' AND ')} ORDER BY created_at DESC, id DESC LIMIT ${cap})`;
   const unionSql = `
     SELECT * FROM (
+      (SELECT * FROM (
       SELECT
         id,
         'cms'::text AS source,
@@ -379,9 +394,11 @@ async function listMedia({
         END AS url
       FROM content_media
       WHERE (status IS NULL OR status = 'ready')
+      ${branchEnd}
 
       UNION ALL
 
+      (SELECT * FROM (
       SELECT
         id,
         'chat'::text AS source,
@@ -405,9 +422,11 @@ async function listMedia({
       FROM messages
       WHERE attachment_data IS NOT NULL
         AND COALESCE(attachment_size, 0) > 0
+      ${branchEnd}
 
       UNION ALL
 
+      (SELECT * FROM (
       SELECT
         id,
         'guest'::text AS source,
@@ -429,17 +448,11 @@ async function listMedia({
       FROM unified_guest_messages
       WHERE attachment_data IS NOT NULL
         AND COALESCE(attachment_size, 0) > 0
+      ${branchEnd}
     ) AS media_library
-    WHERE ${outerWhere.join(' AND ')}
   `;
 
-  const countParams = params.slice();
-  const { rows: countRows } = await db.getQuery()(
-    `SELECT COUNT(*)::int AS total FROM (${unionSql}) c`,
-    countParams
-  );
-
-  params.push(take, skip);
+  params.push(take + 1, skip);
   const { rows } = await db.getQuery()(
     `${unionSql}
      ORDER BY created_at DESC, id DESC
@@ -447,22 +460,17 @@ async function listMedia({
     params
   );
 
-  return {
-    data: rows.map((row) => ({
-      id: row.id,
-      source: row.source,
-      file_name: row.file_name,
-      mime_type: row.mime_type,
-      file_size: row.file_size,
-      media_type: row.media_type,
-      created_at: row.created_at,
-      public_id: row.public_id || null,
-      url: row.url,
-    })),
-    total: countRows[0].total,
-    limit: take,
-    offset: skip,
-  };
+  return pageResult(rows.map((row) => ({
+    id: row.id,
+    source: row.source,
+    file_name: row.file_name,
+    mime_type: row.mime_type,
+    file_size: row.file_size,
+    media_type: row.media_type,
+    created_at: row.created_at,
+    public_id: row.public_id || null,
+    url: row.url,
+  })), take, skip);
 }
 
 async function unlinkIfOrphanHash(fileHash, filePath, storage) {
@@ -506,10 +514,13 @@ function listingMediaBlockHtml(photos, video) {
   return parts.join('');
 }
 
+const LISTING_MEDIA_BLOCK_RE = /<div[^>]*class=["'][^"']*listing-media[^"']*["'][^>]*>[\s\S]*?<\/div>/gi;
+
+/** Объявление: фото только в settings.listing_media, в content — только текст. */
 function syncListingContentHtml(rawContent, photos, video, composeListing) {
-  const block = listingMediaBlockHtml(photos, video);
-  if (composeListing) return block;
   const html = String(rawContent || '');
+  if (composeListing) return html.replace(LISTING_MEDIA_BLOCK_RE, '').trim();
+  const block = listingMediaBlockHtml(photos, video);
   if (/listing-media/i.test(html)) {
     return html.replace(
       /<div[^>]*class=["'][^"']*listing-media[^"']*["'][^>]*>[\s\S]*?<\/div>/i,
@@ -635,7 +646,36 @@ async function deleteListingObjfixSourceForMediaRow(row) {
   return { objfixRemoved: fileDeleted, pageId, objfixFile };
 }
 
-async function deleteMediaById(mediaId) {
+/**
+ * Отвязка от объявлений + objfix после удаления строк content_media.
+ * Можно вызывать в фоне (медиатека), чтобы DELETE отвечал сразу.
+ */
+async function runMediaDeleteCleanup({ publicIds = [], objfixRow = null } = {}) {
+  const detached = new Set();
+  let listingDetach = { pagesTouched: 0 };
+  for (const pid of publicIds) {
+    const key = String(pid || '').trim();
+    if (!key || detached.has(key)) continue;
+    detached.add(key);
+    const r = await detachListingMediaByPublicId(key);
+    listingDetach = {
+      pagesTouched: listingDetach.pagesTouched + (r.pagesTouched || 0),
+      publicUrl: r.publicUrl || listingDetach.publicUrl,
+    };
+  }
+  const objfixCleanup = objfixRow
+    ? await deleteListingObjfixSourceForMediaRow(objfixRow)
+    : { objfixRemoved: false, reason: 'skipped' };
+  return { listingDetach, objfixCleanup };
+}
+
+/**
+ * @param {number|string} mediaId
+ * @param {{ deferCleanup?: boolean }} [opts]
+ * deferCleanup=true — сразу удалить строку/файл, отвязку listing/objfix в setImmediate
+ * (ответ медиатеки быстрый). Скрипты/удаление страницы — без defer (по умолчанию).
+ */
+async function deleteMediaById(mediaId, { deferCleanup = false } = {}) {
   const id = parseInt(mediaId, 10);
   if (!id) return { deleted: false };
   const { rows } = await db.getQuery()(
@@ -654,19 +694,21 @@ async function deleteMediaById(mediaId) {
     );
     if (sameName.length) siblingRows = sameName;
   }
-  const detached = new Set();
-  let listingDetach = { pagesTouched: 0 };
+
+  const publicIds = [];
+  const seenPid = new Set();
   for (const sib of siblingRows) {
-    if (sib.public_id && !detached.has(sib.public_id)) {
-      detached.add(sib.public_id);
-      const r = await detachListingMediaByPublicId(sib.public_id);
-      listingDetach = {
-        pagesTouched: listingDetach.pagesTouched + (r.pagesTouched || 0),
-        publicUrl: r.publicUrl || listingDetach.publicUrl,
-      };
+    const pid = String(sib.public_id || '').trim();
+    if (pid && !seenPid.has(pid)) {
+      seenPid.add(pid);
+      publicIds.push(pid);
     }
   }
-  const objfixCleanup = await deleteListingObjfixSourceForMediaRow(row);
+  const objfixRow = {
+    page_id: row.page_id,
+    file_name: row.file_name,
+  };
+
   const deletedIds = [];
   const hashSeen = new Set();
   for (const sib of siblingRows) {
@@ -681,11 +723,32 @@ async function deleteMediaById(mediaId) {
       await unlinkIfOrphanHash(sib.file_hash, sib.file_path, sib.storage);
     }
   }
+
+  if (deferCleanup) {
+    setImmediate(() => {
+      runMediaDeleteCleanup({ publicIds, objfixRow }).catch((err) => {
+        console.error('[contentMediaStore] deferred delete cleanup failed:', {
+          mediaId: id,
+          publicIds,
+          message: err?.message,
+        });
+      });
+    });
+    return {
+      deleted: true,
+      deletedIds,
+      deferredCleanup: true,
+      siblingsRemoved: Math.max(0, siblingRows.length - 1),
+    };
+  }
+
+  const cleanup = await runMediaDeleteCleanup({ publicIds, objfixRow });
   return {
     deleted: true,
     deletedIds,
-    listingDetach,
-    objfixCleanup,
+    listingDetach: cleanup.listingDetach,
+    objfixCleanup: cleanup.objfixCleanup,
+    deferredCleanup: false,
     siblingsRemoved: Math.max(0, siblingRows.length - 1),
   };
 }
@@ -700,7 +763,7 @@ async function deleteLibraryItem(mediaId, source = 'cms') {
   const src = String(source || 'cms');
 
   if (src === 'cms') {
-    return deleteMediaById(id);
+    return deleteMediaById(id, { deferCleanup: true });
   }
 
   if (src === 'chat') {
@@ -742,7 +805,7 @@ async function deleteLibraryItem(mediaId, source = 'cms') {
 
 async function streamChatAttachmentForEditor(req, res, { table, id }) {
   const encryptionUtils = require('../utils/encryptionUtils');
-  const { byteaToBuffer } = require('../utils/chatMedia');
+  const { byteaToBuffer, setAttachmentResponseHeaders } = require('../utils/chatMedia');
   const encryptionKey = encryptionUtils.getEncryptionKey();
   let sql;
   let params;
@@ -767,12 +830,12 @@ async function streamChatAttachmentForEditor(req, res, { table, id }) {
   if (!buf || !buf.length) {
     return res.status(404).json({ success: false, message: 'Вложение не найдено' });
   }
-  const filename = row.attachment_filename || 'attachment';
-  const mime = row.attachment_mimetype || 'application/octet-stream';
-  res.setHeader('Content-Type', mime);
-  res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(filename)}"`);
-  res.setHeader('Cache-Control', 'private, max-age=60');
-  res.setHeader('Content-Length', String(buf.length));
+  setAttachmentResponseHeaders(res, {
+    mime: row.attachment_mimetype,
+    filename: row.attachment_filename,
+    size: buf.length,
+    cacheControl: 'private, max-age=60',
+  });
   if (req.method === 'HEAD') return res.end();
   return res.end(buf);
 }
@@ -790,6 +853,7 @@ function parseRange(rangeHeader, fileSize) {
   if (Number.isNaN(start) || start < 0 || start >= fileSize || end >= fileSize || end < start) {
     const err = new Error('range');
     err.status = 416;
+    err.expose = true;
     err.fileSize = fileSize;
     throw err;
   }
@@ -798,20 +862,13 @@ function parseRange(rangeHeader, fileSize) {
 }
 
 function setFileHeaders(res, { mimeType, fileName, fileSize, start, end, statusCode, contentLength }) {
-  res.setHeader('Content-Type', mimeType || 'application/octet-stream');
+  setSafeMediaHeaders(res, { mime: mimeType, filename: fileName, disposition: statusCode !== 206 });
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Content-Length', contentLength);
   res.setHeader('Cache-Control', 'public, max-age=31536000');
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-  const safeFileName = String(fileName || 'file')
-    .replace(/"/g, '\\"')
-    .replace(/\n/g, '')
-    .replace(/\r/g, '');
-  const encodedFileName = encodeURIComponent(fileName || 'file');
   if (statusCode === 206) {
     res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);
-  } else {
-    res.setHeader('Content-Disposition', `inline; filename="${safeFileName}"; filename*=UTF-8''${encodedFileName}`);
   }
 }
 
@@ -862,9 +919,12 @@ function streamDiskToResponse(req, res, { filePath, mimeType, fileName, fileSize
   return streamAbsToResponse(req, res, { abs, mimeType, fileName, fileSize });
 }
 
+/** ?wm=1 — водяной знак, ?w=&fm= — уменьшенная копия; false — отдать оригинал как есть. */
 async function maybeWatermarkAndStream(req, res, row) {
   const mediaWatermarkService = require('./mediaWatermarkService');
-  if (!mediaWatermarkService.wantsWatermark(req)) {
+  const wantsWm = mediaWatermarkService.wantsWatermark(req);
+  const variant = mediaWatermarkService.wantedVariant(req);
+  if (!wantsWm && !variant) {
     return false;
   }
   if (!row || row.storage !== 'disk' || !row.file_path) {
@@ -880,19 +940,35 @@ async function maybeWatermarkAndStream(req, res, row) {
     } catch {
       return false;
     }
-    const wm = await mediaWatermarkService.resolveWatermarkedDiskFile({
-      sourceAbs,
-      sourceRelPath: row.file_path,
-      fileHash: row.file_hash,
-      mimeType: row.mime_type,
+    const wm = wantsWm
+      ? await mediaWatermarkService.resolveWatermarkedDiskFile({
+        sourceAbs,
+        sourceRelPath: row.file_path,
+        fileHash: row.file_hash,
+        mimeType: row.mime_type,
+        fileName: row.file_name,
+      })
+      : null;
+    if (!wm && !variant) return false;
+    const base = wm || {
+      abs: sourceAbs,
+      cacheKey: `o_${String(row.file_hash || row.public_id || row.id || '')}`,
       fileName: row.file_name,
-    });
-    if (!wm) return false;
+    };
+    const out = variant
+      ? await mediaWatermarkService.resolveVariantFile({
+        sourceAbs: base.abs,
+        cacheKey: base.cacheKey,
+        width: variant.width,
+        format: variant.format,
+        fileName: base.fileName,
+      })
+      : wm;
     streamAbsToResponse(req, res, {
-      abs: wm.abs,
-      mimeType: wm.mimeType,
-      fileName: wm.fileName,
-      fileSize: wm.fileSize,
+      abs: out.abs,
+      mimeType: out.mimeType,
+      fileName: out.fileName,
+      fileSize: out.fileSize,
     });
     return true;
   } catch (e) {
@@ -945,7 +1021,7 @@ async function sendPublicFile(req, res) {
   } catch (e) {
     console.error('[content-media] /api/v:', e);
     if (!res.headersSent) {
-      return res.status(500).json({ success: false, message: e.message || 'Ошибка чтения файла' });
+      return res.status(500).json({ success: false, message: 'Ошибка чтения файла' });
     }
   }
 }

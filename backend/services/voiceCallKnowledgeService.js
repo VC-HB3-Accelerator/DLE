@@ -768,7 +768,14 @@ function extractUserTranscript(event) {
   return String(event.transcript || event.text || event.item?.transcript || fromItem || '').trim();
 }
 
-function buildOmniSession(instructions, { transcribe = true, locale = 'ru' } = {}) {
+/**
+ * Полный session — только на старте WS.
+ * Mid-call (RAG): instructionsOnly — иначе Qwen: Cannot update turn_detection after audio started.
+ */
+function buildOmniSession(instructions, { transcribe = true, locale = 'ru', instructionsOnly = false } = {}) {
+  if (instructionsOnly) {
+    return { instructions };
+  }
   const session = {
     modalities: ['audio', 'text'],
     instructions,

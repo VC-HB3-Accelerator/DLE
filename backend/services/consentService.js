@@ -280,8 +280,15 @@ function formatConsentMessage({ channel = 'web', missingConsents = [], consentDo
   }
 }
 
+// Каналы, которые профиль контакта относит к одному провайдеру (userDeleteService)
+function channelGroup(channel) {
+  if (channel === 'web' || channel === 'wallet') return ['web', 'wallet'];
+  return [channel];
+}
+
 /**
  * Выдать недостающие согласия DOCUMENT_CONSENT_MAP (SIWE / grant-flow).
+ * Согласия учитываются по каналу: вход через email не закрывает согласия кошелька и наоборот.
  * channel: web | wallet | telegram | email
  * @returns {Promise<{created:number,updated:number,missingBefore:string[]}>}
  */
@@ -292,83 +299,73 @@ async function grantMissingConsents({
   ipAddress = null,
   userAgent = null,
 } = {}) {
-  const consentCheck = await checkConsents({ userId, walletAddress });
-  if (!consentCheck.needsConsent) {
+  if (!userId && !walletAddress) {
+    logger.warn('[ConsentService] grantMissingConsents: нет userId и walletAddress');
     return { created: 0, updated: 0, missingBefore: [] };
   }
 
-  const docs = await getConsentDocuments(consentCheck.missingConsents);
+  const group = channelGroup(channel);
+  const isWalletChannel = group.includes('web');
+  // Отзыв согласия кошелька удаляет записи по wallet_address — в записи email/telegram кошелёк не пишем
+  const rowWallet = isWalletChannel || !userId ? walletAddress : null;
+
+  const requiredConsentTypes = Object.values(DOCUMENT_CONSENT_MAP);
+  const params = [requiredConsentTypes, group];
+  const owner = [];
+  if (userId) {
+    params.push(userId);
+    owner.push(`user_id = $${params.length}`);
+  }
+  if (rowWallet) {
+    params.push(rowWallet);
+    owner.push(`wallet_address = $${params.length}`);
+  }
+
+  const { rows } = await db.getQuery()(
+    `SELECT DISTINCT consent_type FROM consent_logs
+     WHERE status = 'granted'
+       AND consent_type = ANY($1)
+       AND channel = ANY($2)
+       AND (${owner.join(' OR ')})`,
+    params
+  );
+  const grantedTypes = new Set(rows.map((r) => r.consent_type));
+  const missingConsents = requiredConsentTypes.filter((type) => !grantedTypes.has(type));
+  if (missingConsents.length === 0) {
+    return { created: 0, updated: 0, missingBefore: [] };
+  }
+
+  const docs = await getConsentDocuments(missingConsents);
+  const seenTypes = new Set();
   let created = 0;
-  let updated = 0;
 
   for (const doc of docs) {
-    const consentType = doc.consentType;
-    if (!consentType) continue;
-
-    const checkParams = [consentType];
-    let checkQuery = `
-      SELECT id FROM consent_logs
-      WHERE status = 'granted' AND consent_type = $1 AND (
-    `;
-    if (userId) {
-      checkQuery += `user_id = $${checkParams.length + 1}`;
-      checkParams.push(userId);
-    }
-    if (walletAddress) {
-      if (userId) checkQuery += ' OR ';
-      checkQuery += `wallet_address = $${checkParams.length + 1}`;
-      checkParams.push(walletAddress);
-    }
-    checkQuery += ')';
-
-    if (!userId && !walletAddress) {
-      logger.warn('[ConsentService] grantMissingConsents: нет userId и walletAddress');
-      break;
-    }
-
-    const existing = await db.getQuery()(checkQuery, checkParams);
-
-    if (existing.rows.length > 0) {
-      await db.getQuery()(
-        `UPDATE consent_logs
-         SET document_id = $1,
-             document_title = $2,
-             signed_at = NOW(),
-             revoked_at = NULL,
-             ip_address = COALESCE($3, ip_address),
-             user_agent = COALESCE($4, user_agent),
-             channel = COALESCE($5, channel),
-             updated_at = NOW()
-         WHERE id = $6`,
-        [doc.id, doc.title, ipAddress, userAgent, channel, existing.rows[0].id]
-      );
-      updated += 1;
-    } else {
-      await db.getQuery()(
-        `INSERT INTO consent_logs (
-           user_id, wallet_address, document_id, document_title,
-           consent_type, status, signed_at, ip_address, user_agent, channel,
-           created_at, updated_at
-         ) VALUES ($1, $2, $3, $4, $5, 'granted', NOW(), $6, $7, $8, NOW(), NOW())`,
-        [
-          userId,
-          walletAddress,
-          doc.id,
-          doc.title,
-          consentType,
-          ipAddress,
-          userAgent,
-          channel,
-        ]
-      );
-      created += 1;
-    }
+    if (!doc.consentType || seenTypes.has(doc.consentType)) continue;
+    seenTypes.add(doc.consentType);
+    await db.getQuery()(
+      `INSERT INTO consent_logs (
+         user_id, wallet_address, document_id, document_title,
+         consent_type, status, signed_at, ip_address, user_agent, channel,
+         created_at, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, 'granted', NOW(), $6, $7, $8, NOW(), NOW())`,
+      [
+        userId,
+        rowWallet,
+        doc.id,
+        doc.title,
+        doc.consentType,
+        ipAddress,
+        userAgent,
+        channel,
+      ]
+    );
+    created += 1;
   }
 
   logger.info(
-    `[ConsentService] grantMissingConsents: userId=${userId}, wallet=${walletAddress}, channel=${channel}, created=${created}, updated=${updated}`
+    `[ConsentService] grantMissingConsents: userId=${userId}, wallet=${rowWallet}, channel=${channel}, created=${created}`
   );
-  return { created, updated, missingBefore: consentCheck.missingConsents };
+  return { created, updated: 0, missingBefore: missingConsents };
 }
 
 /**

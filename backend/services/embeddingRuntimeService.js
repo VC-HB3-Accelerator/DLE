@@ -237,6 +237,7 @@ async function createCloudEmbedClient(provider) {
   }
   const err = new Error(`Embeddings: провайдер ${provider} не поддерживается`);
   err.status = 400;
+  err.expose = true;
   throw err;
 }
 

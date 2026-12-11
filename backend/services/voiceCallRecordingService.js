@@ -19,6 +19,7 @@ const { normalizeWebGuestId, mediaAuthorAddress } = require('./voiceCallOwner');
 function httpError(status, code, message) {
   const err = new Error(message);
   err.status = status;
+  err.expose = status < 500;
   err.code = code;
   return err;
 }

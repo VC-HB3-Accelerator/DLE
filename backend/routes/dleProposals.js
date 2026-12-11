@@ -281,7 +281,7 @@ router.post('/get-proposals', async (req, res) => {
     console.error('[DLE Proposals] Ошибка при получении списка предложений:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении списка предложений: ' + error.message
+      error: 'Ошибка при получении списка предложений'
     });
   }
 });
@@ -383,7 +383,7 @@ router.post('/get-proposal-info', async (req, res) => {
     console.error('[DLE Proposals] Ошибка при получении информации о предложении:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении информации о предложении: ' + error.message
+      error: 'Ошибка при получении информации о предложении'
     });
   }
 });
@@ -429,7 +429,7 @@ router.post('/get-proposal-state', async (req, res) => {
     console.error('[DLE Proposals] Ошибка при получении состояния предложения:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении состояния предложения: ' + error.message
+      error: 'Ошибка при получении состояния предложения'
     });
   }
 });
@@ -484,7 +484,7 @@ router.post('/get-proposal-votes', async (req, res) => {
     console.error('[DLE Proposals] Ошибка при получении голосов по предложению:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении голосов по предложению: ' + error.message
+      error: 'Ошибка при получении голосов по предложению'
     });
   }
 });
@@ -529,7 +529,7 @@ router.post('/get-proposals-count', async (req, res) => {
     console.error('[DLE Proposals] Ошибка при получении количества предложений:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении количества предложений: ' + error.message
+      error: 'Ошибка при получении количества предложений'
     });
   }
 });
@@ -576,7 +576,7 @@ router.post('/list-proposals', async (req, res) => {
     console.error('[DLE Proposals] Ошибка при получении списка предложений:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении списка предложений: ' + error.message
+      error: 'Ошибка при получении списка предложений'
     });
   }
 });
@@ -623,7 +623,7 @@ router.post('/get-voting-power-at', async (req, res) => {
     console.error('[DLE Proposals] Ошибка при получении голосующей силы:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении голосующей силы: ' + error.message
+      error: 'Ошибка при получении голосующей силы'
     });
   }
 });
@@ -669,7 +669,7 @@ router.post('/get-quorum-at', async (req, res) => {
     console.error('[DLE Proposals] Ошибка при получении требуемого кворума:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении требуемого кворума: ' + error.message
+      error: 'Ошибка при получении требуемого кворума'
     });
   }
 });
@@ -721,7 +721,7 @@ router.post('/execute-proposal', async (req, res) => {
     console.error('[DLE Proposals] Ошибка при подготовке исполнения предложения:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при подготовке исполнения предложения: ' + error.message
+      error: 'Ошибка при подготовке исполнения предложения'
     });
   }
 });
@@ -774,7 +774,7 @@ router.post('/get-proposals-count', async (req, res) => {
     console.error('[DLE Proposals] Ошибка при получении количества предложений:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении количества предложений: ' + error.message
+      error: 'Ошибка при получении количества предложений'
     });
   }
 });
@@ -869,7 +869,7 @@ router.post('/list-proposals', async (req, res) => {
     console.error('[DLE Proposals] Ошибка при получении списка предложений:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении списка предложений: ' + error.message
+      error: 'Ошибка при получении списка предложений'
     });
   }
 });
@@ -921,7 +921,7 @@ router.post('/vote-proposal', async (req, res) => {
     console.error('[DLE Proposals] Ошибка при подготовке голосования:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при подготовке голосования: ' + error.message
+      error: 'Ошибка при подготовке голосования'
     });
   }
 });
@@ -987,7 +987,7 @@ router.post('/check-vote-status', async (req, res) => {
     console.error('[DLE Proposals] Ошибка при проверке статуса голосования:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при проверке статуса голосования: ' + error.message
+      error: 'Ошибка при проверке статуса голосования'
     });
   }
 });
@@ -1039,7 +1039,7 @@ router.post('/track-vote-transaction', async (req, res) => {
     console.error('[DLE Proposals] Ошибка при отслеживании транзакции:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при отслеживании транзакции: ' + error.message
+      error: 'Ошибка при отслеживании транзакции'
     });
   }
 });
@@ -1092,7 +1092,7 @@ const { getSupportedChainIds } = require('../utils/networkLoader');
     console.error('[DLE Proposals] Ошибка при отслеживании транзакции исполнения:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при отслеживании транзакции исполнения: ' + error.message
+      error: 'Ошибка при отслеживании транзакции исполнения'
     });
   }
 });
@@ -1167,7 +1167,7 @@ router.post('/decode-proposal-data', async (req, res) => {
     console.error('[DLE Proposals] Ошибка при декодировании данных предложения:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при декодировании данных предложения: ' + error.message
+      error: 'Ошибка при декодировании данных предложения'
     });
   }
 });
@@ -1296,7 +1296,7 @@ router.post('/find-proposal-by-tx', async (req, res) => {
     console.error('[DLE Proposals] Ошибка при поиске предложения по транзакции:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при поиске предложения: ' + error.message
+      error: 'Ошибка при поиске предложения'
     });
   }
 });

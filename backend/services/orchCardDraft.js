@@ -7,10 +7,12 @@
  */
 
 const cardBrief = require('./orchCardBrief');
+const ownerGuard = require('./orchOwnerGuard');
 
 function fail(code, message, status = 400, extra = {}) {
   const error = new Error(message);
   error.status = status;
+  error.expose = status < 500;
   error.code = code;
   Object.assign(error, extra);
   return error;
@@ -109,16 +111,16 @@ async function linkAcceptedMedia({ jobId, pageId, productId, ownerUserId }, hook
   }
 }
 
-async function attachJob(jobId, patch, hooks = {}) {
+async function attachJob(jobId, patch, hooks = {}, ownerUserId = null) {
   if (!jobId) return;
   if (hooks.attachJob) {
     await hooks.attachJob(jobId, patch);
     return;
   }
   try {
-    const store = require('./orchJobStore');
+    const store = hooks.jobStore || require('./orchJobStore');
     const job = await store.getJob(jobId);
-    if (!job) return;
+    if (!ownerGuard.isOwnedBy(job, ownerUserId)) return;
     job.plan = { ...(job.plan || {}), ...patch };
     job.updated_at = new Date().toISOString();
     await store.saveJob(job);
@@ -127,9 +129,21 @@ async function attachJob(jobId, patch, hooks = {}) {
   }
 }
 
+function inferCatalogSection(brief = {}) {
+  if (brief.catalog?.section) return String(brief.catalog.section).trim();
+  const blob = [brief.title, brief.excerpt, brief.description, brief.features]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  if (/оборудован|компрессор|станок|генератор|equipment/.test(blob)) return 'equipment';
+  if (/спецтех|экскават|трактор|погрузчик|\bspecial\b/.test(blob)) return 'special';
+  if (/авто|машин|внедорож|седан|voyah|lada|\bauto\b/.test(blob)) return 'auto';
+  return '';
+}
+
 async function applyCatalog(kind, entityId, brief) {
-  const section = brief.catalog?.section;
-  if (!section || !entityId) return;
+  const section = brief.catalog?.section || inferCatalogSection(brief);
+  if (!section || !entityId) return null;
   try {
     const catalogFilters = require('./catalogFiltersService');
     const raw = brief.catalog?.attrs;
@@ -138,12 +152,13 @@ async function applyCatalog(kind, entityId, brief) {
       : raw && typeof raw === 'object'
         ? Object.entries(raw).map(([key, value]) => ({ key, value }))
         : [];
-    await catalogFilters.applyEntityCatalogPayload(kind, entityId, {
+    return await catalogFilters.applyEntityCatalogPayload(kind, entityId, {
       catalog_section_id: section,
       catalog_attrs: attrs,
     });
   } catch (error) {
     if (!/catalog_sections|does not exist|не найден/i.test(String(error.message || ''))) throw error;
+    return null;
   }
 }
 
@@ -151,6 +166,10 @@ async function createListingDraft({ brief, ownerUserId, jobId }, hooks = {}) {
   const next = readyBrief(brief, ownerUserId);
   if (next.kind !== 'listing') {
     throw fail('CARD_KIND', 'listing.create_draft только для объявления');
+  }
+  const inferredSection = inferCatalogSection(next);
+  if (inferredSection) {
+    next.catalog = { ...(next.catalog || {}), section: inferredSection };
   }
   const payload = {
     owner_user_id: next.owner_user_id,
@@ -174,7 +193,8 @@ async function createListingDraft({ brief, ownerUserId, jobId }, hooks = {}) {
   if (hooks.createListing) {
     const created = await hooks.createListing(payload);
     const pageId = created.page_id || created.id;
-    await attachJob(jobId, { listing_id: pageId, card_brief: next }, hooks);
+    const catalog = await applyCatalog('page', pageId, next);
+    await attachJob(jobId, { listing_id: pageId, card_brief: next }, hooks, payload.owner_user_id);
     const mediaAttached = await linkAcceptedMedia({
       jobId,
       pageId,
@@ -187,6 +207,7 @@ async function createListingDraft({ brief, ownerUserId, jobId }, hooks = {}) {
       status: 'draft',
       published: false,
       brief: next,
+      catalog_section_id: catalog?.catalog_section_id || null,
       editor_path: editorPath('listing', pageId),
       media_attached: mediaAttached,
     };
@@ -215,8 +236,8 @@ async function createListingDraft({ brief, ownerUserId, jobId }, hooks = {}) {
     ]
   );
   const pageId = rows[0].id;
-  await applyCatalog('page', pageId, next);
-  await attachJob(jobId, { listing_id: pageId, card_brief: next }, hooks);
+  const catalog = await applyCatalog('page', pageId, next);
+  await attachJob(jobId, { listing_id: pageId, card_brief: next }, hooks, payload.owner_user_id);
   const mediaAttached = await linkAcceptedMedia({
     jobId,
     pageId,
@@ -230,6 +251,7 @@ async function createListingDraft({ brief, ownerUserId, jobId }, hooks = {}) {
     status: 'draft',
     published: false,
     brief: next,
+    catalog_section_id: catalog?.catalog_section_id || null,
     editor_path: editorPath('listing', pageId),
     media_attached: mediaAttached,
   };
@@ -270,7 +292,7 @@ async function createStoreDraft({ brief, ownerUserId, jobId }, hooks = {}) {
       store_product_id: productId,
       product_id: productId,
       card_brief: next,
-    }, hooks);
+    }, hooks, next.owner_user_id);
     const mediaAttached = await linkAcceptedMedia({
       jobId,
       productId,
@@ -296,7 +318,7 @@ async function createStoreDraft({ brief, ownerUserId, jobId }, hooks = {}) {
     store_product_id: product.id,
     product_id: product.id,
     card_brief: next,
-  }, hooks);
+  }, hooks, next.owner_user_id);
   const mediaAttached = await linkAcceptedMedia({
     jobId,
     productId: product.id,
@@ -327,6 +349,8 @@ function editorPath(kind, id) {
 
 module.exports = {
   readyBrief,
+  uniqueSlug,
+  escapeHtml,
   createListingDraft,
   createStoreDraft,
   storePayload,

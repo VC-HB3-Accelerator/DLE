@@ -15,12 +15,16 @@ import axios from '../api/axios';
 import { syncActionAccessRole } from './useActionAccess.js';
 import { syncScreenAccessRole } from './useScreenAccess.js';
 import eventBus from '../utils/eventBus';
+import { removeFromSessionStorage } from '../utils/storage.js';
 import { i18n } from '@/locales/index.js';
 
 const t = (key, params) => i18n.global.t(key, params);
+const debugLog = import.meta.env.DEV ? console.log.bind(console) : () => {};
 
 // === SINGLETON STATE ===
 export const isAuthenticated = ref(false);
+/** Первый /auth/check завершён — до этого UI не показывает «Войти» как гостя. */
+export const authReady = ref(false);
 const authType = ref(null);
 export const userId = ref(null);
 const address = ref(null);
@@ -73,7 +77,7 @@ const updateIdentities = async () => {
       try {
         if (identities && identities.value !== undefined) {
           identities.value = filteredIdentities;
-          console.log('User identities updated:', identities.value);
+          debugLog('User identities updated:', identities.value);
         } else {
           console.warn('Identities ref is not available or not initialized');
         }
@@ -88,7 +92,7 @@ const updateIdentities = async () => {
       // Если список идентификаторов изменился, принудительно проверяем аутентификацию,
       // чтобы обновить authType и другие связанные данные (например, telegramId)
       if (identitiesChanged) {
-        console.log('Identities changed, forcing auth check.');
+        debugLog('Identities changed, forcing auth check.');
         await checkAuth(); // Вызываем checkAuth для обновления полного состояния
       }
     }
@@ -161,7 +165,7 @@ const updateAuth = async ({
   const wasAuthenticated = isAuthenticated.value;
   const previousUserId = userId.value;
 
-  console.log('updateAuth called with:', {
+  debugLog('updateAuth called with:', {
     authenticated,
     newAuthType,
     newUserId,
@@ -182,14 +186,14 @@ const updateAuth = async ({
   // Обновляем userAccessLevel только если он изменился
   if (newUserAccessLevel) {
     // Используем userAccessLevel из ответа сервера
-    console.log('[updateAuth] Setting userAccessLevel from server:', JSON.stringify(newUserAccessLevel, null, 2));
+    debugLog('[updateAuth] Setting userAccessLevel from server:', JSON.stringify(newUserAccessLevel, null, 2));
     userAccessLevel.value = newUserAccessLevel;
   } else if (authenticated && newAddress) {
     // Если userAccessLevel не передан, но пользователь аутентифицирован, запрашиваем его
     try {
       const accessLevel = await checkUserAccessLevel(newAddress);
       if (accessLevel && accessLevel.level !== userAccessLevel.value.level) {
-        console.log('[updateAuth] Updating userAccessLevel from API:', accessLevel);
+        debugLog('[updateAuth] Updating userAccessLevel from API:', accessLevel);
         userAccessLevel.value = accessLevel;
       }
     } catch (error) {
@@ -198,7 +202,7 @@ const updateAuth = async ({
   } else if (!authenticated) {
     // Сбрасываем userAccessLevel для неавторизованных пользователей
     if (userAccessLevel.value.level !== 'guest') {
-      console.log('[updateAuth] Resetting userAccessLevel to guest');
+      debugLog('[updateAuth] Resetting userAccessLevel to guest');
       userAccessLevel.value = {
         level: 'guest',
         tokenCount: 0,
@@ -209,19 +213,6 @@ const updateAuth = async ({
       };
     }
   }
-
-  // Кэшируем данные аутентификации
-  localStorage.setItem(
-    'authData',
-    JSON.stringify({
-      authenticated,
-      authType: newAuthType,
-      userId: newUserId,
-      address: newAddress,
-      telegramId: newTelegramId,
-      email: newEmail,
-    })
-  );
 
   // Если аутентификация через кошелек, проверяем баланс токенов и уровень доступа
   if (authenticated && newAuthType === 'wallet' && newAddress) {
@@ -248,7 +239,7 @@ const updateAuth = async ({
     }
   }
 
-  console.log('Auth updated:', {
+  debugLog('Auth updated:', {
     authenticated: isAuthenticated.value,
     userId: userId.value,
     address: address.value,
@@ -261,19 +252,19 @@ const updateAuth = async ({
   if (wasAuthenticated !== isAuthenticated.value || previousUserId !== newUserId) {
     // Централизованная очистка данных при отключении
     if (!isAuthenticated.value && wasAuthenticated) {
-      console.log('[useAuth] User logged out, clearing application data');
+      debugLog('[useAuth] User logged out, clearing application data');
       const event = new CustomEvent('clear-application-data');
       window.dispatchEvent(event);
     }
 
     // Сначала перенос гостя, потом события UI — иначе history/refresh без migrate
     if (authenticated && (!wasAuthenticated || (previousUserId && previousUserId !== newUserId))) {
-      console.log('Auth change detected, linking guest messages before UI refresh');
+      debugLog('Auth change detected, linking guest messages before UI refresh');
       await linkMessages();
     }
 
     if (isAuthenticated.value && !wasAuthenticated) {
-      console.log('[useAuth] User logged in, refreshing application data');
+      debugLog('[useAuth] User logged in, refreshing application data');
       window.dispatchEvent(new CustomEvent('refresh-application-data'));
     }
 
@@ -292,14 +283,14 @@ const updateAuth = async ({
 const linkMessages = async () => {
   try {
     if (isAuthenticated.value) {
-      console.log('Linking messages after authentication');
+      debugLog('Linking messages after authentication');
 
       // Проверка, есть ли гостевой ID для обработки
       const localGuestId = localStorage.getItem('guestId');
 
       // Если гостевого ID нет или он уже был обработан, пропускаем запрос
       if (!localGuestId || processedGuestIds.value.includes(localGuestId)) {
-        console.log('No new guest IDs to process or already processed');
+        debugLog('No new guest IDs to process or already processed');
         return {
           success: true,
           message: 'No new guest IDs to process',
@@ -318,16 +309,17 @@ const linkMessages = async () => {
       if (email.value) identifiersData.email = email.value;
       if (telegramId.value) identifiersData.telegramId = telegramId.value;
 
-      console.log('Sending process-guest request with data:', identifiersData);
+      debugLog('Sending process-guest request with data:', identifiersData);
 
       try {
         // Перенос unified_guest_messages → messages для текущего userId
         const response = await axios.post('/chat/process-guest', { guestId: localGuestId });
 
         if (response.data.success) {
-          console.log('Guest messages linked successfully:', response.data);
+          debugLog('Guest messages linked successfully:', response.data);
           updateProcessedGuestIds([localGuestId]);
           localStorage.removeItem('guestMessages');
+          removeFromSessionStorage('guestMessages');
           localStorage.removeItem('guestId');
           return {
             success: true,
@@ -359,7 +351,7 @@ const linkMessages = async () => {
 export const checkAuth = async () => {
   try {
     const response = await axios.get('/auth/check');
-    console.log('Auth check response:', JSON.stringify(response.data, null, 2));
+    debugLog('Auth check response:', JSON.stringify(response.data, null, 2));
 
     const wasAuthenticated = isAuthenticated.value;
     const previousUserId = userId.value;
@@ -373,7 +365,7 @@ export const checkAuth = async () => {
     );
 
     if (authChanged) {
-      console.log('[checkAuth] Authentication state changed, updating...');
+      debugLog('[checkAuth] Authentication state changed, updating...');
       // Обновляем данные авторизации через updateAuth вместо прямого изменения
       await updateAuth({
         authenticated: response.data.authenticated,
@@ -385,8 +377,11 @@ export const checkAuth = async () => {
         userAccessLevel: response.data.userAccessLevel, // Добавляем userAccessLevel из ответа сервера
       });
     } else {
-      console.log('[checkAuth] No authentication changes, skipping update');
+      debugLog('[checkAuth] No authentication changes, skipping update');
     }
+
+    /* UI сайдбара: guest/user уже известен — не ждём identities/роли */
+    authReady.value = true;
 
     // Всегда синхронизируем уровень доступа с сервером для авторизованных пользователей
     if (response.data.authenticated && response.data.userAccessLevel) {
@@ -412,12 +407,12 @@ export const checkAuth = async () => {
       if (!wasAuthenticated || (previousUserId && previousUserId !== response.data.userId)) {
         // Немедленно связываем сообщения
         const linkResult = await linkMessages();
-        console.log('Link messages result on auth change:', linkResult);
+        debugLog('Link messages result on auth change:', linkResult);
 
         // Если пользователь только что аутентифицировался через Telegram,
         // обновляем историю чата без перезагрузки страницы
         if (response.data.authType === 'telegram' && previousAuthType !== 'telegram') {
-          console.log('Telegram auth detected, loading message history');
+          debugLog('Telegram auth detected, loading message history');
           // Отправляем событие для загрузки истории чата
           window.dispatchEvent(new CustomEvent('load-chat-history'));
         }
@@ -435,6 +430,7 @@ export const checkAuth = async () => {
     console.error('Error checking auth:', error);
     // В случае ошибки сбрасываем состояние аутентификации
     updateConnectionDisplay(false);
+    authReady.value = true;
     return { authenticated: false };
   }
 };
@@ -467,6 +463,7 @@ const disconnect = async () => {
     localStorage.removeItem('address');
     localStorage.removeItem('guestId');
     localStorage.removeItem('guestMessages');
+    removeFromSessionStorage('guestMessages');
     localStorage.removeItem('telegramId');
     localStorage.removeItem('email');
     localStorage.removeItem('authData');
@@ -484,7 +481,7 @@ const disconnect = async () => {
     // Удаляем класс подключенного кошелька
     document.body.classList.remove('wallet-connected');
 
-    console.log('User disconnected successfully and all identifiers cleared');
+    debugLog('User disconnected successfully and all identifiers cleared');
 
     // Полная перезагрузка — сбрасывает in-memory данные защищённых страниц
     window.location.replace('/');
@@ -506,7 +503,7 @@ const updateProcessedGuestIds = (ids) => {
 // Функция для обновления отображения подключения в UI
 const updateConnectionDisplay = (isConnected, authType, authData = {}) => {
   try {
-    console.log('Updating connection display:', { isConnected, authType, authData });
+    debugLog('Updating connection display:', { isConnected, authType, authData });
 
     if (isConnected) {
       document.body.classList.add('wallet-connected');
@@ -556,20 +553,6 @@ const updateConnectionDisplay = (isConnected, authType, authData = {}) => {
 };
 
 /**
- * Связывает новый идентификатор с текущим аккаунтом пользователя
- * @param {string} type - Тип идентификатора (wallet, email, telegram)
- * @param {string} value - Значение идентификатора
- * @returns {Promise<Object>} - Результат операции
- */
-const linkIdentity = async (type, value) => {
-  const response = await axios.post('/identities/link', {
-    type,
-    value,
-  });
-  return response.data;
-};
-
-/**
  * Удаляет идентификатор пользователя
  * @param {string} provider - Тип идентификатора (wallet, email, telegram)
  * @param {string} providerId - Значение идентификатора
@@ -585,6 +568,7 @@ const deleteIdentity = async (provider, providerId) => {
 // === SINGLETON API ===
 const authApi = {
   isAuthenticated,
+  authReady,
   authType,
   userId,
   address,
@@ -601,7 +585,6 @@ const authApi = {
   updateIdentities,
   updateProcessedGuestIds,
   updateConnectionDisplay,
-  linkIdentity,
   deleteIdentity,
   checkTokenBalances,
   checkUserAccessLevel,

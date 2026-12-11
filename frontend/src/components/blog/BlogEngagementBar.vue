@@ -5,9 +5,9 @@
 
 <template>
   <section v-if="pageId" ref="rootEl" class="blog-engagement">
-    <Teleport v-if="mediaRail && mediaRailTargetReady" to="#blog-article-media-rail">
+    <Teleport v-if="mediaRail && mediaRailTargetReady" :to="mediaRailTarget">
       <BlogMediaRail
-        show-subscribe
+        :show-subscribe="showSubscribe"
         :subscribe-active="showSubscribeForm"
         :counts="engagement.reactions"
         :my-reaction="engagement.myReaction"
@@ -20,8 +20,12 @@
         :article-url="shareUrl"
         :page-title="pageTitle"
         :show-comments="false"
+        overlay
+        collapse-overflow
+        show-expand
         @select="handleReaction"
         @subscribe="openSubscribe"
+        @expand="$emit('expand')"
       />
     </Teleport>
     <div v-if="!mediaRail" class="blog-engagement__toolbar">
@@ -46,15 +50,6 @@
           :title="pageTitle"
           compact
         />
-        <button
-          type="button"
-          class="blog-engagement__icon-btn"
-          :class="{ 'blog-engagement__icon-btn--ok': savedOk }"
-          :title="t('blog.bookmark.action')"
-          @click="saveToBrowserBookmarks"
-        >
-          <BlogGlyph name="bookmark" :filled="savedOk" />
-        </button>
         <ListingContactActions
           v-if="pageId"
           icon-only
@@ -65,7 +60,7 @@
         />
         <span class="blog-engagement__icon-btn blog-engagement__icon-btn--static" :title="t('blog.views.label')">
           <BlogGlyph name="views" />
-          <span class="blog-engagement__count">{{ engagement.viewsCount || 0 }}</span>
+          <span class="blog-engagement__count">{{ formatCompactCount(engagement.viewsCount) }}</span>
         </span>
       </div>
     </div>
@@ -79,7 +74,7 @@
       @refresh="loadEngagement"
     />
 
-    <div v-if="!mediaRail && !showSubscribeForm" class="blog-engagement__footer-actions">
+    <div v-if="showSubscribe && !mediaRail && !showSubscribeForm" class="blog-engagement__footer-actions">
       <button
         type="button"
         class="btn btn-primary btn-sm blog-engagement__subscribe-btn"
@@ -139,14 +134,16 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch, nextTick } from 'vue';
+import { ref, computed, onBeforeUnmount, onMounted, watch, nextTick } from 'vue';
 import { useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import eventBus from '../../utils/eventBus';
 import blogEngagementService from '../../services/blogEngagementService';
 import { emptyReactionCounts } from '../../constants/blogReactions';
+import { listingPath } from '../../constants/listingsPath';
+import { formatCompactCount } from '../../utils/formatCompactCount';
 import {
-  catalogSelectionFromQuery,
+  catalogSelectionFromRoute,
   catalogSelectionToSubscribeFilters,
 } from '../../services/catalogFiltersService';
 import BlogShareBar from './BlogShareBar.vue';
@@ -156,9 +153,6 @@ import BlogGlyph from './BlogGlyph.vue';
 import ListingContactActions from './ListingContactActions.vue';
 import BlogSubscribeForm from './BlogSubscribeForm.vue';
 import BlogMediaRail from './BlogMediaRail.vue';
-import { useNotifications } from '../../composables/useNotifications';
-import { copyUrlForBookmark, isApplePlatform } from '../../utils/browserBookmark';
-
 const props = defineProps({
   pageId: { type: Number, default: null },
   pageSlug: { type: String, default: '' },
@@ -168,12 +162,14 @@ const props = defineProps({
   subscribeFilters: { type: Object, default: null },
   /** Столбик действий на карусели статьи (лента уже имеет свой rail) */
   mediaRail: { type: Boolean, default: false },
+  /** Страницы «О компании» — без подписки на ленту */
+  showSubscribe: { type: Boolean, default: true },
 });
+
+defineEmits(['expand']);
 
 const route = useRoute();
 const { t } = useI18n();
-const { showSuccessMessage } = useNotifications();
-
 const engagement = ref({
   reactions: emptyReactionCounts(),
   viewsCount: 0,
@@ -184,19 +180,27 @@ const engagement = ref({
 const isLoading = ref(false);
 const rootEl = ref(null);
 const showSubscribeForm = ref(false);
-const savedOk = ref(false);
 const mediaRailTargetReady = ref(false);
 const subscribeTargetReady = ref(false);
+const isListingFullscreenOpen = ref(false);
+const fullscreenRailTargetReady = ref(false);
+let fullscreenObserver = null;
 
 const subscribeFilters = computed(() => {
   if (props.subscribeFilters) return props.subscribeFilters;
-  return catalogSelectionToSubscribeFilters(catalogSelectionFromQuery(route.query));
+  return catalogSelectionToSubscribeFilters(catalogSelectionFromRoute(route));
 });
 
 const shareUrl = computed(() => {
   if (!props.pageSlug) return '';
-  return `${window.location.origin}/blog/${encodeURIComponent(props.pageSlug.trim())}`;
+  return `${window.location.origin}${listingPath(props.pageSlug)}`;
 });
+
+const mediaRailTarget = computed(() => (
+  isListingFullscreenOpen.value && fullscreenRailTargetReady.value
+    ? '#listing-carousel-fullscreen-rail'
+    : '#blog-article-media-rail'
+));
 
 function applyReactionResult(result) {
   if (!result) return;
@@ -268,18 +272,17 @@ function openSubscribe() {
   });
 }
 
-async function saveToBrowserBookmarks() {
-  await copyUrlForBookmark(shareUrl.value);
-  savedOk.value = true;
-  setTimeout(() => { savedOk.value = false; }, 2000);
-  showSuccessMessage(
-    isApplePlatform() ? t('blog.bookmark.hintMac') : t('blog.bookmark.hintWin')
-  );
-}
-
 function scrollToComments() {
   const el = rootEl.value?.querySelector('#blog-comments') || rootEl.value;
   el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+async function syncFullscreenRailTarget() {
+  if (typeof document === 'undefined') return;
+  const open = document.body.classList.contains('listing-carousel-fullscreen-open');
+  isListingFullscreenOpen.value = open;
+  if (open) await nextTick();
+  fullscreenRailTargetReady.value = Boolean(document.getElementById('listing-carousel-fullscreen-rail'));
 }
 
 watch(
@@ -300,8 +303,18 @@ watch(
 defineExpose({ scrollToComments });
 
 onMounted(async () => {
+  if (typeof document !== 'undefined') {
+    syncFullscreenRailTarget();
+    fullscreenObserver = new MutationObserver(syncFullscreenRailTarget);
+    fullscreenObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  }
   await loadEngagement();
   await recordViewOnce();
+});
+
+onBeforeUnmount(() => {
+  fullscreenObserver?.disconnect();
+  fullscreenObserver = null;
 });
 
 watch(() => props.pageId, async () => {

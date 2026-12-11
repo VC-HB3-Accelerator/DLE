@@ -1,23 +1,34 @@
 import { createI18n } from 'vue-i18n';
-import ruBase from './ru.json';
-import enBase from './en.json';
-import settingsRu from './settings.ru.json';
-import settingsEn from './settings.en.json';
-import deployRu from './deploy.ru.json';
-import deployEn from './deploy.en.json';
+import ruCore from './ru.json?locale-part=core';
+import settingsRuCore from './settings.ru.json?locale-part=core';
+import aboutRu from './about.ru.json';
 import elementPlusRu from 'element-plus/dist/locale/ru.mjs';
 import elementPlusEn from 'element-plus/dist/locale/en.mjs';
 
-function mergeLocale(base, settings, deploy) {
+function mergeLocale(base, settings, deploy, about) {
   return {
     ...base,
+    blog: { ...(base.blog || {}), about },
     settings: { ...(base.settings || {}), ...settings },
     deploy,
   };
 }
 
-const ru = mergeLocale(ruBase, settingsRu, deployRu);
-const en = mergeLocale(enBase, settingsEn, deployEn);
+// ru — язык по умолчанию и fallbackLocale: в основном бандле только то, что читают публичные страницы
+// (состав — LOCALE_SPLIT в vite.config.js), служебная часть — ensureRuExtraMessages; остальные языки — по требованию.
+const ru = mergeLocale(ruCore, settingsRuCore, {}, aboutRu);
+
+const LAZY_LOCALES = {
+  en: () =>
+    Promise.all([
+      import('./en.json'),
+      import('./settings.en.json'),
+      import('./deploy.en.json'),
+      import('./about.en.json'),
+    ]).then(([base, settings, deploy, about]) =>
+      mergeLocale(base.default, settings.default, deploy.default, about.default)
+    ),
+};
 
 const STORAGE_KEY = 'dle-ui-locale';
 const STORAGE_EXPLICIT_KEY = 'dle-ui-locale-explicit';
@@ -25,7 +36,9 @@ const SUPPORTED = ['ru', 'en'];
 const DEFAULT_LOCALE = 'ru';
 
 function hostnameOf(hostname) {
-  return String(hostname || '').replace(/^www\./i, '').toLowerCase();
+  return String(hostname || '')
+    .replace(/^www\./i, '')
+    .toLowerCase();
 }
 
 export function isRuHost(hostname) {
@@ -78,7 +91,7 @@ export const i18n = createI18n({
   legacy: false,
   locale: resolveInitialLocale(),
   fallbackLocale: DEFAULT_LOCALE,
-  messages: { ru, en },
+  messages: { ru },
 });
 
 export const elementPlusLocales = {
@@ -86,12 +99,67 @@ export const elementPlusLocales = {
   en: elementPlusEn,
 };
 
-export function setAppLocale(locale, { explicit = false } = {}) {
+const loadingLocales = new Map();
+function ensureLocaleMessages(locale) {
+  if (!LAZY_LOCALES[locale] || i18n.global.availableLocales.includes(locale)) {
+    return Promise.resolve();
+  }
+  if (!loadingLocales.has(locale)) {
+    const pending = LAZY_LOCALES[locale]()
+      .then((messages) => {
+        i18n.global.setLocaleMessage(locale, messages);
+      })
+      .finally(() => {
+        loadingLocales.delete(locale);
+      });
+    loadingLocales.set(locale, pending);
+  }
+  return loadingLocales.get(locale);
+}
+
+let ruExtraPending = null;
+/** Служебные переводы ru (настройки, контракты, контакты и т.п.) — нужны всем экранам, кроме публичных. */
+export function ensureRuExtraMessages() {
+  if (!ruExtraPending) {
+    ruExtraPending = Promise.all([
+      import('./ru.json?locale-part=extra'),
+      import('./settings.ru.json?locale-part=extra'),
+      import('./deploy.ru.json?locale-part=extra'),
+    ])
+      .then(([base, settings, deploy]) => {
+        i18n.global.mergeLocaleMessage('ru', {
+          ...base.default,
+          settings: settings.default,
+          deploy: deploy.default,
+        });
+      })
+      .catch((error) => {
+        ruExtraPending = null;
+        throw error;
+      });
+  }
+  return ruExtraPending;
+}
+
+let localeRequestSeq = 0;
+/** Переводы нужного языка подгружаются до переключения, чтобы не мигали ключи/русский текст. */
+export async function setAppLocale(locale, { explicit = false } = {}) {
   if (!SUPPORTED.includes(locale)) {
     return;
   }
   if (typeof window !== 'undefined' && isRuHost(window.location.hostname)) {
     locale = 'ru';
+  }
+  const seq = ++localeRequestSeq;
+  try {
+    await ensureLocaleMessages(locale);
+  } catch (error) {
+    console.error('[i18n] Не удалось загрузить переводы:', locale, error);
+    return;
+  }
+  // Пока грузились переводы, пользователь мог выбрать другой язык.
+  if (seq !== localeRequestSeq) {
+    return;
   }
   i18n.global.locale.value = locale;
   localStorage.setItem(STORAGE_KEY, locale);

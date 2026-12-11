@@ -15,9 +15,9 @@ const router = express.Router();
 const { resolveDleProvider } = require('../services/dleNetworkResolveService');
 const {
   fetchSupportedChains,
-  ReaderNotFoundError,
 } = require('../services/dleReaderResolveService');
 const { getChainName } = require('../utils/chainNames');
+const { errorStatus, publicErrorMessage } = require('../utils/publicError');
 
 /**
  * Список поддерживаемых сетей DLE через DLEReader.listSupportedChains
@@ -55,10 +55,10 @@ router.post('/get-supported-chains', async (req, res) => {
     });
   } catch (error) {
     console.error('[DLE Multichain] get-supported-chains:', error);
-    const status = error instanceof ReaderNotFoundError ? 404 : 500;
+    const status = errorStatus(error);
     res.status(status).json({
       success: false,
-      error: error.message || 'Не удалось получить список сетей',
+      error: publicErrorMessage(error, 'Не удалось получить список сетей', status),
       code: error.code || undefined,
     });
   }

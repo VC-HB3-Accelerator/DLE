@@ -49,13 +49,28 @@ function isAbortError(err) {
   return false;
 }
 
-async function oneShot(file, pageId, signal, purpose) {
+async function oneShot(file, pageId, signal, purpose, onProgress) {
   throwIfAborted(signal);
   const formData = new FormData();
   formData.append('media', file);
   if (pageId) formData.append('page_id', String(pageId));
   if (purpose) formData.append('purpose', String(purpose));
-  const response = await api.post('/uploads/media', formData, { signal });
+  const response = await api.post('/uploads/media', formData, {
+    signal,
+    onUploadProgress: (evt) => {
+      if (!onProgress) return;
+      const total = Number(evt?.total) || 0;
+      const loaded = Number(evt?.loaded) || 0;
+      if (total > 0) {
+        onProgress({
+          percent: Math.min(99, Math.max(1, Math.round((loaded / total) * 100))),
+          phase: 'oneshot',
+        });
+        return;
+      }
+      if (loaded > 0) onProgress({ percent: 1, phase: 'oneshot' });
+    },
+  });
   throwIfAborted(signal);
   return response.data && response.data.data;
 }
@@ -113,8 +128,8 @@ export async function uploadContentMedia(file, { pageId, purpose, onProgress, si
 
   try {
     if (!shouldUseChunked(kind, file.size)) {
-      if (onProgress) onProgress({ percent: 5, phase: 'oneshot' });
-      const data = await oneShot(file, pageId, signal, purpose);
+      if (onProgress) onProgress({ percent: 1, phase: 'oneshot' });
+      const data = await oneShot(file, pageId, signal, purpose, onProgress);
       if (onProgress) onProgress({ percent: 100, phase: 'done' });
       return data;
     }

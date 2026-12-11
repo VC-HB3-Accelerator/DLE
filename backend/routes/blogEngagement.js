@@ -11,6 +11,8 @@ const { hasPermission, PERMISSIONS } = require('/app/shared/permissions');
 const blogEngagementService = require('../services/blogEngagementService');
 const blogFeedService = require('../services/blogFeedService');
 const db = require('../db');
+const { LISTINGS_PATH } = require('../utils/listingsPath');
+const { errorStatus, publicErrorMessage } = require('../utils/publicError');
 
 // Те же лимиты, что на /api/auth/email/* (пакет B OTP)
 const emailOtpInitLimiter = rateLimit({
@@ -27,6 +29,15 @@ const emailOtpVerifyLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { success: false, error: 'Слишком много попыток ввода кода. Подождите 15 минут.' },
+});
+
+// Карточки ленты засчитывают просмотр при показе — поэтому лимит щедрый; общий лимит /api их не считает
+const viewLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 600,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Слишком много запросов, попробуйте позже' },
 });
 
 function getSessionUserId(req) {
@@ -49,6 +60,30 @@ async function userIsEditor(req) {
     return false;
   }
 }
+
+function sendEngagementError(res, error, fallback) {
+  const status = errorStatus(error);
+  res.status(status).json({ error: publicErrorMessage(error, fallback, status) });
+}
+
+const ENGAGEMENT_BATCH_MAX = 100;
+
+/** Счётчики карточек ленты: ?ids=1,2,3 → { items: { [id]: {...} } } */
+router.get('/engagement', async (req, res) => {
+  try {
+    const ids = String(req.query.ids || '')
+      .split(',')
+      .map((s) => parseInt(s, 10))
+      .filter((n) => Number.isInteger(n) && n > 0)
+      .slice(0, ENGAGEMENT_BATCH_MAX);
+    if (!ids.length) return res.status(400).json({ error: 'Некорректный ids' });
+    const items = await blogEngagementService.getEngagementSummaries(ids, getSessionUserId(req));
+    res.json({ items });
+  } catch (error) {
+    console.error('[blogEngagement] GET engagement batch:', error);
+    res.status(500).json({ error: 'Ошибка загрузки engagement' });
+  }
+});
 
 router.get('/pages/:pageId/engagement', async (req, res) => {
   try {
@@ -76,7 +111,7 @@ router.post('/pages/:pageId/like', requireAuth, async (req, res) => {
     res.json(result);
   } catch (error) {
     console.error('[blogEngagement] POST like:', error);
-    res.status(400).json({ error: error.message || 'Ошибка реакции' });
+    sendEngagementError(res, error, 'Ошибка реакции');
   }
 });
 
@@ -92,11 +127,11 @@ router.post('/pages/:pageId/reaction', requireAuth, async (req, res) => {
     res.json(result);
   } catch (error) {
     console.error('[blogEngagement] POST reaction:', error);
-    res.status(400).json({ error: error.message || 'Ошибка реакции' });
+    sendEngagementError(res, error, 'Ошибка реакции');
   }
 });
 
-router.post('/pages/:pageId/view', async (req, res) => {
+router.post('/pages/:pageId/view', viewLimiter, async (req, res) => {
   try {
     const pageId = parseInt(req.params.pageId, 10);
     if (!pageId || Number.isNaN(pageId)) {
@@ -106,7 +141,7 @@ router.post('/pages/:pageId/view', async (req, res) => {
     res.json(result);
   } catch (error) {
     console.error('[blogEngagement] POST view:', error);
-    res.status(400).json({ error: error.message || 'Ошибка просмотра' });
+    sendEngagementError(res, error, 'Ошибка просмотра');
   }
 });
 
@@ -127,7 +162,7 @@ router.post('/pages/:pageId/comments', requireAuth, async (req, res) => {
     res.status(201).json(comment);
   } catch (error) {
     console.error('[blogEngagement] POST comment:', error);
-    res.status(400).json({ error: error.message || 'Ошибка комментария' });
+    sendEngagementError(res, error, 'Ошибка комментария');
   }
 });
 
@@ -143,7 +178,7 @@ router.delete('/comments/:commentId', requireAuth, async (req, res) => {
     res.json({ success: true });
   } catch (error) {
     console.error('[blogEngagement] DELETE comment:', error);
-    res.status(400).json({ error: error.message || 'Ошибка удаления' });
+    sendEngagementError(res, error, 'Ошибка удаления');
   }
 });
 
@@ -168,7 +203,8 @@ router.post('/subscriptions/request-code', emailOtpInitLimiter, async (req, res)
     return res.json({ success: true, message: 'Код подтверждения отправлен на email' });
   } catch (error) {
     console.error('[blogEngagement] POST subscriptions/request-code:', error);
-    res.status(error.status || 500).json({ error: error.message || 'Ошибка отправки кода' });
+    const status = errorStatus(error);
+    res.status(status).json({ error: status >= 500 ? 'Ошибка отправки кода' : (error.message || 'Ошибка отправки кода') });
   }
 });
 
@@ -177,7 +213,8 @@ router.post('/subscriptions/request-code', emailOtpInitLimiter, async (req, res)
  */
 router.post('/subscriptions/verify', emailOtpVerifyLimiter, async (req, res) => {
   try {
-    const email = String(req.body?.email || req.session?.pendingEmail || '').trim().toLowerCase();
+    // Email только из сессии (его кладёт request-code): из тела запроса — подбор кода к чужой почте
+    const email = String(req.session?.pendingEmail || '').trim().toLowerCase();
     const code = String(req.body?.code || '').trim();
     const privacyConsent = Boolean(req.body?.privacy_consent ?? req.body?.privacyAccepted ?? req.session?.emailPrivacyAccepted);
     const filters = req.body?.filters || {};
@@ -200,10 +237,6 @@ router.post('/subscriptions/verify', emailOtpVerifyLimiter, async (req, res) => 
     const sessionService = require('../services/session-service');
     const consentService = require('../services/consentService');
     const blogSubscriptionService = require('../services/blogSubscriptionService');
-
-    if (!req.session.pendingEmail) {
-      req.session.pendingEmail = email;
-    }
 
     const codeVerificationResult = await verificationService.verifyCode(code, 'email', req.session.pendingEmail);
     if (!codeVerificationResult.valid) {
@@ -236,6 +269,7 @@ router.post('/subscriptions/verify', emailOtpVerifyLimiter, async (req, res) => 
     }
     const userAccessLevel = authService.userAccessLevelFromAccess(resolvedAccess, walletLevel);
 
+    await sessionService.regenerateKeepingData(req);
     req.session.userId = authResult.userId;
     req.session.authenticated = true;
     req.session.authType = 'email';
@@ -281,8 +315,9 @@ router.post('/subscriptions/verify', emailOtpVerifyLimiter, async (req, res) => 
     });
   } catch (error) {
     console.error('[blogEngagement] POST subscriptions/verify:', error);
-    res.status(error.status || 400).json({
-      error: error.message || 'Ошибка подписки',
+    const status = errorStatus(error);
+    res.status(status).json({
+      error: publicErrorMessage(error, 'Ошибка подписки', status),
       code: error.code || null,
     });
   }
@@ -309,8 +344,9 @@ router.post('/subscriptions', requireAuth, async (req, res) => {
     res.json({ success: true, subscription });
   } catch (error) {
     console.error('[blogEngagement] POST subscriptions:', error);
-    res.status(error.status || 400).json({
-      error: error.message || 'Ошибка подписки',
+    const status = errorStatus(error);
+    res.status(status).json({
+      error: publicErrorMessage(error, 'Ошибка подписки', status),
       code: error.code || null,
     });
   }
@@ -354,8 +390,8 @@ router.get('/subscriptions/unsubscribe', async (req, res) => {
   try {
     const blogSubscriptionService = require('../services/blogSubscriptionService');
     await blogSubscriptionService.unsubscribeByToken(req.query.token);
-    const baseUrl = process.env.FRONTEND_URL || process.env.PRERENDER_BASE_URL || 'http://localhost:9000';
-    res.redirect(302, `${baseUrl.replace(/\/$/, '')}/blog/my-subscriptions?unsubscribed=1`);
+    const baseUrl = process.env.FRONTEND_URL || 'http://localhost:9000';
+    res.redirect(302, `${baseUrl.replace(/\/$/, '')}${LISTINGS_PATH}/my-subscriptions?unsubscribed=1`);
   } catch (error) {
     console.error('[blogEngagement] GET unsubscribe:', error);
     res.status(400).send('Ссылка отписки недействительна или устарела.');
@@ -371,8 +407,8 @@ router.post('/subscribe', async (req, res) => {
 });
 
 router.get('/subscribe/confirm', async (req, res) => {
-  const baseUrl = process.env.FRONTEND_URL || process.env.PRERENDER_BASE_URL || 'http://localhost:9000';
-  res.redirect(302, `${baseUrl.replace(/\/$/, '')}/blog?subscribe=1`);
+  const baseUrl = process.env.FRONTEND_URL || 'http://localhost:9000';
+  res.redirect(302, `${baseUrl.replace(/\/$/, '')}${LISTINGS_PATH}?subscribe=1`);
 });
 
 router.get('/subscribers', requireAuth, async (req, res) => {
@@ -426,15 +462,16 @@ router.put('/feed-settings', requireAuth, async (req, res) => {
       pins: req.body?.pins,
       guest_limit: req.body?.guest_limit,
     });
+    await require('../services/feedCacheService').invalidateFeedCaches('feed_settings');
     res.json(settings);
   } catch (error) {
     console.error('[blogEngagement] PUT feed-settings:', error);
-    const status = error.status || 500;
-    res.status(status).json({ error: error.message || 'Ошибка сохранения настроек ленты' });
+    const status = errorStatus(error);
+    res.status(status).json({ error: status >= 500 ? 'Ошибка сохранения настроек ленты' : (error.message || 'Ошибка сохранения настроек ленты') });
   }
 });
 
-/** Публичный статус: настроен ли редактор book-call для кнопок Написать/Позвонить */
+/** Публичный статус: настроен ли редактор book-call для кнопки «Позвонить» */
 router.get('/listing-contact/status', async (req, res) => {
   try {
     const listingContactService = require('../services/listingContactService');
@@ -446,51 +483,33 @@ router.get('/listing-contact/status', async (req, res) => {
   }
 });
 
-/** Автосохранение / финальная отправка лида гостя (email или телефон) */
-router.post('/listing-contact/guest-lead', async (req, res) => {
+/**
+ * Консультация по объявлению: гость → public редактора, вошедший → public автора.
+ * Body: { pageId, guestId? } — guestId нужен без сессии.
+ */
+router.post('/listing-contact/consult', async (req, res) => {
   try {
     const listingContactService = require('../services/listingContactService');
-    const body = req.body || {};
-    const result = await listingContactService.upsertGuestLead({
-      pageId: body.page_id,
-      action: body.action === 'call' ? 'call' : 'write',
-      contactRaw: body.contact,
-      privacyConsent: Boolean(body.privacy_consent),
-      guestSession: body.guest_session || req.sessionID || null,
-      finalize: Boolean(body.finalize),
-    });
-    res.json(result);
-  } catch (error) {
-    console.error('[blogEngagement] POST listing-contact/guest-lead:', error);
-    const status = error.status || 500;
-    res.status(status).json({
-      error: error.message || 'Ошибка сохранения контакта',
-      code: error.code || null,
-    });
-  }
-});
-
-/** Авторизованный пользователь: «Написать» редактору book-call */
-router.post('/listing-contact/write', requireAuth, async (req, res) => {
-  try {
-    const listingContactService = require('../services/listingContactService');
-    const userId = getSessionUserId(req);
-    if (!userId) {
-      return res.status(401).json({ error: 'Требуется вход' });
+    const pageId = Number(req.body?.pageId);
+    if (!Number.isInteger(pageId) || pageId <= 0) {
+      return res.status(400).json({ success: false, error: 'pageId обязателен', code: 'PAGE_ID_REQUIRED' });
     }
-    const body = req.body || {};
-    const result = await listingContactService.writeAsUser({
-      pageId: body.page_id,
-      action: body.action === 'call' ? 'call' : 'write',
-      userId,
+    const sessionUserId = req.session?.userId || null;
+    const guestId = req.body?.guestId || req.session?.guestId || null;
+    const data = await listingContactService.sendListingConsult({
+      pageId,
+      sessionUserId,
+      guestId,
+      messagePrefix: req.body?.messagePrefix || null,
     });
-    res.json(result);
+    res.json(data);
   } catch (error) {
-    console.error('[blogEngagement] POST listing-contact/write:', error);
-    const status = error.status || 500;
+    const status = Number(error.status) || 500;
+    console.error('[blogEngagement] POST listing-contact/consult:', error);
     res.status(status).json({
-      error: error.message || 'Не удалось отправить запрос',
-      code: error.code || null,
+      success: false,
+      error: status >= 500 ? 'Ошибка отправки консультации' : (error.message || 'Ошибка отправки'),
+      code: error.code || undefined,
     });
   }
 });

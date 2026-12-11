@@ -14,6 +14,7 @@ import axios from 'axios';
 import { i18n } from '@/locales/index.js';
 
 const t = (key, params) => i18n.global.t(key, params);
+const debugError = import.meta.env.DEV ? console.error.bind(console) : () => {};
 
 // Создаем экземпляр axios с базовым URL и таймаутами
 const api = axios.create({
@@ -36,19 +37,10 @@ api.interceptors.request.use(
       }
     }
     
-    // DEBUG: логируем все исходящие запросы
-    console.log('🌐 [AXIOS] Отправляем запрос:', {
-      method: config.method?.toUpperCase(),
-      url: config.url,
-      baseURL: config.baseURL,
-      fullURL: config.baseURL + config.url,
-      data: config.data ? '[ДАННЫЕ]' : 'нет данных'
-    });
-
     return config;
   },
   (error) => {
-    console.error('🌐 [AXIOS] Ошибка перед отправкой:', error);
+    debugError('🌐 [AXIOS] Ошибка перед отправкой:', error);
     return Promise.reject(error);
   }
 );
@@ -56,15 +48,6 @@ api.interceptors.request.use(
 // Добавляем перехватчик ответов для обработки ошибок
 api.interceptors.response.use(
   (response) => {
-    // DEBUG: логируем успешные ответы
-    console.log('🌐 [AXIOS] Получен ответ:', {
-      method: response.config.method?.toUpperCase(),
-      url: response.config.url,
-      status: response.status,
-      statusText: response.statusText,
-      contentType: response.headers['content-type']
-    });
-    
     // Проверяем, что ответ действительно JSON
     if (response.headers['content-type'] && 
         !response.headers['content-type'].includes('application/json')) {
@@ -77,8 +60,7 @@ api.interceptors.response.use(
     return response;
   },
   (error) => {
-    // DEBUG: логируем ошибки
-    console.error('🌐 [AXIOS] Ошибка ответа:', {
+    debugError('🌐 [AXIOS] Ошибка ответа:', {
       method: error.config?.method?.toUpperCase(),
       url: error.config?.url,
       message: error.message,

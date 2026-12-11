@@ -12,6 +12,7 @@ function rejectClientPrivateKey(body) {
     const err = new Error('Ключ не принимают в запросе. Он хранится в записи этой книги на ОС.');
     err.code = 'client_key_forbidden';
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 }
@@ -20,6 +21,7 @@ async function getBookPrivateKey(dleAddress) {
   if (!dleAddress) {
     const err = new Error('Адрес книги обязателен');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   const row = await dleAttachService.findDeployRowByDleAddress(dleAddress);
@@ -28,6 +30,7 @@ async function getBookPrivateKey(dleAddress) {
     const err = new Error('Нет ключа деплоя этой книги на ОС. Сохраните его в настройках книги.');
     err.code = 'no_book_key';
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   return { pk, deploymentId: row.deployment_id, row };
@@ -51,6 +54,7 @@ async function resolveModuleDeploymentId(dleAddress) {
   const err = new Error('Нет записи этой книги на ОС');
   err.code = 'no_book_row';
   err.status = 400;
+  err.expose = true;
   throw err;
 }
 

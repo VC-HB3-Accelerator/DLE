@@ -33,7 +33,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, provide, ref } from 'vue';
+import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import BaseLayout from '@/components/BaseLayout.vue';
@@ -84,8 +84,20 @@ const contactTitle = computed(() => {
   if (isCreateMode.value) return t('contacts.create.title');
   const name = contact.value?.name?.trim();
   if (name) return name;
-  return contact.value?.id ?? userId.value;
+  const id = contact.value?.id ?? userId.value;
+  return contact.value?.peer_only ? `#${id}` : id;
 });
+
+/** Собеседнику (только ID) доступна лишь переписка. */
+watch(
+  () => [contact.value?.peer_only, route.name],
+  ([peerOnly, name]) => {
+    if (peerOnly && name !== 'contact-details') {
+      router.replace({ name: 'contact-details', params: { id: String(userId.value) } });
+    }
+  },
+  { immediate: true }
+);
 
 async function handleContactsUpdate() {
   await reloadContact();
@@ -171,6 +183,18 @@ onUnmounted(() => {
   margin: 0;
   font-size: var(--font-size-sm);
   color: var(--color-grey);
+}
+
+/* Ширина и отступ как у колонки embedded-чата в ChatInterface.vue */
+@media (min-width: 1025px) {
+  .contact-details-content:has(.contact-chat-panel) .contact-details-header {
+    width: 100%;
+    max-width: 720px;
+    margin-left: auto;
+    margin-right: auto;
+    padding: 0 var(--spacing-md);
+    box-sizing: border-box;
+  }
 }
 
 @media (max-width: 768px) {

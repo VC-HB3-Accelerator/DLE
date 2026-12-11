@@ -12,6 +12,7 @@
   >
     <div class="storefront page-with-close">
       <PageCloseButton fallback="/" />
+      <h1 class="semantic-page-title">{{ sectionTitle || t('store.storefront.title') }}</h1>
       <header class="storefront__header">
         <CatalogLinkedFilters
           v-model="catalogFacets"
@@ -174,11 +175,11 @@
           </button>
           <div class="storefront__body">
             <h2>{{ p.title }}</h2>
+            <p v-if="p.is_external && p.external_source_label" class="storefront__source">
+              {{ t('store.storefront.externalFrom', { label: p.external_source_label }) }}
+            </p>
             <p class="storefront__desc">
               {{ p.summary || p.description || t('store.storefront.noDescription') }}
-            </p>
-            <p v-if="p.is_external" class="storefront__source">
-              {{ t('store.storefront.externalFrom', { label: p.external_source_label }) }}
             </p>
             <p class="storefront__price">
               {{ formatUnits(p.price_units, p.pay_token_decimals) }} {{ p.pay_token_symbol }}
@@ -226,7 +227,7 @@
                   :title="t('blog.views.label')"
                 >
                   <BlogGlyph name="views" />
-                  <span>{{ Number(p.views_count) || 0 }}</span>
+                  <span>{{ formatCompactCount(p.views_count) }}</span>
                 </span>
                 <button
                   type="button"
@@ -262,6 +263,7 @@ import BaseLayout from '../../components/BaseLayout.vue';
 import PageCloseButton from '@/components/PageCloseButton.vue';
 import StoreRating from '@/components/store/StoreRating.vue';
 import BlogGlyph from '@/components/blog/BlogGlyph.vue';
+import { formatCompactCount } from '@/utils/formatCompactCount';
 import { Menu, Monitor, Plus, Setting, ShoppingCart, User } from '@element-plus/icons-vue';
 import { useAuthContext } from '../../composables/useAuth';
 import { usePermissions } from '../../composables/usePermissions';
@@ -280,10 +282,11 @@ import {
 } from '../../services/storeService';
 import CatalogLinkedFilters from '@/components/catalog/CatalogLinkedFilters.vue';
 import {
-  catalogSelectionFromQuery,
+  catalogSelectionFromRoute,
   catalogSelectionToQuery,
   catalogTermsPayloadFromSelection,
   emptyCatalogSelection,
+  replaceRouteCatalogQuery,
 } from '@/services/catalogFiltersService';
 
 defineProps({
@@ -327,7 +330,8 @@ const error = ref('');
 const buyingId = ref(null);
 const cartCount = ref(storeCartCount());
 const viewMode = ref(readViewMode());
-const catalogFacets = ref(catalogSelectionFromQuery(route.query, { sectionParam: 'catalog_section' }));
+const storefrontCatalogOpts = { sectionParam: 'catalog_section' };
+const catalogFacets = ref(catalogSelectionFromRoute(route, storefrontCatalogOpts));
 let offCart = null;
 
 const catalogHasSelection = computed(() =>
@@ -477,7 +481,6 @@ function openProduct(id) {
   router.push({ name: 'store-product', params: { id } });
 }
 
-/** Карточка другого магазина: покупка и оплата происходят там же */
 function openExternal(p) {
   if (!p?.external_url) return;
   window.open(p.external_url, '_blank', 'noopener,noreferrer');
@@ -527,7 +530,7 @@ watch(() => route.params.slug, loadCatalog);
 watch(
   () => route.query,
   () => {
-    const next = catalogSelectionFromQuery(route.query, { sectionParam: 'catalog_section' });
+    const next = catalogSelectionFromRoute(route, storefrontCatalogOpts);
     const cur = catalogFacets.value || {};
     const keys = new Set([...Object.keys(cur), ...Object.keys(next)]);
     const same = [...keys].every((k) => (cur[k] || '') === (next[k] || ''));
@@ -535,12 +538,14 @@ watch(
       catalogFacets.value = next;
       loadCatalog();
     }
+    replaceRouteCatalogQuery(router, route, next, storefrontCatalogOpts);
   },
   { deep: true }
 );
 onMounted(async () => {
   await Promise.all([ensureScreenAccessLoaded(true), ensureActionAccessLoaded(true)]);
-  catalogFacets.value = catalogSelectionFromQuery(route.query, { sectionParam: 'catalog_section' });
+  catalogFacets.value = catalogSelectionFromRoute(route, storefrontCatalogOpts);
+  replaceRouteCatalogQuery(router, route, catalogFacets.value, storefrontCatalogOpts);
   loadCatalog();
   offCart = onStoreCartChange(() => {
     cartCount.value = storeCartCount();
@@ -556,6 +561,17 @@ onUnmounted(() => {
   padding: 1.25rem 1.5rem 2.5rem;
   max-width: 1100px;
   margin: 0 auto;
+}
+.semantic-page-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 .storefront__header {
   display: flex;
@@ -773,15 +789,6 @@ onUnmounted(() => {
   font-weight: 600;
   margin: 0.2rem 0;
 }
-.storefront__source {
-  font-size: 0.8rem;
-  opacity: 0.7;
-  margin: 0;
-}
-.storefront__external {
-  width: 100%;
-  text-decoration: none;
-}
 .storefront__cta {
   display: flex;
   flex-direction: column;
@@ -862,6 +869,14 @@ onUnmounted(() => {
   align-items: flex-start;
   gap: 0.85rem;
 }
+.storefront__source {
+  margin: 0;
+  font-size: 0.82rem;
+  opacity: 0.72;
+}
+.storefront__external {
+  width: fit-content;
+}
 .btn {
   display: inline-flex;
   align-items: center;
@@ -888,6 +903,10 @@ onUnmounted(() => {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 22%, transparent);
 }
 @media (max-width: 640px) {
+  .storefront {
+    padding-left: 0.75rem;
+    padding-right: 0.75rem;
+  }
   .storefront__header {
     gap: 0.5rem;
   }

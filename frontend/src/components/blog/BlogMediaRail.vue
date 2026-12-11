@@ -15,21 +15,10 @@
       'blog-media-rail--collapse': collapses,
       'blog-media-rail--desktop': !isMobile,
       'blog-media-rail--compact-menu': compactOverflowMenu,
+      'blog-media-rail--overlay': overlay,
     }"
     @click.stop
   >
-    <button
-      v-if="showComments"
-      type="button"
-      class="blog-media-rail__btn"
-      :title="t('blog.comments.action')"
-      @click="$emit('comments')"
-    >
-      <span class="blog-media-rail__count">{{ commentsCount }}</span>
-      <span class="blog-media-rail__icon">
-        <BlogGlyph name="comment" :size="railGlyphSize" />
-      </span>
-    </button>
     <ListingContactActions
       v-if="pageId"
       icon-only
@@ -67,6 +56,7 @@
         @click.stop
       >
         <button
+          v-if="showEngagement"
           type="button"
           class="blog-media-rail__btn"
           :role="moreOpen ? 'menuitem' : undefined"
@@ -79,14 +69,15 @@
             <BlogGlyph name="heart" :filled="liked" :size="railGlyphSize" />
           </span>
           <span class="blog-media-rail__label">{{ t('blog.likes.action') }}</span>
-          <span class="blog-media-rail__count">{{ likesCount }}</span>
+          <span class="blog-media-rail__count">{{ formatCompactCount(likesCount) }}</span>
         </button>
         <span
+          v-if="showEngagement"
           class="blog-media-rail__btn blog-media-rail__btn--static"
           :role="moreOpen ? 'menuitem' : undefined"
           :title="t('blog.views.label')"
         >
-          <span class="blog-media-rail__count">{{ viewsCount || 0 }}</span>
+          <span class="blog-media-rail__count">{{ formatCompactCount(viewsCount) }}</span>
           <span class="blog-media-rail__icon">
             <BlogGlyph name="views" :size="railGlyphSize" />
           </span>
@@ -108,20 +99,34 @@
           }}</span>
         </button>
         <button
+          v-if="showComments"
           type="button"
           class="blog-media-rail__btn"
           :role="moreOpen ? 'menuitem' : undefined"
-          :class="{ 'blog-media-rail__btn--ok': savedOk }"
-          :title="t('blog.bookmark.action')"
-          @click="onBookmark"
+          :title="t('blog.comments.action')"
+          @click="$emit('comments')"
         >
+          <span class="blog-media-rail__count">{{ commentsCount }}</span>
           <span class="blog-media-rail__icon">
-            <BlogGlyph name="bookmark" :filled="savedOk" :size="railGlyphSize" />
+            <BlogGlyph name="comment" :size="railGlyphSize" />
           </span>
-          <span class="blog-media-rail__label">{{ t('blog.bookmark.action') }}</span>
+          <span class="blog-media-rail__label">{{ t('blog.comments.action') }}</span>
         </button>
       </div>
     </Teleport>
+
+    <button
+      v-if="showExpand"
+      type="button"
+      class="blog-media-rail__btn blog-media-rail__expand-btn"
+      :title="t('blog.mediaRail.expand')"
+      :aria-label="t('blog.mediaRail.expand')"
+      @click="onExpand"
+    >
+      <span class="blog-media-rail__icon">
+        <BlogGlyph name="expand" :size="railGlyphSize" />
+      </span>
+    </button>
 
     <button
       ref="moreBtnEl"
@@ -149,7 +154,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useNotifications } from '../../composables/useNotifications';
-import { copyUrlForBookmark, isApplePlatform, shareOrCopyUrl } from '../../utils/browserBookmark';
+import { shareOrCopyUrl } from '../../utils/browserBookmark';
+import { formatCompactCount } from '../../utils/formatCompactCount';
 import { emptyReactionCounts } from '../../constants/blogReactions';
 import BlogGlyph from './BlogGlyph.vue';
 import ListingContactActions from './ListingContactActions.vue';
@@ -179,14 +185,18 @@ const props = defineProps({
   showComments: { type: Boolean, default: true },
   /** Лента: всегда меню «⋯». Объявление без пропа — «⋯» только на мобилке. */
   collapseOverflow: { type: Boolean, default: false },
+  showExpand: { type: Boolean, default: false },
+  /** Лайки и просмотры; без своей страницы (раздел «О компании») — скрыты */
+  showEngagement: { type: Boolean, default: true },
+  /** Вертикальная плитка: без белой полосы, белые иконки в тёмных кружках поверх фото. */
+  overlay: { type: Boolean, default: false },
 });
 
-const emit = defineEmits(['select', 'comments', 'subscribe']);
+const emit = defineEmits(['select', 'comments', 'subscribe', 'expand']);
 
 const { t } = useI18n();
 const { showSuccessMessage, showErrorMessage } = useNotifications();
 const sharedOk = ref(false);
-const savedOk = ref(false);
 const moreOpen = ref(false);
 const rootEl = ref(null);
 const moreBtnEl = ref(null);
@@ -269,14 +279,14 @@ async function onShare() {
   closeMore();
 }
 
-async function onBookmark() {
-  await saveToBrowserBookmarks();
-  closeMore();
-}
-
 function onSubscribe() {
   closeMore();
   emit('subscribe');
+}
+
+function onExpand() {
+  closeMore();
+  emit('expand');
 }
 
 watch(moreOpen, async (open) => {
@@ -326,14 +336,6 @@ async function sharePost() {
   }
 }
 
-async function saveToBrowserBookmarks() {
-  await copyUrlForBookmark(props.articleUrl);
-  savedOk.value = true;
-  setTimeout(() => { savedOk.value = false; }, 2000);
-  showSuccessMessage(
-    isApplePlatform() ? t('blog.bookmark.hintMac') : t('blog.bookmark.hintWin')
-  );
-}
 </script>
 
 <style scoped>
@@ -346,16 +348,18 @@ async function saveToBrowserBookmarks() {
   --rail-edge-gap: 16px;
   --rail-count-size: 12px;
   position: absolute;
-  right: max(var(--rail-edge-gap), env(safe-area-inset-right, 0px));
-  bottom: 24px;
+  top: 0;
+  right: 0;
+  bottom: 0;
   z-index: 4;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   justify-content: flex-end;
   gap: var(--rail-gap);
-  max-height: calc(100% - 12px);
-  color: #fff;
+  padding: 12px max(var(--rail-edge-gap), env(safe-area-inset-right, 0px)) 24px 10px;
+  background: #fff;
+  color: #000;
   font-size: var(--rail-count-size);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -365,7 +369,7 @@ async function saveToBrowserBookmarks() {
 
 .blog-media-rail--compact {
   --rail-gap: 10px;
-  bottom: 20px;
+  padding-bottom: 20px;
 }
 
 .blog-media-rail > * {
@@ -398,17 +402,16 @@ async function saveToBrowserBookmarks() {
   border: none;
   border-radius: 0;
   background: transparent;
-  color: #fff;
+  color: #000;
   cursor: pointer;
   line-height: 1;
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55));
   transition: opacity var(--transition-fast), transform var(--transition-fast);
 }
 
 .blog-media-rail__btn:hover,
 .blog-media-rail :deep(.listing-contact__icon-btn:hover:not(:disabled)) {
   background: transparent;
-  color: #fff;
+  color: #000;
   opacity: 0.88;
   transform: scale(1.06);
 }
@@ -423,12 +426,11 @@ async function saveToBrowserBookmarks() {
 }
 
 .blog-media-rail__btn--ok {
-  color: #7dffb3;
+  color: #0b7a3e;
 }
 
 .blog-media-rail__btn--liked {
-  color: #ff3040;
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45));
+  color: #d4001a;
 }
 
 .blog-media-rail__icon,
@@ -460,12 +462,11 @@ async function saveToBrowserBookmarks() {
 
 .blog-media-rail__count {
   order: -1;
-  color: #fff;
+  color: #000;
   font-size: 13px;
   font-weight: 600;
   line-height: 1;
   font-variant-numeric: tabular-nums;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
   min-width: var(--rail-count-min);
   margin: 0;
   padding: 0;
@@ -476,6 +477,8 @@ async function saveToBrowserBookmarks() {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
+  /* как у остальных кнопок рейла — иначе чат/звонок слипаются (gap: 0 в ListingContactActions) */
+  gap: var(--rail-gap);
 }
 
 .blog-media-rail :deep(.listing-contact__text) {
@@ -508,13 +511,11 @@ async function saveToBrowserBookmarks() {
   align-items: center;
   justify-content: flex-end;
   min-height: var(--rail-hit);
-  color: #fff;
+  color: #000;
   font-size: 13px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55));
 }
 
 .blog-media-rail--collapse .blog-media-rail__btn.blog-media-rail__more-btn {
@@ -606,6 +607,7 @@ async function saveToBrowserBookmarks() {
 .blog-media-rail__overflow--portal .blog-media-rail__count {
   grid-area: count;
   order: 0;
+  color: #fff;
   font-size: 13px;
   text-align: right;
   text-shadow: none;
@@ -646,11 +648,11 @@ async function saveToBrowserBookmarks() {
 @media (max-width: 1024px) {
   .blog-media-rail {
     --rail-edge-gap: 20px;
-    bottom: 20px;
+    padding-bottom: 20px;
   }
 
   .blog-media-rail--compact {
-    bottom: 16px;
+    padding-bottom: 16px;
   }
 
   .blog-media-rail--desktop {
@@ -665,13 +667,13 @@ async function saveToBrowserBookmarks() {
     --rail-gap: 10px;
     --rail-icon-count-gap: 8px;
     --rail-count-size: 12px;
-    right: max(var(--rail-edge-gap), env(safe-area-inset-right, 0px));
-    bottom: 12px;
+    padding-right: max(var(--rail-edge-gap), env(safe-area-inset-right, 0px));
+    padding-bottom: 12px;
   }
 
   .blog-media-rail--compact {
     --rail-gap: 8px;
-    bottom: 12px;
+    padding-bottom: 12px;
   }
 
   .blog-media-rail__btn {
@@ -692,12 +694,175 @@ async function saveToBrowserBookmarks() {
 @media (max-width: 380px) {
   .blog-media-rail {
     --rail-gap: 8px;
-    right: max(var(--rail-edge-gap), env(safe-area-inset-right, 0px));
-    bottom: 12px;
+    padding-right: max(var(--rail-edge-gap), env(safe-area-inset-right, 0px));
+    padding-bottom: 12px;
   }
 
   .blog-media-rail--compact {
     --rail-gap: 6px;
   }
+}
+
+/* Поверх фото: кружок держит контраст и на светлом, и на тёмном кадре; над точками карусели */
+.blog-media-rail.blog-media-rail--overlay {
+  --rail-icon: 24px;
+  --rail-hit: 44px;
+  --rail-gap: 24px;
+  padding: 12px 12px 34px 0;
+  background: transparent;
+}
+
+.blog-media-rail--overlay .blog-media-rail__btn,
+.blog-media-rail--overlay :deep(.listing-contact__icon-btn) {
+  position: relative;
+  justify-content: center;
+  width: var(--rail-hit);
+  height: var(--rail-hit);
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.42);
+  color: #fff;
+  backdrop-filter: blur(4px);
+  overflow: visible;
+}
+
+.blog-media-rail--overlay .blog-media-rail__btn:hover,
+.blog-media-rail--overlay :deep(.listing-contact__icon-btn:hover:not(:disabled)) {
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  opacity: 1;
+}
+
+.blog-media-rail--overlay .blog-media-rail__btn--ok {
+  color: #4ade80;
+}
+
+.blog-media-rail--overlay .blog-media-rail__icon,
+.blog-media-rail--overlay :deep(.listing-contact__icon-wrap) {
+  height: var(--rail-icon);
+}
+
+.blog-media-rail--overlay .blog-media-rail__count {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  min-width: 0;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  text-align: center;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+}
+
+:global(.blog-feed-card__media-wrap:has(.listing-carousel--fullscreen-open) .blog-media-rail.blog-media-rail--overlay),
+:global(.article-media-wrap:has(.listing-carousel--fullscreen-open) .blog-media-rail.blog-media-rail--overlay),
+:global(.is-carousel-fullscreen-source .blog-media-rail) {
+  --rail-icon: 24px;
+  --rail-hit: 44px;
+  --rail-gap: 24px;
+  position: fixed;
+  top: 50%;
+  right: max(18px, env(safe-area-inset-right, 0px));
+  bottom: auto;
+  z-index: 10080;
+  padding: 0;
+  background: transparent;
+  color: #fff;
+  transform: translateY(-50%);
+}
+
+:global(.is-carousel-fullscreen-source .blog-media-rail .blog-media-rail__btn),
+:global(.is-carousel-fullscreen-source .blog-media-rail .listing-contact__icon-btn) {
+  position: relative;
+  justify-content: center;
+  width: var(--rail-hit);
+  height: var(--rail-hit);
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.42);
+  color: #fff;
+  backdrop-filter: blur(4px);
+  overflow: visible;
+}
+
+:global(.is-carousel-fullscreen-source .blog-media-rail .blog-media-rail__icon),
+:global(.is-carousel-fullscreen-source .blog-media-rail .listing-contact__icon-wrap) {
+  width: var(--rail-icon);
+  height: var(--rail-icon);
+}
+
+:global(.is-carousel-fullscreen-source .blog-media-rail .blog-media-rail__count) {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  text-align: center;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+}
+
+:global(#listing-carousel-fullscreen-rail .blog-media-rail) {
+  --rail-icon: 24px;
+  --rail-hit: 44px;
+  --rail-gap: 24px;
+  position: static;
+  padding: 0;
+  background: transparent;
+  color: #fff;
+}
+
+:global(#listing-carousel-fullscreen-rail .blog-media-rail .blog-media-rail__btn),
+:global(#listing-carousel-fullscreen-rail .blog-media-rail .listing-contact__icon-btn) {
+  position: relative;
+  justify-content: center;
+  width: var(--rail-hit);
+  height: var(--rail-hit);
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.42);
+  color: #fff;
+  backdrop-filter: blur(4px);
+  overflow: visible;
+}
+
+:global(#listing-carousel-fullscreen-rail .blog-media-rail .blog-media-rail__icon),
+:global(#listing-carousel-fullscreen-rail .blog-media-rail .listing-contact__icon-wrap) {
+  width: var(--rail-icon);
+  height: var(--rail-icon);
+}
+
+:global(#listing-carousel-fullscreen-rail .blog-media-rail .blog-media-rail__count) {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  text-align: center;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+}
+
+:global(.blog-feed-card__media-wrap:has(.listing-carousel--fullscreen-open) .blog-media-rail__expand-btn),
+:global(.article-media-wrap:has(.listing-carousel--fullscreen-open) .blog-media-rail__expand-btn),
+:global(.is-carousel-fullscreen-source .blog-media-rail__expand-btn),
+:global(#listing-carousel-fullscreen-rail .blog-media-rail__expand-btn) {
+  display: none;
+}
+
+:global(body.listing-carousel-fullscreen-open .blog-media-rail__overflow--portal) {
+  z-index: 10090 !important;
 }
 </style>

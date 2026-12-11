@@ -64,6 +64,7 @@ function createDeepseekClient(settings) {
   if (!settings?.api_key) {
     const err = new Error('DeepSeek API key не настроен (Settings → AI → DeepSeek)');
     err.status = 400;
+    err.expose = true;
     err.code = 'DEEPSEEK_KEY_MISSING';
     throw err;
   }
@@ -75,6 +76,7 @@ function createQwenCloudClient(settings) {
   if (!settings?.api_key) {
     const err = new Error('Qwen Cloud API key не настроен (Settings → AI → Qwen Cloud)');
     err.status = 400;
+    err.expose = true;
     err.code = 'QWENCLOUD_KEY_MISSING';
     throw err;
   }
@@ -256,6 +258,7 @@ async function generateOpenAiChatResponse(opts) {
   if (!opts.settings?.api_key) {
     const err = new Error('OpenAI API key не настроен (Settings → AI → OpenAI)');
     err.status = 400;
+    err.expose = true;
     err.code = 'OPENAI_KEY_MISSING';
     throw err;
   }

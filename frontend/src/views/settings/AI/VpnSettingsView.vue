@@ -11,11 +11,10 @@
 -->
 
 <template>
-  <BaseLayout>
-    <AdminPageShell
+  <AdminPageShell
       :title="t('settings.ai.vpn.pageTitle')"
       :show-close="true"
-      fallback="/settings/ai"
+      fallback="/settings/security/integrations"
       variant="panel"
     >
       <p class="desc">{{ t('settings.ai.vpn.description') }}</p>
@@ -84,15 +83,13 @@
           {{ t('settings.ai.providerSettings.errorPrefix') }} {{ verifyError }}
         </div>
       </form>
-    </AdminPageShell>
-  </BaseLayout>
+  </AdminPageShell>
 </template>
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import axios from 'axios';
-import BaseLayout from '@/components/BaseLayout.vue';
 import AdminPageShell from '@/components/admin/AdminPageShell.vue';
 
 const { t } = useI18n();

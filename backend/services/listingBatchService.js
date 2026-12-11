@@ -652,6 +652,7 @@ function assertExecutableMode(job) {
     const err = new Error('Режим ask не запускает workers и не пишет файлы');
     err.code = 'ASK_MODE_READONLY';
     err.status = 409;
+    err.expose = true;
     throw err;
   }
 }
@@ -673,18 +674,21 @@ async function startBatch({
   if (!list.length) {
     const err = new Error('Не распознал brand/model в запросе');
     err.status = 400;
+    err.expose = true;
     err.code = 'NO_TARGETS';
     throw err;
   }
   if (!Number.isInteger(Number(ownerUserId)) || Number(ownerUserId) <= 0) {
     const err = new Error('Для batch нужен владелец задачи');
     err.status = 400;
+    err.expose = true;
     err.code = 'OWNER_REQUIRED';
     throw err;
   }
   if (!Number.isInteger(Number(targetOwnerUserId)) || Number(targetOwnerUserId) <= 0) {
     const err = new Error('Для сохранения медиа нужен профиль-владелец');
     err.status = 400;
+    err.expose = true;
     err.code = 'TARGET_OWNER_REQUIRED';
     throw err;
   }
@@ -797,12 +801,14 @@ async function decideBatchPlan(id, decision, { ownerUserId } = {}) {
   if (!job) {
     const err = new Error('Batch не найден');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
   assertOwned(job, ownerUserId, 'Batch не найден');
   if (job.run_mode !== 'plan' || job.cursor?.phase !== 'approve_plan') {
     const err = new Error('Задача не ожидает утверждения плана');
     err.status = 409;
+    err.expose = true;
     err.code = 'APPROVAL_NOT_PENDING';
     throw err;
   }
@@ -811,6 +817,7 @@ async function decideBatchPlan(id, decision, { ownerUserId } = {}) {
   if (!status) {
     const err = new Error('Решение должно быть approve или reject');
     err.status = 400;
+    err.expose = true;
     err.code = 'APPROVAL_DECISION_INVALID';
     throw err;
   }
@@ -854,6 +861,7 @@ async function cancelBatch(id, { ownerUserId } = {}) {
   if (!job) {
     const err = new Error('Batch не найден');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
   assertOwned(job, ownerUserId, 'Batch не найден');
@@ -897,6 +905,7 @@ async function tickBatch(id, { ownerUserId } = {}) {
   if (!job) {
     const err = new Error('Batch не найден');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
   assertOwned(job, ownerUserId, 'Batch не найден');
@@ -961,6 +970,7 @@ async function respondBatch(id, response, { ownerUserId } = {}) {
   if (!job) {
     const err = new Error('Batch не найден');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
   assertOwned(job, ownerUserId, 'Batch не найден');

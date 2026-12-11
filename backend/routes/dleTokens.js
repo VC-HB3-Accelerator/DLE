@@ -14,76 +14,13 @@ const express = require('express');
 const router = express.Router();
 const { ethers } = require('ethers');
 const { resolveDleProvider } = require('../services/dleNetworkResolveService');
+const { errorStatus, publicErrorMessage } = require('../utils/publicError');
 const {
   fetchGovernanceParams,
-  ReaderNotFoundError,
 } = require('../services/dleReaderResolveService');
-
-const TRANSFER_ABI = [
-  'event Transfer(address indexed from, address indexed to, uint256 value)',
-  'function totalSupply() external view returns (uint256)',
-  'function balanceOf(address account) external view returns (uint256)',
-  'function initializer() external view returns (address)',
-];
-
-/**
- * Кандидаты в holders: mint Transfer(from=0) + initializer, затем balanceOf > 0.
- */
-async function collectHoldersFromMints(dleAddress, provider) {
-  const dle = new ethers.Contract(dleAddress, TRANSFER_ABI, provider);
-  const totalSupplyBn = await dle.totalSupply();
-  const totalSupplyNum = Number(totalSupplyBn);
-  const candidates = new Set();
-
-  try {
-    const init = await dle.initializer();
-    if (init && init !== ethers.ZeroAddress) candidates.add(ethers.getAddress(init));
-  } catch (_) {
-    /* optional */
-  }
-
-  const currentBlock = await provider.getBlockNumber();
-  const searchRange = 50_000;
-  const chunkSize = 1_500;
-  const fromBlock = Math.max(0, currentBlock - searchRange);
-  const mintFilter = dle.filters.Transfer(ethers.ZeroAddress);
-
-  for (let start = fromBlock; start <= currentBlock; start += chunkSize) {
-    const end = Math.min(start + chunkSize - 1, currentBlock);
-    try {
-      const mints = await dle.queryFilter(mintFilter, start, end);
-      for (const ev of mints) {
-        const to = ev.args?.to;
-        if (to && to !== ethers.ZeroAddress) candidates.add(ethers.getAddress(to));
-      }
-    } catch (e) {
-      console.log(
-        `[DLE Tokens] mint Transfer ${start}-${end} skip:`,
-        e.shortMessage || e.message
-      );
-    }
-  }
-
-  const holders = [];
-  for (const address of candidates) {
-    try {
-      const balance = await dle.balanceOf(address);
-      if (balance > 0n) {
-        const balNum = Number(balance);
-        holders.push({
-          address,
-          balance: ethers.formatUnits(balance, 18),
-          percentage: totalSupplyNum > 0 ? (balNum / totalSupplyNum) * 100 : 0,
-        });
-      }
-    } catch (e) {
-      console.log(`[DLE Tokens] balanceOf ${address}:`, e.message);
-    }
-  }
-
-  holders.sort((a, b) => Number(b.balance) - Number(a.balance));
-  return { holders, totalSupply: ethers.formatUnits(totalSupplyBn, 18) };
-}
+const {
+  getTokenHoldersSnapshot,
+} = require('../services/dleTokenHoldersService');
 
 // Получить баланс токенов
 router.post('/get-token-balance', async (req, res) => {
@@ -116,7 +53,7 @@ router.post('/get-token-balance', async (req, res) => {
     console.error('[DLE Tokens] Ошибка при получении баланса токенов:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении баланса токенов: ' + error.message,
+      error: 'Ошибка при получении баланса токенов',
     });
   }
 });
@@ -152,16 +89,16 @@ router.post('/get-total-supply', async (req, res) => {
     });
   } catch (error) {
     console.error('[DLE Tokens] Ошибка при получении общего предложения токенов:', error);
-    const status = error instanceof ReaderNotFoundError ? 404 : 500;
+    const status = errorStatus(error);
     res.status(status).json({
       success: false,
-      error: 'Ошибка при получении общего предложения токенов: ' + error.message,
+      error: publicErrorMessage(error, 'Ошибка при получении общего предложения токенов', status),
       code: error.code || undefined,
     });
   }
 });
 
-// Получить держателей токенов (mint Transfer + balanceOf)
+// Получить текущих держателей: все Transfer от блока создания + balanceOf на подтверждённом блоке.
 router.post('/get-token-holders', async (req, res) => {
   try {
     const { dleAddress, offset = 0, limit = 10, chainId: preferChainId } = req.body;
@@ -175,29 +112,38 @@ router.post('/get-token-holders', async (req, res) => {
 
     console.log(`[DLE Tokens] Получение держателей токенов для DLE: ${dleAddress}`);
 
-    const { provider } = await resolveDleProvider(dleAddress, { preferChainId });
-    const { holders } = await collectHoldersFromMints(dleAddress, provider);
+    const { provider, chainId } = await resolveDleProvider(dleAddress, { preferChainId });
+    const snapshot = await getTokenHoldersSnapshot({ dleAddress, provider, chainId });
 
-    const start = Number(offset) || 0;
-    const lim = Number(limit) || 10;
-    const paginatedHolders = holders.slice(start, start + lim);
+    const start = Math.max(0, Number(offset) || 0);
+    const lim = Math.min(200, Math.max(1, Number(limit) || 10));
+    const paginatedHolders = snapshot.holders.slice(start, start + lim);
 
-    console.log(`[DLE Tokens] Найдено держателей токенов: ${holders.length}`);
+    console.log(`[DLE Tokens] Найдено держателей токенов: ${snapshot.holdersCount}`);
 
     res.json({
       success: true,
       data: {
+        chainId: snapshot.chainId,
+        dleAddress: snapshot.dleAddress,
+        blockNumber: snapshot.blockNumber,
+        confirmations: snapshot.confirmations,
+        totalSupply: snapshot.totalSupply,
         holders: paginatedHolders,
-        total: holders.length,
+        holdersCount: snapshot.holdersCount,
+        total: snapshot.holdersCount,
         offset: start,
         limit: lim,
+        source: snapshot.source,
       },
     });
   } catch (error) {
     console.error('[DLE Tokens] Ошибка при получении держателей токенов:', error);
-    res.status(500).json({
+    const status = errorStatus(error);
+    res.status(status).json({
       success: false,
-      error: 'Ошибка при получении держателей токенов: ' + error.message,
+      error: publicErrorMessage(error, 'Ошибка при получении держателей токенов', status),
+      code: error.code || undefined,
     });
   }
 });

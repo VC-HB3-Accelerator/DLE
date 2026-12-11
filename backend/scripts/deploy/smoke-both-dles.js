@@ -1,6 +1,6 @@
 /**
  * Ончейн smoke для эталонного MultiTest (3 testnets).
- * Parent A HV ops-retired. Snapshot: contracts-data/archive/
+ * Parent A HV ops-retired — см. data-room/stage-a/AUDIT-CODE-FULL.ru.md
  * Snapshot: contracts-data/archive/
  *
  * Без отправки tx: code/modules/bridges/transfer createProposal.staticCall

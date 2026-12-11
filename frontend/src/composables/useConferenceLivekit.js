@@ -118,6 +118,7 @@ export function createConferenceLivekitController(options = {}) {
   let remoteAudioMuted = false;
   let remoteVideoElement = null;
   let remoteVideoTrack = null;
+  let replacingCamera = false;
   const remoteAudioElements = new Set();
   const playbackUnlocks = new Map();
 
@@ -261,6 +262,23 @@ export function createConferenceLivekitController(options = {}) {
     }
   }
 
+  /**
+   * Своё превью: если в плитке уже играет этот же трек (в т.ч. превью из клика до входа в комнату) —
+   * не пересоздаём <video>. На телефоне каждый новый элемент секунды стоит чёрным до первых кадров.
+   */
+  function showLocalTrack(track, options) {
+    const localEl = localContainerEl?.() || null;
+    if (!localEl || !track) return;
+    const current = localEl.querySelector('video');
+    const media = track.mediaStreamTrack;
+    if (current && media && current.srcObject?.getVideoTracks?.()[0] === media) {
+      playMediaElement(current);
+      return;
+    }
+    clearContainer(localEl);
+    attachTrack(track, localEl, options);
+  }
+
   function refreshLocalPreview({ preferScreen = false } = {}) {
     const localEl = localContainerEl?.() || null;
     if (!localEl || !room) return;
@@ -268,17 +286,15 @@ export function createConferenceLivekitController(options = {}) {
     const screenPub = room.localParticipant.getTrackPublication(Track.Source.ScreenShare);
     const cameraPub = room.localParticipant.getTrackPublication(Track.Source.Camera);
 
+    if ((preferScreen || screenPub?.track) && screenPub?.track) {
+      showLocalTrack(screenPub.track, { mirror: false, fit: 'contain' });
+      return;
+    }
+    if (cameraPub?.track && !cameraPub.isMuted) {
+      showLocalTrack(cameraPub.track, { mirror: true, fit: 'cover' });
+      return;
+    }
     clearContainer(localEl);
-
-    if (preferScreen || screenPub?.track) {
-      if (screenPub?.track) {
-        attachTrack(screenPub.track, localEl, { mirror: false, fit: 'contain' });
-        return;
-      }
-    }
-    if (cameraPub?.track) {
-      attachTrack(cameraPub.track, localEl, { mirror: true, fit: 'cover' });
-    }
   }
 
   function handleTrackSubscribed(track, publication) {
@@ -317,6 +333,8 @@ export function createConferenceLivekitController(options = {}) {
   }
 
   function handleLocalTrackUnpublished(publication) {
+    // Замена камеры: в плитке уже превью нового трека — не стирать его
+    if (replacingCamera && publication?.source === Track.Source.Camera) return;
     if (publication?.source === Track.Source.ScreenShare || publication?.source === Track.Source.Camera) {
       refreshLocalPreview();
     }
@@ -410,19 +428,20 @@ export function createConferenceLivekitController(options = {}) {
     if (!media || media.readyState !== 'live') {
       throw new Error('Camera track ended before publish');
     }
-    await unpublishCamera();
-    const pub = await room.localParticipant.publishTrack(localTrack, {
-      source: Track.Source.Camera
-    });
-    const localEl = localContainerEl?.();
+    replacingCamera = true;
+    let pub;
+    try {
+      await unpublishCamera();
+      pub = await room.localParticipant.publishTrack(localTrack, {
+        source: Track.Source.Camera
+      });
+    } finally {
+      replacingCamera = false;
+    }
     const track = pub?.track || localTrack
       || room.localParticipant.getTrackPublication(Track.Source.Camera)?.track;
-    if (localEl && track) {
-      clearContainer(localEl);
-      attachTrack(track, localEl, { mirror: true, fit: 'cover' });
-    } else {
-      refreshLocalPreview();
-    }
+    if (track) showLocalTrack(track, { mirror: true, fit: 'cover' });
+    else refreshLocalPreview();
     return pub;
   }
 
@@ -438,13 +457,9 @@ export function createConferenceLivekitController(options = {}) {
       return;
     }
     const pub = await room.localParticipant.setCameraEnabled(true, CAMERA_CAPTURE);
-    const localEl = localContainerEl?.();
-    if (localEl) {
-      clearContainer(localEl);
-      const track = pub?.track
-        || room.localParticipant.getTrackPublication(Track.Source.Camera)?.track;
-      if (track) attachTrack(track, localEl, { mirror: true, fit: 'cover' });
-    }
+    const track = pub?.track
+      || room.localParticipant.getTrackPublication(Track.Source.Camera)?.track;
+    if (track) showLocalTrack(track, { mirror: true, fit: 'cover' });
   }
 
   /**

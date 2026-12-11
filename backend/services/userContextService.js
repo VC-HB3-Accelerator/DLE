@@ -86,7 +86,9 @@ async function getTagNames(tagIds) {
     // Находим таблицу "Теги клиентов"
     // encryptedDb.getData уже расшифровывает данные, поэтому используем поле name
     const tables = await encryptedDb.getData('user_tables', {});
-    const tagsTable = tables.find(table => table.name === 'Теги клиентов');
+    const tagsTable = [...tables]
+      .sort((a, b) => Number(a.id) - Number(b.id))
+      .find(table => table.name === 'Теги клиентов');
 
     if (!tagsTable) {
       logger.warn('[UserContextService] Таблица "Теги клиентов" не найдена');

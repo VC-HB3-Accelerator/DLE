@@ -9,7 +9,11 @@ import { computed, ref } from 'vue';
 import api from '@/api/axios';
 import { isScreenAllowed, roleKeyForScreens } from '@/shared/roleScreenAllowlist.js';
 import { cloneDefaultScreens, resolveScreenKey } from '@/shared/roleScreenCaps.js';
-import { userId as sessionUserId } from '@/composables/useAuth';
+import {
+  userId as sessionUserId,
+  isAuthenticated as sessionAuthenticated,
+  userAccessLevel as sessionAccessLevel
+} from '@/composables/useAuth';
 
 /** Как backend USER_OWN_WORKSPACE: приватные чаты нельзя выключить устаревшей матрицей. */
 const PRIVATE_CHAT_SCREEN_KEYS = Object.freeze([
@@ -18,17 +22,10 @@ const PRIVATE_CHAT_SCREEN_KEYS = Object.freeze([
 ]);
 
 function fallbackScreenRole() {
-  try {
-    // eslint-disable-next-line global-require, import/no-cycle
-    const auth = require('./useAuth.js');
-    if (!auth.isAuthenticated?.value) return 'guest';
-    const level = String(auth.userAccessLevel?.value?.level || '').toLowerCase();
-    if (level === 'editor' || level === 'readonly' || level === 'user') return level;
-    if (auth.userId?.value) return 'user';
-    return 'guest';
-  } catch {
-    return sessionUserId?.value ? 'user' : 'guest';
-  }
+  if (!sessionAuthenticated?.value) return 'guest';
+  const level = String(sessionAccessLevel?.value?.level || '').toLowerCase();
+  if (level === 'editor' || level === 'readonly' || level === 'user') return level;
+  return sessionUserId?.value ? 'user' : 'guest';
 }
 
 function withPrivateChatScreens(roleKey, map) {
@@ -65,8 +62,10 @@ export async function ensureScreenAccessLoaded(force = false) {
 
   inflight = (async () => {
     try {
+      // Ждёт guard роутера: при подвисшем API — дефолты роли, а не бесконечная загрузка
       const { data } = await api.get('/settings/my-screen-access', {
-        headers: { 'Cache-Control': 'no-store' }
+        headers: { 'Cache-Control': 'no-store' },
+        timeout: 5000
       });
       if (data?.success && data.data?.screens) {
         role.value = roleKeyForScreens(data.data.role);

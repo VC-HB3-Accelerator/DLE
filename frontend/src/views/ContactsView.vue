@@ -19,6 +19,7 @@
         <span v-if="newContacts.length" class="badge">+{{ newContacts.length }}</span>
       </h1>
       <ContactTable
+        :demo-mode="demoMode"
         :contacts="contacts"
         :new-contacts="newContacts"
         :new-messages="newMessages"
@@ -41,12 +42,15 @@ import { useContactsAndMessagesWebSocket } from '../composables/useContactsWebSo
 import { useAuthContext } from '@/composables/useAuth';
 import { usePermissions } from '@/composables/usePermissions';
 
+const props = defineProps({
+  demoMode: { type: Boolean, default: false }
+});
 const { t } = useI18n();
 const route = useRoute();
 const {
   contacts, newContacts, newMessages,
   markMessagesAsRead, markMessagesAsReadForUser, markContactAsRead, fetchContacts, clearContactsData
-} = useContactsAndMessagesWebSocket();
+} = useContactsAndMessagesWebSocket({ enabled: !props.demoMode });
 const auth = useAuthContext();
 const { canViewContacts } = usePermissions();
 
@@ -59,6 +63,7 @@ const profileOwnerId = computed(() => {
 
 // Отладочная информация о правах доступа
 onMounted(() => {
+  if (props.demoMode) return;
   console.log('[ContactsView] Permissions debug:', {
     canViewContacts: canViewContacts.value,
     userAccessLevel: auth.userAccessLevel,
@@ -71,6 +76,7 @@ onMounted(() => {
 
 // Отслеживаем изменения прав доступа
 watch(canViewContacts, (newValue, oldValue) => {
+  if (props.demoMode) return;
   console.log('[ContactsView] canViewContacts changed:', { newValue, oldValue });
   if (newValue && !oldValue) {
     // Если права появились, загружаем данные

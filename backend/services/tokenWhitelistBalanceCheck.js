@@ -9,6 +9,10 @@
 const { ethers } = require('ethers');
 const authTokenService = require('./authTokenService');
 const rpcProviderService = require('./rpcProviderService');
+const {
+  withEphemeralJsonRpcProvider,
+  withRpcTimeout,
+} = require('../utils/ephemeralJsonRpc');
 
 const ERC20_ABI = ['function balanceOf(address owner) view returns (uint256)'];
 const RPC_TIMEOUT_MS = Number(process.env.DLE_LICENSE_RPC_TIMEOUT_MS || 10000);
@@ -17,14 +21,6 @@ const TOKEN_DECIMALS = 18;
 
 function isValidAddress(value) {
   return /^0x[a-fA-F0-9]{40}$/.test(String(value || '').trim());
-}
-
-function withTimeout(promise, ms, label = 'RPC') {
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${label} timeout after ${ms}ms`)), ms);
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 async function withRetries(fn, retries = RPC_RETRIES) {
@@ -37,19 +33,6 @@ async function withRetries(fn, retries = RPC_RETRIES) {
     }
   }
   throw lastError;
-}
-
-function createProvider(rpcUrl) {
-  const provider = new ethers.JsonRpcProvider(rpcUrl, undefined, {
-    polling: false,
-    staticNetwork: true,
-  });
-  try {
-    provider._getConnection().timeout = RPC_TIMEOUT_MS;
-  } catch {
-    // ignore
-  }
-  return provider;
 }
 
 /**
@@ -114,19 +97,15 @@ async function readTokenBalance(tokenAddress, holderAddress, chainId) {
   return withRetries(async () => {
     const balance = await rpcProviderService.withRpcFailover(
       { chainId, rpcUrls },
-      async (rpcUrl) => {
-        const provider = createProvider(rpcUrl);
-        try {
+      (rpcUrl) => withEphemeralJsonRpcProvider(
+        rpcUrl,
+        chainId,
+        RPC_TIMEOUT_MS,
+        async (provider) => {
           const token = new ethers.Contract(tokenAddress, ERC20_ABI, provider);
-          return await withTimeout(
-            token.balanceOf(holderAddress),
-            RPC_TIMEOUT_MS,
-            'balanceOf'
-          );
-        } finally {
-          if (typeof provider.destroy === 'function') provider.destroy();
+          return withRpcTimeout(token.balanceOf(holderAddress), RPC_TIMEOUT_MS, 'balanceOf');
         }
-      }
+      )
     );
     return BigInt(balance.toString());
   });

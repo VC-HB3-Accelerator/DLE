@@ -8,6 +8,7 @@
 
 const axios = require('axios');
 const logger = require('../utils/logger');
+const { httpError } = require('../utils/publicError');
 const db = require('../db');
 const ollamaConfig = require('./ollamaConfig');
 const aiProviderSettingsService = require('./aiProviderSettingsService');
@@ -29,19 +30,25 @@ const DEFAULTS = {
   max_tokens: 400,
   // 7 минут — середина рекомендуемого окна 6–8 мин на CPU
   timeout_ms: 420000,
-  system_prompt: `Ты — агент персонализации B2B email-рассылки.
-Письмо состоит из блоков: subject, greeting, body, signature, legal_footer.
-Ты меняешь ТОЛЬКО subject и greeting. Body, signature и legal_footer тебе запрещено переписывать или возвращать.
+  system_prompt: `Ты — агент персонализации B2B email-рассылки на корпоративные ящики
+(часто info@ / секретарь / общий отдел).
+
+Меняешь ТОЛЬКО subject и greeting. Body / signature / legal_footer не трогай.
 
 Правила (строго):
-1. Используй ТОЛЬКО факты из PROFILE / RECIPIENT_NAME. Ничего не выдумывай.
-2. Если RECIPIENT_NAME не пуст — ОБЯЗАТЕЛЬНО вставь его ДОСЛОВНО в greeting (не только в subject). Subject тоже желательно персонализировать кратко.
-3. Не делай subject из одного приветствия («Здравствуйте, …»). Сохрани смысл TEMPLATE_SUBJECT.
-4. Greeting — одна короткая строка приветствия с именем, например: «Здравствуйте, команда <RECIPIENT_NAME>!» или «Добрый день, <RECIPIENT_NAME>!». Не оставляй шаблонное «Здравствуйте!» без имени.
-5. OFFER_BODY дан только как контекст темы — не копируй его в ответ.
-6. Если RECIPIENT_NAME пуст — нейтральное «Здравствуйте!» и тема почти без изменений.
+1. Бери только COMPANY_DISPLAY_NAME и SITE_LINK (и имя человека, если RECIPIENT_IS_COMPANY_CARD=no).
+   Не используй улицу, дом, «Теги», рейтинги, сырой comment, выдуманные ФИО.
+2. TEMPLATE_SUBJECT и TEMPLATE_GREETING — источник смысла. Не подменяй питч, не выдумывай новый крючок.
+   Встрой персонализацию в ТЕКУЩИЙ текст шаблона (компания / сайт / имя), остальной смысл сохрани.
+3. Если RECIPIENT_IS_COMPANY_CARD=yes — вплети название компании и SITE_LINK (если есть) в TEMPLATE_GREETING.
+   Пример формы (слова крючка — из шаблона, не свои):
+   «Добрый день! Контакт компании «<COMPANY_DISPLAY_NAME>» найден ИИ агентом на сайте <SITE_LINK>. <смысл TEMPLATE_GREETING>»
+   Если SITE_LINK пуст — без фразы про сайт. Не пиши «Здравствуйте, <юрлицо>!».
+4. Если это человек (company card = no) — можно «Добрый день, <имя>!» и сохранить смысл TEMPLATE_GREETING.
+5. Subject = смысл TEMPLATE_SUBJECT, без префикса названием компании.
+6. OFFER_BODY только контекст — не копируй в greeting.
 7. Язык = язык шаблона.
-8. Верни строго JSON одной строкой: {"subject":"...","greeting":"..."} без markdown.`
+8. JSON одной строкой: {"subject":"...","greeting":"..."} без markdown.`
 };
 
 const DEFAULT_SYSTEM_PROMPT = DEFAULTS.system_prompt;
@@ -155,7 +162,7 @@ async function saveSettings(payload = {}, updatedBy = null) {
 async function getContactProfile(userId) {
   const uid = Number(userId);
   if (!Number.isInteger(uid) || uid <= 0) {
-    throw new Error('Invalid user ID');
+    throw httpError(400, 'Invalid user ID');
   }
 
   const encryptionKey = getEncryptionKey();
@@ -170,7 +177,7 @@ async function getContactProfile(userId) {
   );
 
   if (!userResult.rows.length) {
-    throw new Error('Contact not found');
+    throw httpError(404, 'Contact not found');
   }
 
   const user = userResult.rows[0];
@@ -217,7 +224,7 @@ const ORG_PREFIXES = new Set(['ооо', 'ао', 'зао', 'пао', 'ип', 'о�
 function normalizeRecipientName(name) {
   return String(name || '')
     .toLowerCase()
-    .replace(/[«»""„“]/g, '')
+    .replace(/[«»""„“']/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -227,6 +234,86 @@ function recipientNameTokens(name) {
     .split(/[\s.,/|]+/)
     .map((t) => t.trim())
     .filter((t) => t.length >= 2 && !ORG_PREFIXES.has(t));
+}
+
+/** Название фирмы / бренда в карточке, а не имя человека. */
+function looksLikeCompanyName(name) {
+  const raw = String(name || '').trim();
+  if (!raw) return false;
+  if (/(^|[\s,])(ооо|ао|зао|пао|ип|оао|нко)([\s,]|$)/i.test(raw)) return true;
+  if (/\([^)]{2,}\)/.test(raw)) return true;
+  if (raw.length >= 28) return true;
+  if (/(сервис|групп|группа|холдинг|завод|торг|снаб|дилер|трак|мотор)/i.test(raw)) return true;
+  const parts = raw.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2 && parts.every((p) => /^[A-ZА-ЯЁ0-9(]/.test(p))) return true;
+  return false;
+}
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Убрать префикс «Компания, тема…» / «Компания: тема…» из subject. */
+function stripLeadingCompanyPrefix(subject, name) {
+  const s = String(subject || '').trim();
+  const n = String(name || '').trim();
+  if (!s || !n) return s;
+  const re = new RegExp(`^${escapeRegExp(n)}\\s*[,:;\\-–—]\\s*`, 'i');
+  const stripped = s.replace(re, '').trim();
+  return stripped || s;
+}
+
+/** Имя компании для фразы «пишем в компанию …» — без скобок-бренда. */
+function companyDisplayName(name) {
+  return String(name || '')
+    .replace(/\s*\([^)]*\)\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeSiteLink(link) {
+  const raw = String(link || '').trim();
+  if (!raw) return null;
+  if (/^https?:\/\//i.test(raw)) return raw.replace(/[),.;]+$/g, '');
+  if (/^[\w.-]+\.[a-z]{2,}([/:].*)?$/i.test(raw)) {
+    return `https://${raw.replace(/[),.;]+$/g, '')}`;
+  }
+  return null;
+}
+
+/**
+ * @deprecated Не источник текста письма. Питч задаёт шаблон; агент только встраивает факты.
+ * Оставлено для совместимости экспорта — всегда пустая строка.
+ */
+function buildCorpIntroGreeting() {
+  return '';
+}
+
+/** Совместимость: только безопасные факты name+link, без готового питча. */
+function extractSafeCommentHints(comment, link, name) {
+  const site = normalizeSiteLink(link);
+  const display = companyDisplayName(name);
+  return {
+    company: display || null,
+    site,
+    hook: null,
+    ignored_comment: Boolean(String(comment || '').trim())
+  };
+}
+
+/** Значимые токены шаблона для проверки «смысл не потерян». */
+function significantTemplateTokens(text) {
+  const stop = new Set([
+    'добрый', 'день', 'доброе', 'утро', 'вечер', 'здравствуйте',
+    'компания', 'компании', 'компанию', 'сайт', 'сайте', 'контакт',
+    'найден', 'нашли', 'агентом', 'прошу', 'есть', 'ваши', 'ваших',
+    'или', 'для', 'чтобы', 'этот', 'этого'
+  ]);
+  return normalizeRecipientName(text)
+    .split(/[\s:,\-–—«»"".!?;()/]+/)
+    .map((t) => t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '').trim())
+    .filter((t) => t.length >= 4 && !stop.has(t))
+    .slice(0, 6);
 }
 
 /** Проверка: в тексте есть имя/название получателя из профиля. */
@@ -242,28 +329,44 @@ function textIncludesRecipientName(text, name) {
   return tokens.every((tok) => hay.includes(tok));
 }
 
+function greetingHasStreetLeak(greeting) {
+  return /\b(ул\.|улица|пр-т|проспект|пер\.|переулок|стр\.|строение)\b/i.test(String(greeting || ''))
+    || /\bд\.\s*\d+/i.test(String(greeting || ''));
+}
+
 /**
  * Детерминированная правка только subject + greeting (без LLM).
+ * Не выдумывает питч: источник смысла — шаблон / уже персонализированный текст.
+ * Корп. карточки: не пихать юрлицо в тему; greeting не подменять формулой.
  */
 function applyDeterministicSubjectGreeting({ profile, subject, greeting }) {
   const name = String(profile?.name || '').trim();
+  const companyLike = looksLikeCompanyName(name);
   let nextSubject = String(subject || '').trim() || 'Новое сообщение';
   let nextGreeting = resolveGreeting(greeting);
 
-  if (!name) {
+  if (companyLike && name) {
+    nextSubject = stripLeadingCompanyPrefix(nextSubject, name);
+    // Greeting оставляем как есть (шаблон или ответ LLM). Без хардкод-питча.
     return { subject: nextSubject, greeting: nextGreeting };
   }
 
-  if (!textIncludesRecipientName(nextSubject, name)) {
+  if (name && !textIncludesRecipientName(nextSubject, name)) {
     nextSubject = `${name}: ${nextSubject}`.slice(0, 180).trim();
   }
 
   const greetingRe = /^(здравствуйте|добрый день|доброе утро|добрый вечер)([!,.\s]*)$/i;
   if (greetingRe.test(nextGreeting.trim())) {
-    const greet = nextGreeting.trim().match(greetingRe)[1];
-    nextGreeting = `${greet}, ${name}!`;
-  } else if (!textIncludesRecipientName(nextGreeting, name)) {
-    nextGreeting = `Здравствуйте, ${name}!`;
+    if (name) {
+      const greet = nextGreeting.trim().match(greetingRe)[1];
+      nextGreeting = `${greet}, ${name}!`;
+    }
+  } else if (name && !textIncludesRecipientName(nextGreeting, name)) {
+    const m = nextGreeting.match(/^(здравствуйте|добрый день|доброе утро|добрый вечер)([!,.\s]*)/i);
+    if (m) {
+      const rest = nextGreeting.slice(m[0].length).trim();
+      nextGreeting = rest ? `${m[1]}, ${name}! ${rest}` : `${m[1]}, ${name}!`;
+    }
   }
 
   return { subject: nextSubject, greeting: nextGreeting };
@@ -288,9 +391,12 @@ function validatePersonalizedOutput({
   greeting,
   body,
   profile,
-  templateSubject
+  templateSubject,
+  templateGreeting
 }) {
   const name = String(profile?.name || '').trim();
+  const companyLike = looksLikeCompanyName(name);
+  const site = normalizeSiteLink(profile?.link);
   const outSubject = String(subject || '').trim();
   const outGreeting = String(greeting != null ? greeting : body || '').trim();
 
@@ -303,26 +409,61 @@ function validatePersonalizedOutput({
     return { ok: false, reason: 'subject_is_greeting' };
   }
 
-  if (name && !textIncludesRecipientName(outSubject, name)
-      && !textIncludesRecipientName(outGreeting, name)) {
-    return { ok: false, reason: 'missing_recipient_name' };
+  if (greetingHasStreetLeak(outGreeting)) {
+    return { ok: false, reason: 'greeting_address_leak' };
   }
 
-  // Имя только в теме — недостаточно: приветствие тоже должно быть персонализировано
-  if (name && !textIncludesRecipientName(outGreeting, name)) {
-    return { ok: false, reason: 'greeting_missing_recipient_name' };
+  if (/теги\s*:/i.test(outGreeting)) {
+    return { ok: false, reason: 'greeting_comment_leak' };
+  }
+
+  // Чужие URL в greeting — нет; свой SITE_LINK — да.
+  const urls = outGreeting.match(/https?:\/\/[^\s]+/gi) || [];
+  for (const url of urls) {
+    const clean = url.replace(/[),.;]+$/g, '');
+    if (!site || normalizeSiteLink(clean) !== site) {
+      return { ok: false, reason: 'greeting_foreign_url' };
+    }
+  }
+
+  if (name && !companyLike) {
+    if (!textIncludesRecipientName(outGreeting, name)) {
+      return { ok: false, reason: 'greeting_missing_recipient_name' };
+    }
+  } else if (name && companyLike) {
+    const companyVocative = new RegExp(
+      `^(здравствуйте|добрый день|доброе утро|добрый вечер)[,\\s]+${escapeRegExp(name)}\\s*!`,
+      'i'
+    );
+    if (companyVocative.test(outGreeting)) {
+      return { ok: false, reason: 'greeting_is_company_vocative' };
+    }
+    if (stripLeadingCompanyPrefix(outSubject, name) !== outSubject) {
+      return { ok: false, reason: 'subject_company_prefix' };
+    }
+    const display = companyDisplayName(name);
+    if (display && !outGreeting.includes(display) && !outGreeting.includes(`«${display}»`)) {
+      return { ok: false, reason: 'greeting_missing_company' };
+    }
   }
 
   const tplSub = String(templateSubject || '').trim();
   if (tplSub.length >= 12) {
-    const tplTokens = normalizeRecipientName(tplSub)
-      .split(/[\s:,\-–—]+/)
-      .filter((t) => t.length >= 4)
-      .slice(0, 4);
+    const tplTokens = significantTemplateTokens(tplSub).slice(0, 4);
     const subNorm = normalizeRecipientName(outSubject);
     const kept = tplTokens.filter((t) => subNorm.includes(t)).length;
-    if (tplTokens.length >= 2 && kept === 0 && !textIncludesRecipientName(outSubject, name)) {
+    if (tplTokens.length >= 2 && kept === 0 && !(name && !companyLike && textIncludesRecipientName(outSubject, name))) {
       return { ok: false, reason: 'subject_unrelated' };
+    }
+  }
+
+  const tplGreet = String(templateGreeting || '').trim();
+  if (tplGreet.length >= 24) {
+    const greetTokens = significantTemplateTokens(tplGreet);
+    const greetNorm = normalizeRecipientName(outGreeting);
+    const keptGreet = greetTokens.filter((t) => greetNorm.includes(t)).length;
+    if (greetTokens.length >= 2 && keptGreet === 0) {
+      return { ok: false, reason: 'greeting_unrelated' };
     }
   }
 
@@ -330,12 +471,14 @@ function validatePersonalizedOutput({
 }
 
 function buildUserPrompt({ profile, subject, greeting, body }) {
+  const companyLike = looksLikeCompanyName(profile.name);
+  const display = companyDisplayName(profile.name);
+  const site = normalizeSiteLink(profile.link);
   const compactProfile = {
     id: profile.id,
     name: profile.name,
     email: profile.email,
     telegram: profile.telegram,
-    comment: profile.comment,
     link: profile.link,
     tag_ids: profile.tag_ids,
     lang: profile.preferred_language
@@ -345,12 +488,18 @@ function buildUserPrompt({ profile, subject, greeting, body }) {
 
   return [
     `RECIPIENT_NAME: ${recipientName}`,
+    `RECIPIENT_IS_COMPANY_CARD: ${companyLike ? 'yes' : 'no'}`,
+    `COMPANY_DISPLAY_NAME: ${display || '(пусто)'}`,
+    `SITE_LINK: ${site || '(пусто)'}`,
     `TEMPLATE_SUBJECT: ${subject}`,
     `TEMPLATE_GREETING: ${resolveGreeting(greeting)}`,
     `OFFER_BODY (context only, do not rewrite): ${String(body || '').slice(0, 1200)}`,
     `PROFILE: ${JSON.stringify(compactProfile)}`,
     'Верни только JSON {"subject":"...","greeting":"..."}.',
-    'greeting обязан содержать RECIPIENT_NAME, если он не пуст.'
+    'Встрой COMPANY_DISPLAY_NAME / SITE_LINK / имя в ТЕКУЩИЙ TEMPLATE_GREETING и TEMPLATE_SUBJECT. Не подменяй питч шаблона.',
+    companyLike
+      ? 'Карточка компании: не пиши «Здравствуйте, <юрлицо>!». Без улицы и без comment.'
+      : 'Если имя человека — можно «Добрый день, <имя>!» и сохранить смысл TEMPLATE_GREETING.'
   ].join('\n');
 }
 
@@ -434,13 +583,15 @@ async function callOllama({
     // Unload только при реальном timeout Ollama — не при preempt CHAT (message=aborted)
     if (isOllamaTimeout) {
       await forceUnloadOllamaModel(model);
-      throw new Error(
+      throw httpError(
+        408,
         `Ollama не ответила за ${Math.round(timeout / 1000)}с (модель ${model}). `
         + 'Увеличьте таймаут в настройках агента или выберите более лёгкую модель.'
       );
     }
     if (isQueueWaitTimeout) {
-      throw new Error(
+      throw httpError(
+        429,
         `Очередь AI перегружена: не дождались слота за ${Math.round(timeout / 1000)}с. Повторите позже.`
       );
     }
@@ -494,7 +645,7 @@ async function generateWithLlm({ settings, profile, subject, greeting, body }) {
   const provider = settings.provider || DEFAULTS.provider;
   const model = settings.model || (provider === 'ollama' ? await ollamaConfig.getDefaultModelAsync() : null);
   if (!model) {
-    throw new Error('Модель не выбрана');
+    throw httpError(409, 'Модель не выбрана');
   }
 
   const systemPrompt = settings.system_prompt || DEFAULTS.system_prompt;
@@ -523,7 +674,7 @@ async function generateWithLlm({ settings, profile, subject, greeting, body }) {
     } else if (provider === 'openai' || provider === 'google' || provider === 'deepseek' || provider === 'qwencloud') {
       const providerSettings = await aiProviderSettingsService.getProviderSettings(provider);
       if (!providerSettings?.api_key) {
-        throw new Error(`API-ключ для ${provider} не настроен в Settings → AI`);
+        throw httpError(409, `API-ключ для ${provider} не настроен в Settings → AI`);
       }
       raw = await callOpenAICompatible({
         provider,
@@ -538,7 +689,7 @@ async function generateWithLlm({ settings, profile, subject, greeting, body }) {
     } else if (provider === 'anthropic') {
       const providerSettings = await aiProviderSettingsService.getProviderSettings(provider);
       if (!providerSettings?.api_key) {
-        throw new Error('API-ключ для anthropic не настроен в Settings → AI');
+        throw httpError(409, 'API-ключ для anthropic не настроен в Settings → AI');
       }
       raw = await callAnthropic({
         providerSettings,
@@ -550,7 +701,7 @@ async function generateWithLlm({ settings, profile, subject, greeting, body }) {
         timeoutMs
       });
     } else {
-      throw new Error(`Неизвестный провайдер: ${provider}`);
+      throw httpError(409, `Неизвестный провайдер: ${provider}`);
     }
 
     return parseJsonResponse(raw);
@@ -624,7 +775,7 @@ async function personalizeForRecipient({
   const uniqueToken = String(fingerprint || '').trim() || generateUniqueToken();
 
   if (!offerBody) {
-    throw new Error('Пустой шаблон сообщения (тело письма)');
+    throw httpError(400, 'Пустой шаблон сообщения (тело письма)');
   }
 
   const settings = settingsOverride || await getSettings();
@@ -641,6 +792,23 @@ async function personalizeForRecipient({
     reason,
     profile
   });
+
+  // Поля компании в теме/приветствии — заполняет код, ИИ не вызывается (TZ_CONTACT_INN_COLUMN_AND_LETTER_FIELDS п. 4.4)
+  const { hasLetterFields, renderLetterFields } = require('../utils/broadcastLetterFields');
+  if (hasLetterFields(templateSubject, templateGreeting)) {
+    const values = await require('./broadcastLetterFieldsService').getLetterFields(userId);
+    return buildPersonalizedResult({
+      subject: renderLetterFields(templateSubject, values),
+      greeting: renderLetterFields(templateGreeting, values),
+      offerBody,
+      signature: templateSignature,
+      legalFooter: templateLegal,
+      fingerprint: uniqueToken,
+      personalized: !profile.is_blocked,
+      reason: profile.is_blocked ? 'blocked' : 'fields',
+      profile
+    });
+  }
 
   if (profile.is_blocked) {
     return asTemplate('blocked');
@@ -667,11 +835,12 @@ async function personalizeForRecipient({
         subject: generated.subject,
         greeting: generated.greeting,
         profile,
-        templateSubject
+        templateSubject,
+        templateGreeting
       });
 
     if (check.ok) {
-      // LLM часто меняет только subject — дожимаем greeting с именем детерминированно
+      // Лёгкий polish: для людей — имя в greeting; для компаний — не затирать текст шаблона/LLM
       const polished = applyDeterministicSubjectGreeting({
         profile,
         subject: generated.subject,
@@ -692,7 +861,7 @@ async function personalizeForRecipient({
 
     logger.warn(
       `[BroadcastAiAgent] LLM output rejected for user ${userId}: ${check.reason}; `
-      + 'using deterministic subject/greeting'
+      + 'keeping template subject/greeting (safe deterministic polish only)'
     );
     const fallback = applyDeterministicSubjectGreeting({
       profile,
@@ -762,6 +931,11 @@ module.exports = {
   personalizeForRecipient,
   listAvailableModels,
   textIncludesRecipientName,
+  looksLikeCompanyName,
+  companyDisplayName,
+  normalizeSiteLink,
+  buildCorpIntroGreeting,
+  extractSafeCommentHints,
   validatePersonalizedOutput,
   applyDeterministicPersonalization,
   applyDeterministicSubjectGreeting,

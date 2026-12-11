@@ -7,60 +7,54 @@ const catalogFilters = require('../services/catalogFiltersService');
 const { detachPrivacyFromBlog } = require('../services/blogFeedService');
 
 const SECTION_DEFS = [
-  { slug: 'auto', label_ru: 'Авто', label_en: 'Cars', filter_keys: ['Тип', 'Состояние', 'Страна', 'Регион', 'Город'] },
-  { slug: 'special', label_ru: 'Спецтехника', label_en: 'Special equipment', filter_keys: ['Тип', 'Состояние', 'Страна', 'Регион'] },
+  { slug: 'auto', label_ru: 'Авто', label_en: 'Cars', filter_keys: ['Тип', 'Состояние', 'Страна'] },
+  { slug: 'special', label_ru: 'Спецтехника', label_en: 'Special equipment', filter_keys: ['Тип', 'Состояние', 'Страна'] },
   { slug: 'equipment', label_ru: 'Оборудование', label_en: 'Equipment', filter_keys: ['Состояние', 'Страна'] },
-  { slug: 'realty', label_ru: 'Недвижимость', label_en: 'Real estate', filter_keys: ['Состояние', 'Страна', 'Регион', 'Город'] },
 ];
 
 const TESTS = [
   {
     slug: 'test-catalog-auto-sedan-new-msk',
-    title: '[TEST] Авто · Седан · Новое · Москва',
-    summary: 'Тестовая статья для фильтра Авто → Седан → Новое → Россия → Москва',
+    title: '[TEST] Авто · Седан · Новые',
+    summary: 'Тестовая статья для фильтра Авто → Седан → Новые → Россия',
     section: 'auto',
     attrs: [
       { key: 'Тип', value: 'Седан' },
-      { key: 'Состояние', value: 'Новое' },
+      { key: 'Состояние', value: 'Новые' },
       { key: 'Страна', value: 'Россия' },
-      { key: 'Регион', value: 'Москва' },
-      { key: 'Город', value: 'Москва' },
     ],
   },
   {
     slug: 'test-catalog-auto-suv-used-spb',
-    title: '[TEST] Авто · Внедорожник · С наработкой · СПб',
+    title: '[TEST] Авто · Внедорожник · С наработкой',
     summary: 'Тестовая статья для фильтра Авто → Внедорожник → С наработкой',
     section: 'auto',
     attrs: [
       { key: 'Тип', value: 'Внедорожник' },
       { key: 'Состояние', value: 'С наработкой' },
       { key: 'Страна', value: 'Россия' },
-      { key: 'Регион', value: 'Санкт-Петербург' },
-      { key: 'Город', value: 'Санкт-Петербург' },
     ],
   },
   {
     slug: 'test-catalog-auto-hatch-new',
-    title: '[TEST] Авто · Хэтчбэк · Новое',
-    summary: 'Тестовая статья без города — только группа/тип/состояние',
+    title: '[TEST] Авто · Хэтчбэк · Новые',
+    summary: 'Тестовая статья — только тип и состояние',
     section: 'auto',
     attrs: [
       { key: 'Тип', value: 'Хэтчбэк' },
-      { key: 'Состояние', value: 'Новое' },
+      { key: 'Состояние', value: 'Новые' },
       { key: 'Страна', value: 'Россия' },
     ],
   },
   {
     slug: 'test-catalog-special-bulldozer-new',
-    title: '[TEST] Спецтехника · Бульдозеры легкие · Новое',
+    title: '[TEST] Спецтехника · Бульдозеры легкие · Новые',
     summary: 'Тестовая статья спецтехники',
     section: 'special',
     attrs: [
       { key: 'Тип', value: 'Бульдозеры легкие' },
-      { key: 'Состояние', value: 'Новое' },
+      { key: 'Состояние', value: 'Новые' },
       { key: 'Страна', value: 'Россия' },
-      { key: 'Регион', value: 'Свердловская область' },
     ],
   },
   {
@@ -76,24 +70,12 @@ const TESTS = [
   },
   {
     slug: 'test-catalog-equipment-new',
-    title: '[TEST] Оборудование · Новое',
+    title: '[TEST] Оборудование · Новые',
     summary: 'Тестовая статья раздела Оборудование',
     section: 'equipment',
     attrs: [
-      { key: 'Состояние', value: 'Новое' },
+      { key: 'Состояние', value: 'Новые' },
       { key: 'Страна', value: 'Россия' },
-    ],
-  },
-  {
-    slug: 'test-catalog-realty-used',
-    title: '[TEST] Недвижимость · С наработкой',
-    summary: 'Тестовая статья раздела Недвижимость',
-    section: 'realty',
-    attrs: [
-      { key: 'Состояние', value: 'С наработкой' },
-      { key: 'Страна', value: 'Россия' },
-      { key: 'Регион', value: 'Московская область' },
-      { key: 'Город', value: 'Видное' },
     ],
   },
 ];

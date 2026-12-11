@@ -8,92 +8,82 @@
     :class="{ 'work--preview': preview, 'work--embedded': showAiToggle || hideComposer }"
     @click="onShellClick"
   >
-    <aside class="work__rail">
-      <div class="work__brand">
-        <span class="work__logo">{{ productName }}</span>
-        <span class="work__brand-btns">
-          <button
-            v-if="showAiToggle"
-            type="button"
-            class="work__ai"
-            :class="{ 'is-on': aiActive }"
-            :title="t('chat.aiOrchestratorToggle')"
-            @click="$emit('toggle-ai')"
-          >
-            AI
-          </button>
-          <button type="button" :title="t('common.search')" @click="pane = 'skills'">
-            <UiGlyph name="search" :size="16" />
-          </button>
-          <button type="button" :title="t('content.media.agent.newTask')" @click="newTask">
-            <UiGlyph name="edit" :size="16" />
-          </button>
-        </span>
-      </div>
-
+    <header class="work__top">
+      <div class="work__top-inner">
+      <div class="work__tools">
       <button
         type="button"
-        class="work__nav"
+        class="work__nav work__nav--ico"
         :class="{ 'is-on': pane === 'home' && !hasThread }"
+        :title="t('content.media.agent.newTask')"
+        :aria-label="t('content.media.agent.newTask')"
         @click="newTask"
       >
-        <UiGlyph name="edit" :size="16" />
-        {{ t('content.media.agent.newTask') }}
+        <svg class="work__ico" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 5v14M5 12h14" />
+        </svg>
       </button>
 
-      <button
-        type="button"
-        class="work__nav"
-        :class="{ 'is-on': pane === 'skills' }"
-        @click="pane = 'skills'"
+      <div class="work__menu" @click.stop @keydown.esc="recentOpen = false">
+        <button
+          type="button"
+          class="work__nav work__nav--ico"
+          :class="{ 'is-on': recentOpen }"
+          :title="t('content.media.agent.recent')"
+          :aria-label="t('content.media.agent.recent')"
+          :aria-expanded="recentOpen"
+          @click="toggleRecent"
+        >
+          <svg class="work__ico" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 15a2 2 0 0 1-2 2H8l-4 3V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z" />
+          </svg>
+          <span v-if="sessionsWithHistory.length" class="work__dot">{{ sessionsWithHistory.length }}</span>
+        </button>
+        <div v-if="recentOpen" class="work__drop work__drop--recent">
+      <input
+        v-model="chatQuery"
+        type="search"
+        class="chat-search"
+        :placeholder="t('content.media.agent.chatSearch')"
+        :aria-label="t('content.media.agent.chatSearch')"
+        @input="onChatSearch"
+        @keydown.esc.prevent="clearChatSearch"
       >
-        <UiGlyph name="cube" :size="16" />
-        {{ t('content.media.agent.skills') }}
-      </button>
-      <button
-        type="button"
-        class="work__nav"
-        :class="{ 'is-on': pane === 'connectors' }"
-        @click="openConnectors"
-      >
-        <UiGlyph name="settings" :size="16" />
-        {{ t('content.media.agent.connectors') }}
-      </button>
-      <button
-        type="button"
-        class="work__nav"
-        :class="{ 'is-on': pane === 'drive' }"
-        @click="pane = 'drive'"
-      >
-        <UiGlyph name="folder" :size="16" />
-        {{ t('content.media.agent.drive') }}
-      </button>
-      <button
-        type="button"
-        class="work__nav"
-        :class="{ 'is-on': pane === 'jobs' }"
-        @click="openJobs"
-      >
-        <UiGlyph name="file" :size="16" />
-        {{ t('content.media.agent.jobs') }}
-      </button>
-
-      <button type="button" class="work__recent-toggle" @click="recentOpen = !recentOpen">
-        {{ t('content.media.agent.recent') }}
-        <span v-if="sessionsWithHistory.length" class="work__recent-count">{{ sessionsWithHistory.length }}</span>
-        <UiGlyph :name="recentOpen ? 'chevron-down' : 'chevron-right'" :size="14" />
-      </button>
+      <template v-if="chatQuery.trim().length >= 2">
+        <p v-if="chatSearching" class="chat-search__hint">{{ t('content.media.agent.chatSearching') }}</p>
+        <p v-else-if="chatSearchError" class="chat-search__hint chat-search__hint--error">{{ chatSearchError }}</p>
+        <p v-else-if="!chatHits.length" class="chat-search__hint">{{ t('content.media.agent.chatSearchEmpty') }}</p>
+        <button
+          v-for="hit in chatSearching ? [] : chatHits"
+          :key="hit.id"
+          type="button"
+          class="chat-hit"
+          :class="{ 'is-on': hit.id === activeId && pane === 'home' }"
+          @click="pickRecent(() => openFoundChat(hit))"
+        >
+          <span class="chat-hit__title">{{ hit.title || t('content.media.agent.chatUntitled') }}</span>
+          <span class="chat-hit__date">
+            {{ formatHitDate(hit.updatedAt) }}<template v-if="hit.archived"> · {{ t('content.media.agent.chatArchived') }}</template>
+          </span>
+          <span v-for="sn in hit.snippets.slice(0, 2)" :key="sn.index" class="chat-hit__snip">{{ sn.text }}</span>
+        </button>
+      </template>
+      <template v-else>
+      <p v-if="!sessionsWithHistory.length" class="chat-search__hint">{{ t('content.media.agent.recentEmpty') }}</p>
       <div
-        v-for="s in recentOpen ? sessionsWithHistory : []"
+        v-for="s in sessionsWithHistory"
         :key="s.id"
         class="work__task"
         :class="{ 'is-on': s.id === activeId && pane === 'home' }"
         role="button"
         tabindex="0"
-        @click="openSession(s.id)"
-        @keydown.enter.prevent="openSession(s.id)"
+        @click="pickRecent(() => openSession(s.id))"
+        @keydown.enter.prevent="pickRecent(() => openSession(s.id))"
       >
-        <span class="work__task-title">{{ s.title }}</span>
+        <span class="work__task-main">
+          <span class="work__task-title">{{ s.title }}</span>
+          <span class="work__task-date">{{ formatCreatedAt(s.createdAt || s.updatedAt) }}</span>
+        </span>
         <button
           type="button"
           class="work__task-del"
@@ -103,7 +93,64 @@
           <UiGlyph name="times" :size="12" />
         </button>
       </div>
-    </aside>
+      </template>
+        </div>
+      </div>
+
+      <div class="work__menu" @click.stop @keydown.esc="sectionsOpen = false">
+        <button
+          type="button"
+          class="work__nav work__nav--ico"
+          :class="{ 'is-on': sectionsOpen || currentSection }"
+          :title="currentSection ? t(currentSection.label) : t('content.media.agent.sectionsMenu')"
+          :aria-label="currentSection ? t(currentSection.label) : t('content.media.agent.sectionsMenu')"
+          :aria-expanded="sectionsOpen"
+          @click="toggleSections"
+        >
+          <svg class="work__ico" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3.5" y="3.5" width="7" height="7" rx="1.6" />
+            <rect x="13.5" y="3.5" width="7" height="7" rx="1.6" />
+            <rect x="3.5" y="13.5" width="7" height="7" rx="1.6" />
+            <rect x="13.5" y="13.5" width="7" height="7" rx="1.6" />
+          </svg>
+          <span v-if="scheduleUnread" class="work__dot">{{ scheduleUnread }}</span>
+        </button>
+        <div v-if="sectionsOpen" class="work__drop">
+          <button
+            v-for="item in SECTIONS"
+            :key="item.id"
+            type="button"
+            class="work__nav"
+            :class="{ 'is-on': pane === item.id }"
+            @click="openSection(item.id)"
+          >
+            {{ t(item.label) }}
+            <span v-if="item.id === 'schedules' && scheduleUnread" class="work__badge">{{ scheduleUnread }}</span>
+          </button>
+          <button
+            v-if="canManageSettings"
+            type="button"
+            class="work__nav"
+            @click="goOrchestratorSettings()"
+          >
+            {{ t('settings.ai.orchestrator.title') }}
+          </button>
+        </div>
+      </div>
+      </div>
+
+      <button
+        v-if="showAiToggle"
+        type="button"
+        class="work__ai"
+        :class="{ 'is-on': aiActive }"
+        :title="t('chat.aiOrchestratorToggle')"
+        @click="$emit('toggle-ai')"
+      >
+        AI
+      </button>
+      </div>
+    </header>
 
     <section class="work__main">
       <template v-if="pane === 'home'">
@@ -111,6 +158,11 @@
           <MediaAgentComposer
             v-if="!hideComposer"
             v-model="draft"
+            :mentions="pendingMentions"
+            :plan-mode="planMode"
+            :models="leadModels"
+            :lead-model="current.leadModel || ''"
+            :session-id="activeId || ''"
             :sending="sending"
             :pending-files="pendingFiles"
             :pending-drive="pendingDrive"
@@ -127,20 +179,32 @@
             @add-files="fileRef?.click()"
             @add-csv="csvRef?.click()"
             @drive="drivePicker = true"
-            @open-skills="pane = 'skills'"
+            @open-skills="goOrchestratorSettings('skills')"
             @use-skill="applySkill"
             @remove-file="removeFile"
             @remove-drive="removeDrive"
             @remove-csv="pendingCsv = null"
-            @skills-page="pane = 'skills'"
+            @add-mention="addMention"
+            @toggle-plan="togglePlanMode"
+            @pick-model="pickModel"
+            @remove-mention="(i) => pendingMentions.splice(i, 1)"
+            @skills-page="goOrchestratorSettings('skills')"
             @pick-owner="ownerOpen = true"
           />
         </div>
 
         <div v-else class="thread-wrap">
-          <header class="thread-wrap__head">
-            <h2>{{ current.title }}</h2>
-          </header>
+          <section v-if="activePlan.length" class="lead-plan">
+            <strong>{{ t('content.media.agent.leadPlanTitle') }}</strong>
+            <ul>
+              <li
+                v-for="item in activePlan"
+                :key="item.id"
+                class="lead-plan__item"
+                :class="`lead-plan__item--${item.status}`"
+              >{{ item.text }}</li>
+            </ul>
+          </section>
           <div ref="threadRef" class="thread">
             <article
               v-for="m in current.messages"
@@ -148,227 +212,291 @@
               class="msg"
               :class="`msg--${m.role}`"
             >
-              <div v-if="m.role === 'user'" class="msg__pill">{{ m.text }}</div>
-              <div v-else class="msg__body">
+              <div v-if="m.role === 'user' && edit?.id === m.id" class="msg-edit">
+                <textarea
+                  v-model="edit.text"
+                  class="msg-edit__text"
+                  rows="3"
+                  :disabled="edit.busy"
+                  @keydown.esc.prevent="cancelEdit"
+                  @keydown.enter.ctrl.exact.prevent="submitEdit"
+                  @keydown.enter.meta.exact.prevent="submitEdit"
+                />
+                <p v-if="edit.loading" class="msg-edit__hint">{{ t('content.media.agent.editLoading') }}</p>
+                <div v-else-if="editRevertItems.length" class="msg-edit__revert">
+                  <label class="msg-edit__check">
+                    <input v-model="edit.revert" type="checkbox" :disabled="edit.busy">
+                    {{ t('content.media.agent.editRevert') }}
+                  </label>
+                  <ul class="lead-undo__list" :class="{ 'msg-edit__off': !edit.revert }">
+                    <li
+                      v-for="(item, ii) in editRevertItems"
+                      :key="ii"
+                      :class="`lead-undo__item--${item.action}`"
+                    >
+                      <span class="lead-undo__mark">{{ t(`content.media.agent.undoAction.${item.action}`) }}</span>
+                      {{ item.label }}
+                    </li>
+                  </ul>
+                </div>
+                <p class="msg-edit__hint">{{ t('content.media.agent.editHint') }}</p>
+                <p v-if="edit.error" class="lead-undo__error">{{ edit.error }}</p>
+                <div class="lead-approve__btns">
+                  <button
+                    type="button"
+                    class="lead-approve__yes"
+                    :disabled="edit.busy || edit.loading || edit.blocked || !edit.text.trim()"
+                    @click="submitEdit"
+                  >{{ t('content.media.agent.editSend') }}</button>
+                  <button
+                    type="button"
+                    class="lead-approve__no"
+                    :disabled="edit.busy"
+                    @click="cancelEdit"
+                  >{{ t('content.media.agent.editCancel') }}</button>
+                </div>
+              </div>
+              <div v-else-if="m.role === 'user'" class="msg__pill">
+                {{ m.text }}
+                <div v-if="m.attachments?.length" class="msg__atts">
+                  <span class="msg__atts-title">{{ t('content.media.agent.leadUserAttachments') }}</span>
+                  <div class="thumbs msg__atts-thumbs">
+                    <button
+                      v-for="(att, ai) in m.attachments"
+                      :key="att.url || att.name || ai"
+                      type="button"
+                      class="thumb"
+                      :title="att.name || ''"
+                      @click="selectPreview({ kind: att.kind || 'image', url: att.url, name: att.name || '' })"
+                    >
+                      <img :src="att.url" alt="">
+                    </button>
+                  </div>
+                </div>
+                <span v-if="m.mentions?.length" class="msg__mentions">
+                  <span v-for="link in m.mentions" :key="`${link.kind}-${link.id}`" class="msg__mention">
+                    {{ t(`content.media.agent.mentionKind.${link.kind}`) }}: {{ link.label }}
+                  </span>
+                </span>
+                <span v-if="m.revertNote" class="msg__revert-note">{{ m.revertNote }}</span>
+                <span v-if="m.origin === 'schedule'" class="msg__revert-note">{{ t('content.media.agent.schedFromTimer') }}</span>
+              </div>
+              <button
+                v-if="m.role === 'user' && edit?.id !== m.id && !sending"
+                type="button"
+                class="msg__edit"
+                :title="t('content.media.agent.editOpen')"
+                :aria-label="t('content.media.agent.editOpen')"
+                @click="startEdit(m)"
+              >✎</button>
+              <div v-if="m.role !== 'user'" class="msg__body">
+                <template v-if="!m.leadJobId">
                 <p v-for="(para, i) in splitParas(m.text)" :key="i">{{ para }}</p>
+                </template>
                 <p v-if="m.askLabel">{{ m.askLabel }}</p>
                 <ul v-if="m.bullets?.length">
                   <li v-for="(b, i) in m.bullets" :key="i">{{ b }}</li>
                 </ul>
                 <p v-if="m.closing">{{ m.closing }}</p>
-                <div v-if="m.actions?.length" class="msg__actions">
-                  <span v-for="(a, i) in m.actions" :key="i" class="msg__action">
-                    <UiGlyph :name="a.type === 'run_command' ? 'settings' : 'file'" :size="14" />
-                    {{ a.label }}
-                  </span>
-                </div>
-                <div v-if="m.filePreview?.columns?.length" class="preview">
-                  <strong>{{ t('content.media.agent.filePreviewTitle') }}</strong>
-                  <p class="preview__hint">{{ t('content.media.agent.filePreviewHint') }}</p>
-                  <p v-if="m.filePreview.table_name" class="preview__name">{{ m.filePreview.table_name }}</p>
-                  <div class="preview__table">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th v-for="col in m.filePreview.columns" :key="col">
-                            {{ col }}
-                            <em
-                              v-if="(m.filePreview.column_meta || []).find((c) => c.name === col)?.role === 'enrich'"
-                              class="preview__enrich"
-                            >{{ t('content.media.agent.filePreviewEnrich') }}</em>
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr v-for="(row, ri) in (m.filePreview.rows || []).slice(0, 12)" :key="ri">
-                          <td v-for="col in m.filePreview.columns" :key="col">{{ row[col] }}</td>
-                        </tr>
-                      </tbody>
-                    </table>
+                <div v-if="m.leadJobId" class="lead-flow">
+                  <ol v-if="leadTimeline(m).length" class="lead-flow__list">
+                    <li
+                      v-for="item in leadTimeline(m)"
+                      :key="item.key"
+                      :class="item.step ? ['lead-steps__item', `lead-steps__item--${item.step.status}`, { 'lead-steps__item--sub': item.step.agent }] : ['lead-flow__note', { 'lead-flow__note--user': item.user, 'is-pending': item.pending }]"
+                    >
+                      <template v-if="item.step">
+                        <span v-if="item.step.agent" class="lead-steps__agent">{{ leadAgentLabel(item.step.agent) }}</span>
+                        <span class="lead-steps__tool">{{ leadToolLabel(item.step.tool) }}</span>
+                        <span class="lead-steps__sum">{{ item.step.summary }}</span>
+                      </template>
+                      <template v-else>
+                        <b v-if="item.user" class="lead-flow__you">{{ t('content.media.agent.leadYou') }}:</b>
+                        {{ item.note }}
+                      </template>
+                    </li>
+                  </ol>
+                  <p v-if="m.leadLive" class="lead-flow__live">{{ m.leadLive }}</p>
+                  <template v-if="leadReplyVisible(m)">
+                    <p v-for="(para, i) in splitParas(m.text)" :key="`r${i}`">{{ para }}</p>
+                  </template>
+                  <p v-if="m.status === 'generating' && !m.leadLive" class="lead-flow__working">
+                    {{ t('content.media.agent.leadWorking') }}
+                  </p>
+                  <div v-if="m.status === 'generating' || m.leadCanContinue" class="lead-flow__btns">
+                  <button
+                      v-if="m.status === 'generating'"
+                    type="button"
+                      class="lead-flow__stop"
+                      @click="stopLead"
+                    >{{ t('content.media.agent.leadStop') }}</button>
+                  <button
+                      v-if="m.leadCanContinue && m.status !== 'generating'"
+                    type="button"
+                      class="lead-flow__continue"
+                    :disabled="sending"
+                      @click="continueLead(m)"
+                    >{{ t('content.media.agent.leadContinue') }}</button>
                   </div>
-                  <button
-                    v-if="!m.tableWritten"
-                    type="button"
-                    class="brief__open"
-                    :disabled="sending"
-                    @click="openTableForm(m)"
-                  >
-                    {{ t('content.media.agent.filePreviewOpenEmpty') }}
-                  </button>
-                  <button
-                    v-if="!m.tableWritten"
-                    type="button"
-                    class="preview__write"
-                    :disabled="sending"
-                    @click="commitFilePreview(m)"
-                  >
-                    {{ t('content.media.agent.filePreviewWrite') }}
-                  </button>
-                  <p v-else class="preview__done">{{ t('content.media.agent.filePreviewWritten') }}</p>
-                  <button
-                    v-if="m.tableWritten && m.tableId"
-                    type="button"
-                    class="brief__open"
-                    @click="openTableForm(m)"
-                  >
-                    {{ t('content.media.agent.filePreviewOpenDraft') }}
-                  </button>
-                  <button
-                    v-if="m.tableWritten && m.tableId && !m.enrichApplied"
-                    type="button"
-                    class="preview__write"
-                    :disabled="sending"
-                    @click="proposeTableEnrich(m)"
-                  >
-                    {{ t('content.media.agent.enrichSearch') }}
-                  </button>
                 </div>
+                <div v-else-if="m.leadSteps?.length" class="lead-steps">
+                  <strong>{{ t('content.media.agent.leadStepsTitle') }}</strong>
+                  <ol>
+                    <li
+                      v-for="st in m.leadSteps"
+                      :key="st.id"
+                      class="lead-steps__item"
+                      :class="[`lead-steps__item--${st.status}`, { 'lead-steps__item--sub': st.agent }]"
+                    >
+                      <span v-if="st.agent" class="lead-steps__agent">{{ leadAgentLabel(st.agent) }}</span>
+                      <span class="lead-steps__tool">{{ leadToolLabel(st.tool) }}</span>
+                      <span class="lead-steps__sum">{{ st.summary }}</span>
+                    </li>
+                  </ol>
+                </div>
+                <div v-if="m.leadApproval" class="lead-approve">
+                  <p class="lead-approve__title">
+                    {{ t('content.media.agent.leadApproveTitle', { tool: leadToolLabel(m.leadApproval.tool) }) }}
+                  </p>
+                  <div v-if="m.leadApproval.preview" class="lead-diff">
+                    <p class="lead-diff__target">{{ m.leadApproval.preview.target }}</p>
+                    <p v-if="m.leadApproval.preview.published" class="lead-diff__warn">
+                      {{ t('content.media.agent.leadDiffPublished') }}
+                    </p>
+                    <p v-if="m.leadApproval.preview.note" class="lead-diff__note">{{ m.leadApproval.preview.note }}</p>
+                    <div
+                      v-for="(c, ci) in m.leadApproval.preview.changes || []"
+                      :key="ci"
+                      class="lead-diff__row"
+                    >
+                      <span class="lead-diff__field">{{ c.field }}</span>
+                      <span v-if="c.before" class="lead-diff__before">{{ c.before }}</span>
+                      <span v-if="c.after" class="lead-diff__after">{{ c.after }}</span>
+                      <span v-else class="lead-diff__gone">{{ t('content.media.agent.leadDiffRemoved') }}</span>
+                    </div>
+                  </div>
+                  <pre v-else class="lead-approve__args">{{ formatLeadArgs(m.leadApproval.args) }}</pre>
+                  <div class="lead-approve__btns">
+                  <button
+                    type="button"
+                      class="lead-approve__yes"
+                      :disabled="sending"
+                      @click="decideLead(m, 'approve')"
+                    >{{ t('content.media.agent.leadApprove') }}</button>
+                  <button
+                      v-if="m.leadApproval.can_approve_all"
+                    type="button"
+                      class="lead-approve__all"
+                    :disabled="sending"
+                      @click="decideLead(m, 'approve_all')"
+                    >{{ t('content.media.agent.leadApproveAll') }}</button>
+                  <button
+                    type="button"
+                      class="lead-approve__no"
+                    :disabled="sending"
+                      @click="decideLead(m, 'reject')"
+                    >{{ t('content.media.agent.leadReject') }}</button>
+                </div>
+                </div>
+                <p v-if="m.leadUsage?.calls" class="lead-cost">{{ usageLine(m.leadUsage) }}</p>
                 <div
-                  v-if="m.tableId && !m.filePreview?.columns?.length && !m.enrichApplied"
-                  class="preview"
+                  v-if="m.leadMode === 'plan' && m.leadStatus === 'done' && planItems(m).length"
+                  class="lead-plan-run"
                 >
-                  <button
-                    type="button"
-                    class="brief__open"
-                    @click="openTableForm(m)"
-                  >
-                    {{ t('content.media.agent.filePreviewOpenDraft') }}
-                  </button>
-                  <button
-                    type="button"
-                    class="preview__write"
-                    :disabled="sending"
-                    @click="proposeTableEnrich(m)"
-                  >
-                    {{ t('content.media.agent.enrichSearch') }}
-                  </button>
-                </div>
-                <div v-if="m.enrichDiff?.length" class="enrich">
-                  <strong>{{ t('content.media.agent.enrichTitle') }}</strong>
-                  <p class="preview__hint">{{ t('content.media.agent.enrichHint') }}</p>
+                  <p class="lead-plan-run__hint">{{ t('content.media.agent.planSkipHint') }}</p>
                   <ul>
-                    <li v-for="(d, i) in m.enrichDiff" :key="i">
-                      {{ d.column }}: {{ d.after }}
-                      <a
-                        v-if="d.source?.url"
-                        :href="d.source.url"
-                        target="_blank"
-                        rel="noreferrer"
-                      >{{ d.source.title || d.source.url }}</a>
+                    <li v-for="item in planItems(m)" :key="item.id">
+                      <label :class="{ 'lead-plan-run__skip': (m.planSkip || []).includes(item.id) }">
+                      <input
+                          type="checkbox"
+                          :checked="!(m.planSkip || []).includes(item.id)"
+                          :disabled="m.planRun || sending"
+                          @change="togglePlanItem(m, item.id)"
+                        >
+                        {{ item.text }}
+                    </label>
                     </li>
                   </ul>
                   <button
-                    v-if="m.tableId && !m.enrichApplied && enrichWritable(m.enrichDiff)"
+                    v-if="!m.planRun"
                     type="button"
-                    class="preview__write"
-                    :disabled="sending"
-                    @click="applyTableEnrich(m)"
-                  >
-                    {{ t('content.media.agent.enrichWrite') }}
-                  </button>
-                  <p v-else-if="m.enrichApplied" class="preview__done">{{ t('content.media.agent.enrichWritten') }}</p>
+                    class="lead-approve__yes"
+                    :disabled="sending || planItems(m).every((item) => (m.planSkip || []).includes(item.id))"
+                    @click="runPlan(m)"
+                  >{{ t('content.media.agent.runPlan') }}</button>
+                  <p v-else class="lead-plan-run__hint">{{ t('content.media.agent.planStarted') }}</p>
                 </div>
-                <div v-if="(m.cardBrief?.kind === 'listing' || m.cardBrief?.kind === 'store') && !m.filePreview?.columns?.length" class="brief">
-                  <strong>{{ t('content.media.agent.briefTitle') }}</strong>
-                  <p class="brief__hint">{{ t('content.media.agent.briefHint') }}</p>
-                  <label>
-                    {{ t('content.media.agent.briefTitleField') }}
-                    <input
-                      :value="m.cardBrief.title"
-                      :disabled="Boolean(m.cardDraftId) || sending"
-                      @input="setBriefField(m, 'title', $event.target.value)"
-                    >
-                  </label>
-                  <label>
-                    {{ t('content.media.agent.briefExcerpt') }}
-                    <textarea
-                      :value="m.cardBrief.excerpt"
-                      :disabled="Boolean(m.cardDraftId) || sending"
-                      rows="2"
-                      @input="setBriefField(m, 'excerpt', $event.target.value)"
-                    />
-                  </label>
-                  <label>
-                    {{ t('content.media.agent.briefDescription') }}
-                    <textarea
-                      :value="m.cardBrief.description"
-                      :disabled="Boolean(m.cardDraftId) || sending"
-                      rows="3"
-                      @input="setBriefField(m, 'description', $event.target.value)"
-                    />
-                  </label>
-                  <template v-if="m.cardBrief.kind === 'store'">
-                    <label>
-                      {{ t('content.media.agent.briefPrice') }}
-                      <input
-                        :value="m.cardBrief.store?.price_units"
-                        :disabled="Boolean(m.cardDraftId) || sending"
-                        @input="setBriefStoreField(m, 'price_units', $event.target.value)"
+                <div v-if="m.leadJobId && (m.leadUndo?.can || m.leadUndo?.results)" class="lead-undo">
+                  <template v-if="m.leadUndo.results">
+                    <p class="lead-undo__title">{{ t('content.media.agent.undoDone') }}</p>
+                    <ul class="lead-undo__list">
+                      <li
+                        v-for="(row, ri) in m.leadUndo.results"
+                        :key="ri"
+                        :class="`lead-undo__item--${row.status}`"
                       >
-                    </label>
-                    <label>
-                      {{ t('content.media.agent.briefToken') }}
-                      <input
-                        :value="m.cardBrief.store?.pay_token_address"
-                        :disabled="Boolean(m.cardDraftId) || sending"
-                        @input="setBriefStoreField(m, 'pay_token_address', $event.target.value)"
+                        <span class="lead-undo__mark">{{ t(`content.media.agent.undoStatus.${row.status}`) }}</span>
+                        {{ row.label }}<template v-if="row.reason"> — {{ row.reason }}</template>
+                      </li>
+                    </ul>
+                  </template>
+                  <template v-else-if="undoPlans[m.leadJobId]">
+                    <p class="lead-undo__title">{{ t('content.media.agent.undoConfirm') }}</p>
+                    <ul class="lead-undo__list">
+                      <li
+                        v-for="(item, ii) in undoPlans[m.leadJobId]"
+                        :key="ii"
+                        :class="`lead-undo__item--${item.action}`"
                       >
-                    </label>
+                        <span class="lead-undo__mark">{{ t(`content.media.agent.undoAction.${item.action}`) }}</span>
+                        {{ item.label }}
+                      </li>
+                    </ul>
+                    <div class="lead-approve__btns">
+                  <button
+                    type="button"
+                        class="lead-approve__yes"
+                        :disabled="undoBusy"
+                        @click="confirmUndo(m)"
+                      >{{ t('content.media.agent.undoYes') }}</button>
+                  <button
+                    type="button"
+                        class="lead-approve__no"
+                        :disabled="undoBusy"
+                        @click="cancelUndo(m)"
+                      >{{ t('content.media.agent.undoNo') }}</button>
+                    </div>
                   </template>
                   <button
+                    v-else
                     type="button"
-                    class="brief__open"
-                    :disabled="sending"
-                    @click="openCardForm(m)"
-                  >
-                    {{ m.cardDraftId
-                      ? t('content.media.agent.briefOpenDraft')
-                      : t('content.media.agent.briefOpenEmpty') }}
-                  </button>
-                  <button
-                    v-if="!m.cardDraftId"
-                    type="button"
-                    class="brief__write"
-                    :disabled="sending"
-                    @click="commitCardDraft(m)"
-                  >
-                    {{ t('content.media.agent.briefWrite') }}
-                  </button>
-                  <p v-else class="brief__done">
-                    {{ t('content.media.agent.briefWritten', { id: m.cardDraftId }) }}
-                  </p>
-                  <button
-                    v-if="m.cardDraftId && !m.cardPublished"
-                    type="button"
-                    class="brief__write"
-                    :disabled="sending"
-                    @click="publishCardDraft(m)"
-                  >
-                    {{ t('content.media.agent.briefPublish') }}
-                  </button>
-                  <p v-else-if="m.cardPublished" class="brief__done">
-                    {{ t('content.media.agent.briefPublished', { status: m.cardPublishStatus }) }}
-                  </p>
+                    class="lead-undo__open"
+                    :disabled="undoBusy || sending"
+                    @click="openUndo(m)"
+                  >{{ t('content.media.agent.undoOpen') }}</button>
+                  <p v-if="undoError[m.leadJobId]" class="lead-undo__error">{{ undoError[m.leadJobId] }}</p>
                 </div>
-                <div v-if="m.mediaPlan" class="media-plan">
-                  <strong>{{ t('content.media.agent.mediaPlanTitle') }}</strong>
-                  <p class="media-plan__hint">{{ t('content.media.agent.mediaPlanHint') }}</p>
-                  <ul v-if="m.mediaPlan.slots?.length">
-                    <li v-for="slot in m.mediaPlan.slots" :key="slot.id">
-                      <span>{{ slot.id }}</span>
-                      <em>{{ slot.status }}</em>
-                      <p>{{ slot.prompt }}</p>
-                    </li>
-                  </ul>
+                <div v-if="m.leadQuestion" class="lead-ask">
+                  <p class="lead-ask__title">{{ m.leadQuestion.text }}</p>
+                  <div v-if="leadAskOptions(m).length" class="lead-ask__opts">
                   <button
-                    v-if="!m.mediaPlan.ready"
+                      v-for="opt in leadAskOptions(m)"
+                      :key="opt.id"
                     type="button"
-                    class="media-plan__btn"
+                      class="lead-ask__opt"
+                      :class="{ 'is-on': askPicked(m).includes(opt.id) }"
                     :disabled="sending"
-                    @click="planCardMedia(m)"
-                  >
-                    {{ t('content.media.agent.mediaPlanAsk') }}
-                  </button>
+                      @click="pickAnswer(m, opt)"
+                    >{{ opt.label }}</button>
+                  </div>
+                  <button
+                    v-if="m.leadQuestion.allow_multiple"
+                    type="button"
+                    class="lead-ask__send"
+                    :disabled="sending || !askPicked(m).length"
+                    @click="answerLead(m, askPicked(m))"
+                  >{{ t('content.media.agent.leadAskSend') }}</button>
+                  <p class="lead-ask__hint">{{ t('content.media.agent.leadAskHint') }}</p>
                 </div>
                 <div v-if="m.sources?.length" class="sources">
                   <strong>{{ t('content.media.agent.sourcesTitle') }}</strong>
@@ -387,41 +515,19 @@
                     </li>
                   </ul>
                 </div>
-                <div v-if="m.options?.length" class="options">
-                  <strong>{{ t('content.media.agent.optionsTitle') }}</strong>
-                  <p class="options__hint">{{ t('content.media.agent.optionsHint') }}</p>
+                <div v-if="m.leadRefs?.length" class="lead-refs">
+                  <span class="lead-refs__title">{{ t('content.media.agent.leadRefsTitle') }}</span>
+                  <div class="thumbs">
                   <button
-                    v-for="opt in m.options"
-                    :key="opt.id"
+                      v-for="(r, i) in m.leadRefs"
+                      :key="r.url"
                     type="button"
-                    class="options__card"
-                    :class="{ 'is-on': m.selectedOptionId === opt.id }"
-                    :disabled="m.optionsLocked || sending"
-                    @click="choosePlanOption(m, opt)"
-                  >
-                    <span class="options__title">{{ opt.title }}</span>
-                    <span class="options__sum">{{ opt.summary }}</span>
-                    <span v-if="opt.cost_hint" class="options__cost">
-                      {{ t('content.media.agent.optionCost', { hint: opt.cost_hint }) }}
-                    </span>
-                    <em>{{ t('content.media.agent.optionChoose') }}</em>
-                  </button>
-                </div>
-                <div v-if="visibleQuestions(m).length" class="qcard">
-                  <p v-if="m.questionsLocked" class="qcard__flag">{{ t('content.media.agent.answered') }}</p>
-                  <div v-for="q in visibleQuestions(m)" :key="q.id" class="qcard__q">
-                    <p>{{ q.prompt }}</p>
-                    <button
-                      v-for="opt in q.options"
-                      :key="opt.id"
-                      type="button"
-                      class="qcard__opt"
-                      :class="{ 'is-on': (m.answers || {})[q.id] === opt.id }"
-                      :disabled="m.questionsLocked"
-                      @click="answerQuestion(m.id, q.id, opt)"
+                      class="thumb lead-refs__item"
+                      :title="r.source_host"
+                      @click="selectPreview({ kind: 'image', url: r.url, name: r.source_host })"
                     >
-                      {{ opt.label }}
-                      <em v-if="opt.recommended"> ({{ t('content.media.agent.recommended') }})</em>
+                      <img :src="r.url" alt="">
+                      <em class="lead-refs__num">{{ i + 1 }}</em>
                     </button>
                   </div>
                 </div>
@@ -443,15 +549,6 @@
                   @update:batch="(b) => onBatchUpdate(m.id, b)"
                   @preview="selectPreview"
                 />
-                <MediaAgentPoolGrid
-                  v-else-if="m.pool?.photos?.length"
-                  :pool="m.pool"
-                  @update:pool="(p) => onPoolUpdate(m.id, p)"
-                  @preview="selectPreview"
-                />
-                <p v-if="m.status === 'generating'" class="status">
-                  {{ t('content.media.agent.generating') }}
-                </p>
                 <p v-if="m.status === 'error'" class="status status--err">{{ m.error }}</p>
               </div>
             </article>
@@ -459,6 +556,11 @@
           <MediaAgentComposer
             v-if="!hideComposer"
             v-model="draft"
+            :mentions="pendingMentions"
+            :plan-mode="planMode"
+            :models="leadModels"
+            :lead-model="current.leadModel || ''"
+            :session-id="activeId || ''"
             :sending="sending"
             :pending-files="pendingFiles"
             :pending-drive="pendingDrive"
@@ -474,25 +576,32 @@
             @add-files="fileRef?.click()"
             @add-csv="csvRef?.click()"
             @drive="drivePicker = true"
-            @open-skills="pane = 'skills'"
+            @open-skills="goOrchestratorSettings('skills')"
             @use-skill="applySkill"
             @remove-file="removeFile"
             @remove-drive="removeDrive"
             @remove-csv="pendingCsv = null"
-            @skills-page="pane = 'skills'"
+            @add-mention="addMention"
+            @toggle-plan="togglePlanMode"
+            @pick-model="pickModel"
+            @remove-mention="(i) => pendingMentions.splice(i, 1)"
+            @skills-page="goOrchestratorSettings('skills')"
             @pick-owner="ownerOpen = true"
           />
         </div>
       </template>
 
-      <MediaAgentSkillsPane v-else-if="pane === 'skills'" @use-skill="applySkill" />
-
-      <div v-else-if="pane === 'connectors'" class="stub">
-        <h2>{{ t('content.media.agent.connectors') }}</h2>
-        <p>{{ qwenOk
-          ? t('content.media.agent.qwenOn')
-          : t('content.media.agent.qwenOff') }}</p>
-      </div>
+      <div v-else class="work__pane">
+      <MediaAgentMemoryPane v-if="pane === 'memory'" />
+      <MediaAgentSchedules
+        v-else-if="pane === 'schedules'"
+        :schedules="schedules"
+        :loaded="schedulesLoaded"
+        :error="schedulesError"
+        :models="leadModels"
+        @changed="loadSchedules"
+        @open-chat="openScheduleChat"
+      />
       <div v-else-if="pane === 'drive'" class="drive">
         <h2>{{ t('content.media.agent.drive') }}</h2>
         <p>{{ t('content.media.agent.driveLead') }}</p>
@@ -502,15 +611,70 @@
         <h2>{{ t('content.media.agent.jobs') }}</h2>
         <p v-if="jobsError" class="jobs__error">{{ jobsError }}</p>
         <p v-else-if="!jobs.length">{{ t('content.media.agent.jobsEmpty') }}</p>
+        <div v-for="job in jobs" :key="job.id" class="jobs__item">
         <button
-          v-for="job in jobs"
-          :key="job.id"
           type="button"
           class="jobs__row"
-        >
-          <strong>{{ job.kind || job.id }}</strong>
-          <span>{{ job.status }} · {{ job.run_mode || '—' }}</span>
+            :aria-expanded="openJobId === job.id"
+            @click="openJobId = openJobId === job.id ? '' : job.id"
+          >
+            <strong>{{ job.title || job.kind || job.id }}</strong>
+            <span>
+              <em class="jobs__status" :class="`jobs__status--${job.status}`">{{ jobStatusLabel(job.status) }}</em>
+              <template v-if="job.updated_at"> · {{ formatJobTime(job.updated_at) }}</template>
+              <template v-if="job.steps?.length"> · {{ t('content.media.agent.jobSteps', { n: job.steps.length }) }}</template>
+            </span>
         </button>
+          <div v-if="openJobId === job.id" class="jobs__detail">
+            <p v-if="job.waiting_tool" class="jobs__waiting">
+              {{ t('content.media.agent.jobWaiting', { tool: leadToolLabel(job.waiting_tool) }) }}
+            </p>
+            <p v-if="job.error" class="jobs__error">{{ t('content.media.agent.jobWhyFailed') }}: {{ job.error }}</p>
+            <button
+              v-if="job.kind === 'lead_run'"
+              type="button"
+              class="jobs__trace-btn"
+              @click="toggleTrace(job.id)"
+            >{{ traces[job.id] ? t('content.media.agent.traceHide') : t('content.media.agent.traceShow') }}</button>
+            <div v-if="traces[job.id]" class="trace">
+              <p class="trace__sum">{{ traceSummary(traces[job.id]) }}</p>
+              <ol class="trace__steps">
+                <li v-for="st in traces[job.id].steps" :key="st.id" :class="`trace__step--${st.status}`">
+                  <span>{{ leadToolLabel(st.tool) }}</span>
+                  <span class="trace__muted">{{ st.summary }}</span>
+                  <em v-if="st.ms != null">{{ formatSec(st.ms) }}</em>
+                </li>
+              </ol>
+              <details class="trace__msgs">
+                <summary>{{ t('content.media.agent.traceMessages', { n: traces[job.id].messages.length }) }}</summary>
+                <div
+                  v-for="(msg, mi) in traces[job.id].messages"
+                  :key="mi"
+                  class="trace__msg"
+                  :class="`trace__msg--${msg.role}`"
+                >
+                  <strong>{{ msg.role }}</strong>
+                  <pre v-if="msg.content">{{ clipTrace(msg.content) }}</pre>
+                  <pre v-for="tc in msg.tool_calls" :key="tc.id">→ {{ tc.name }} {{ clipTrace(tc.arguments) }}</pre>
+                </div>
+              </details>
+            </div>
+            <ol v-if="job.steps?.length && !traces[job.id]" class="lead-steps">
+              <li
+                v-for="st in job.steps"
+                :key="st.id"
+                class="lead-steps__item"
+                :class="[`lead-steps__item--${st.status}`, { 'lead-steps__item--sub': st.agent }]"
+              >
+                <span v-if="st.agent" class="lead-steps__agent">{{ leadAgentLabel(st.agent) }}</span>
+                <span class="lead-steps__tool">{{ leadToolLabel(st.tool) }}</span>
+                <span class="lead-steps__sum">{{ st.summary }}</span>
+              </li>
+            </ol>
+            <p v-else>{{ t('content.media.agent.jobNoSteps') }}</p>
+          </div>
+        </div>
+      </div>
       </div>
     </section>
 
@@ -587,64 +751,52 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import UiGlyph from '@/components/UiGlyph.vue';
 import ContentMediaGrid from '@/components/content/ContentMediaGrid.vue';
 import ContentMediaPickerModal from '@/components/content/ContentMediaPickerModal.vue';
-import MediaAgentSkillsPane from '@/components/content/MediaAgentSkillsPane.vue';
+import MediaAgentMemoryPane from '@/components/content/MediaAgentMemoryPane.vue';
+import MediaAgentSchedules from '@/components/content/MediaAgentSchedules.vue';
 import MediaAgentComposer from '@/components/content/MediaAgentComposer.vue';
-import MediaAgentPoolGrid from '@/components/content/MediaAgentPoolGrid.vue';
 import MediaAgentBatchPanel from '@/components/content/MediaAgentBatchPanel.vue';
+import { formatMoney, formatTokens, turnCost } from '@/utils/leadCost';
 import { useAuthContext } from '@/composables/useAuth';
+import { usePermissions } from '@/composables/usePermissions';
+import { useRouter } from 'vue-router';
 import contactsService from '@/services/contactsService';
+import websocketServiceModule from '@/services/websocketService';
 import {
   cancelMediaAgentJob,
   createMediaAgentSession,
   startFreshMediaAgentSession,
   resumeMediaAgentSession,
+  searchMediaAgentSessions,
   deleteMediaAgentSession,
+  fetchListingBatch,
   fetchListingBatches,
-  fetchMediaAgentJob,
   fetchMediaAgentJobs,
   fetchMediaAgentSessions,
   fetchMediaAgentSkills,
-  fetchMediaAgentStatus,
   postMediaAgentTurn,
   saveMediaAgentSession,
-  chooseOrchestratorPlan,
-  execOrchestratorTool,
+  decideLeadStep,
+  answerLeadQuestion,
+  steerLeadJob,
+  fetchLeadTrace,
+  fetchLeadUndoPlan,
+  undoLeadTurn,
+  fetchLeadView,
+  continueLeadJob,
+  fetchLeadModels,
+  fetchModelPrices,
+  saveSessionSettings,
+  fetchSchedules,
+  markScheduleSeen,
 } from '@/services/mediaAgentService';
 
-function cardEditorPath(kind, id) {
-  const draftId = id == null || id === '' ? '' : String(id);
-  if (kind === 'store') {
-    return draftId ? `/content/store/product/${draftId}` : '/content/store/product/new';
-  }
-  return draftId
-    ? `/content/create?edit=${encodeURIComponent(draftId)}`
-    : '/content/create?visibility=public&show_in_blog=1';
-}
-
-function tableEditorPath(id) {
-  const draftId = id == null || id === '' ? '' : String(id);
-  return draftId ? `/tables/${draftId}` : '/tables/create';
-}
-
-function openTableForm(message) {
-  const path = message?.tableId
-    ? tableEditorPath(message.tableId)
-    : (message?.filePreview?.editor_path || tableEditorPath(null));
-  router.push(path);
-}
-
-function openCardForm(message) {
-  const kind = message?.cardBrief?.kind || message?.cardDraftKind || 'listing';
-  const path = message?.cardDraftId
-    ? cardEditorPath(kind, message.cardDraftId)
-    : (message?.formPath || cardEditorPath(kind, null));
-  router.push(path);
-}
+const { websocketService } = websocketServiceModule;
+const LEAD_REST = new Set(['done', 'failed', 'partial', 'cancelled', 'waiting_human']);
+const LEAD_POLL_MS = 4000;
 
 const props = defineProps({
   /** Contact user id — history scoped by contact in DB; empty = studio */
@@ -665,14 +817,22 @@ const contactId = computed(() => {
   return Number.isInteger(n) && n > 0 ? String(n) : '';
 });
 
-const { t } = useI18n();
-const router = useRouter();
+const { t, locale } = useI18n();
 const { userId: sessionUserId } = useAuthContext();
+const { canManageSettings } = usePermissions();
+const router = useRouter();
 
 const pane = ref('home');
 const jobs = ref([]);
 const jobsError = ref('');
-const recentOpen = ref(true);
+const openJobId = ref('');
+const recentOpen = ref(false);
+const sectionsOpen = ref(false);
+const SECTIONS = [
+  { id: 'memory', label: 'content.media.agent.memoryNav' },
+  { id: 'schedules', label: 'content.media.agent.schedNav' },
+];
+const currentSection = computed(() => SECTIONS.find((item) => item.id === pane.value) || null);
 const plusOpen = ref(false);
 const skillOpen = ref(false);
 const drivePicker = ref(false);
@@ -684,6 +844,13 @@ const sending = ref(false);
 const pendingFiles = ref([]);
 const pendingDrive = ref([]);
 const pendingCsv = ref(null);
+const pendingMentions = ref([]);
+
+function addMention(item) {
+  if (pendingMentions.value.length >= 10) return;
+  if (pendingMentions.value.some((m) => m.kind === item.kind && m.id === item.id)) return;
+  pendingMentions.value.push(item);
+}
 const ownerOpen = ref(false);
 const ownerQuery = ref('');
 const ownerHits = ref([]);
@@ -692,9 +859,7 @@ let ownerSearchTimer = null;
 const sessions = ref([]);
 const activeId = ref('');
 const preview = ref(null);
-const qwenOk = ref(false);
 const installedSkills = ref([]);
-let pollTimer = null;
 let persistTimer = null;
 let persistSeq = 0;
 /** Очередь turn'ов, пока идёт генерация / другой turn */
@@ -704,7 +869,6 @@ let activeAssistantId = null;
 let interruptRequested = false;
 let drainingQueue = false;
 
-const productName = computed(() => t('content.media.agent.product'));
 const SERVER_SESSION_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function uid() {
@@ -720,8 +884,11 @@ function mapServerSession(row) {
     id: row.id,
     title: row.title || t('content.media.agent.defaultTitle'),
     skillId: row.skillId || '',
+    planMode: Boolean(row.planMode),
+    leadModel: row.leadModel || '',
     messages: sanitizeSessionMessages(row.messages || []),
     archived: Boolean(row.archived),
+    createdAt: row.createdAt || row.updatedAt || Date.now(),
     updatedAt: row.updatedAt || Date.now(),
   };
 }
@@ -738,12 +905,88 @@ const current = computed(() => (
     id: '',
     title: t('content.media.agent.defaultTitle'),
     skillId: '',
+    planMode: false,
+    leadModel: '',
     messages: [],
+    createdAt: 0,
     updatedAt: 0,
   }
 ));
 
 const hasThread = computed(() => (current.value.messages || []).length > 0);
+
+const activePlan = computed(() => {
+  const withPlan = (current.value.messages || []).filter((m) => m.leadPlan?.length);
+  return withPlan.length ? withPlan[withPlan.length - 1].leadPlan : [];
+});
+
+const planMode = computed(() => Boolean(current.value.planMode));
+const leadModels = ref([]);
+const modelPrices = ref([]);
+
+/** «Сначала план» и модель — настройки беседы на сервере. */
+function updateChatSettings(patch) {
+  const row = sessions.value.find((x) => x.id === activeId.value);
+  if (!row) return;
+  Object.assign(row, patch);
+  if (isServerSessionId(row.id)) void saveSessionSettings(row.id, patch).catch(() => {});
+}
+
+function togglePlanMode() {
+  updateChatSettings({ planMode: !planMode.value });
+}
+
+function pickModel(id) {
+  updateChatSettings({ leadModel: String(id || '') });
+}
+
+async function loadModelsAndPrices() {
+  try {
+    const [models, prices] = await Promise.all([fetchLeadModels(), fetchModelPrices()]);
+    leadModels.value = models;
+    modelPrices.value = prices;
+  } catch { /* выбор модели — «Авто», цена — только токены */ }
+}
+
+function usageLine(usage) {
+  if (!usage?.calls) return '';
+  const parts = [t('content.media.agent.costTokens', {
+    input: formatTokens(usage.input, locale.value),
+    output: formatTokens(usage.output, locale.value),
+  })];
+  const { amounts, unpriced } = turnCost(usage, modelPrices.value);
+  const money = Object.entries(amounts).map(([currency, sum]) => formatMoney(sum, currency, locale.value));
+  if (money.length) parts.push(money.join(' + '));
+  const rows = Object.entries(usage.by_model || {});
+  const lead = rows.filter(([, row]) => !row.helper).map(([key]) => key.slice(key.indexOf(':') + 1));
+  if (lead.length) parts.push(lead.join(', '));
+  if (rows.some(([, row]) => row.helper)) parts.push(t('content.media.agent.costHelpers'));
+  if (unpriced.length) parts.push(t('content.media.agent.costNoPrice', { models: unpriced.join(', ') }));
+  return parts.join(' · ');
+}
+
+function togglePlanItem(m, itemId) {
+  const skip = new Set(m.planSkip || []);
+  if (skip.has(itemId)) skip.delete(itemId);
+  else skip.add(itemId);
+  patchAnyMessage(m.id, { planSkip: [...skip] });
+}
+
+function planItems(m) {
+  return (m.leadPlan || []).filter((item) => item.status !== 'cancelled');
+}
+
+function runPlan(m) {
+  const skip = new Set(m.planSkip || []);
+  const items = planItems(m);
+  const keep = items.filter((item) => !skip.has(item.id));
+  if (!keep.length) return;
+  const dropped = items.filter((item) => skip.has(item.id));
+  const lines = [t('content.media.agent.runPlanText'), ...keep.map((item, i) => `${i + 1}) ${item.text}`)];
+  if (dropped.length) lines.push(`${t('content.media.agent.runPlanSkip')} ${dropped.map((item) => item.text).join('; ')}`);
+  patchAnyMessage(m.id, { planRun: true });
+  void send({ forcedText: lines.join('\n'), execute: true });
+}
 
 const sessionsWithHistory = computed(() =>
   sessions.value.filter((s) => (s.messages || []).length > 0)
@@ -896,7 +1139,131 @@ async function openSession(id) {
   activeId.value = id;
   pane.value = 'home';
   preview.value = null;
+  markChatSeen(id);
   nextTick(() => scrollBottom());
+}
+
+const schedules = ref([]);
+const schedulesLoaded = ref(false);
+const schedulesError = ref('');
+const scheduleUnread = computed(() => schedules.value.reduce((sum, item) => sum + (item.unread || 0), 0));
+
+async function loadSchedules() {
+  try {
+    schedules.value = await fetchSchedules();
+    schedulesLoaded.value = true;
+    schedulesError.value = '';
+  } catch (e) {
+    schedulesError.value = e.response?.data?.error || e.message || t('content.media.agent.schedLoadFailed');
+  }
+}
+
+function openSchedules() {
+  pane.value = 'schedules';
+  void loadSchedules();
+}
+
+/** Открытый чат задачи — её итоги прочитаны. */
+function markChatSeen(sessionId) {
+  const item = schedules.value.find((row) => row.session_id === sessionId && row.unread);
+  if (!item) return;
+  item.unread = 0;
+  void markScheduleSeen(item.id).catch(() => {});
+}
+
+async function openScheduleChat(item) {
+  await openFoundChat({ id: item.session_id });
+  if (activeId.value !== item.session_id) {
+    schedulesError.value = chatSearchError.value || t('content.media.agent.schedFailed');
+    pane.value = 'schedules';
+  }
+}
+
+/** Запуск по расписанию дописал сообщения в чат задачи — добавить новые, ничего своего не затирая. */
+function onScheduleEvent(evt) {
+  void loadSchedules();
+  const row = sessions.value.find((s) => s.id === evt.session_id);
+  if (!row || !Array.isArray(evt.messages)) return;
+  const known = new Set((row.messages || []).map((m) => m.id));
+  const fresh = evt.messages.filter((m) => m?.id && !known.has(m.id));
+  if (!fresh.length) return;
+  row.messages = [...(row.messages || []), ...sanitizeSessionMessages(fresh)];
+  void resumeLeadWatch();
+  if (row.id === activeId.value && pane.value === 'home') {
+    markChatSeen(row.id);
+    scrollBottom();
+  }
+}
+
+const chatQuery = ref('');
+const chatHits = ref([]);
+const chatSearching = ref(false);
+const chatSearchError = ref('');
+let chatSearchTimer = null;
+let chatSearchSeq = 0;
+
+function onChatSearch() {
+  clearTimeout(chatSearchTimer);
+  const q = chatQuery.value.trim();
+  const seq = ++chatSearchSeq;
+  chatSearchError.value = '';
+  if (q.length < 2) {
+    chatHits.value = [];
+    chatSearching.value = false;
+    return;
+  }
+  chatSearching.value = true;
+  chatSearchTimer = setTimeout(async () => {
+    try {
+      const rows = await searchMediaAgentSessions(q);
+      if (seq === chatSearchSeq) chatHits.value = rows;
+    } catch (e) {
+      if (seq === chatSearchSeq) {
+        chatHits.value = [];
+        chatSearchError.value = e.response?.data?.error || e.message || t('content.media.agent.chatSearchFailed');
+      }
+    } finally {
+      if (seq === chatSearchSeq) chatSearching.value = false;
+    }
+  }, 250);
+}
+
+function clearChatSearch() {
+  chatQuery.value = '';
+  onChatSearch();
+}
+
+function formatHitDate(ms) {
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString(locale.value);
+}
+
+function formatCreatedAt(ms) {
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString(locale.value, {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+/** Найденный чат может быть старше списка «Недавние» — тогда открываем его с сервера. */
+async function openFoundChat(hit) {
+  if (!sessions.value.some((s) => s.id === hit.id)) {
+    try {
+      const data = await resumeMediaAgentSession(hit.id);
+      const live = mapServerSession(data?.session || {});
+      if (!isServerSessionId(live.id)) return;
+      sessions.value = [live, ...sessions.value.map((row) => ({ ...row, archived: true }))];
+    } catch (e) {
+      chatSearchError.value = e.response?.data?.error || e.message || t('content.media.agent.chatSearchFailed');
+      return;
+    }
+  }
+  await openSession(hit.id);
 }
 
 async function deleteSession(id) {
@@ -959,6 +1326,41 @@ function toggleSkillMenu() {
 function onShellClick() {
   plusOpen.value = false;
   skillOpen.value = false;
+  recentOpen.value = false;
+  sectionsOpen.value = false;
+}
+
+function toggleRecent() {
+  recentOpen.value = !recentOpen.value;
+  sectionsOpen.value = false;
+  plusOpen.value = false;
+  skillOpen.value = false;
+}
+
+function toggleSections() {
+  sectionsOpen.value = !sectionsOpen.value;
+  recentOpen.value = false;
+  plusOpen.value = false;
+  skillOpen.value = false;
+}
+
+function pickRecent(open) {
+  recentOpen.value = false;
+  void open();
+}
+
+function openSection(id) {
+  sectionsOpen.value = false;
+  if (id === 'schedules') openSchedules();
+  else if (id === 'jobs') void openJobs();
+  else pane.value = id;
+}
+
+function goOrchestratorSettings(tab) {
+  sectionsOpen.value = false;
+  if (!canManageSettings.value) return;
+  const query = tab ? { tab } : {};
+  router.push({ name: 'ai-orchestrator-settings', query });
 }
 
 function onFiles(ev) {
@@ -1101,25 +1503,502 @@ function patchMessage(id, patch) {
   persist();
 }
 
-function onPoolUpdate(messageId, pool) {
-  patchMessage(messageId, {
-    pool,
-    text: pool.ready
-      ? t('content.media.agent.poolReadyMsg', {
-        brand: pool.brand,
-        model: pool.model,
-        n: pool.count,
-      })
-      : t('content.media.agent.poolProgressMsg', {
-        brand: pool.brand,
-        model: pool.model,
-        count: pool.count,
-        target: pool.target,
-      }),
+/** Сообщение в любой беседе: события задачи приходят и когда открыта другая. */
+function patchAnyMessage(id, patch, { save = true } = {}) {
+  for (const s of sessions.value) {
+    const idx = (s.messages || []).findIndex((m) => m.id === id);
+    if (idx < 0) continue;
+    s.messages.splice(idx, 1, { ...s.messages[idx], ...patch });
+    if (save) persist();
+    return s.messages[idx];
+  }
+  return null;
+}
+
+function findMessage(predicate) {
+  for (const s of sessions.value) {
+    const found = (s.messages || []).find(predicate);
+    if (found) return found;
+  }
+  return null;
+}
+
+function listingIntentFromText(text) {
+  const t0 = String(text || '').toLowerCase();
+  return /объявлен|listing|продать|продаю|продаём|продаем|продаж/.test(t0)
+    && !/магазин|store|товар\b|токен\s+оплат/.test(t0);
+}
+
+function storeAskOption(label) {
+  const s = String(label || '').toLowerCase();
+  return /магазин|store|токен|и объявление,\s*и магазин|both/.test(s);
+}
+
+/** Убрать развилку listing/store, если из текста/тетрадки уже listing. */
+function leadAskOptions(message) {
+  const opts = Array.isArray(message?.leadQuestion?.options) ? message.leadQuestion.options : [];
+  if (!opts.length) return opts;
+  const notebookKind = message?.leadNotebook?.fieldDraft?.card_kind
+    || current.value?.leadNotebook?.fieldDraft?.card_kind;
+  const lastUser = [...(current.value.messages || [])].reverse().find((m) => m.role === 'user');
+  const listing = notebookKind === 'listing' || listingIntentFromText(lastUser?.text || '');
+  if (!listing) return opts;
+  const filtered = opts.filter((opt) => !storeAskOption(opt.label));
+  return filtered.length ? filtered : opts;
+}
+
+function buildLocalAttachments(files = []) {
+  return (Array.isArray(files) ? files : [])
+    .filter((f) => f && String(f.type || '').startsWith('image/'))
+    .slice(0, 6)
+    .map((f) => ({
+      url: URL.createObjectURL(f),
+      name: f.name || 'image',
+      kind: 'image',
+      blob: true,
+    }));
+}
+
+function revokeBlobAttachments(list) {
+  for (const att of Array.isArray(list) ? list : []) {
+    if (att?.blob && att.url && String(att.url).startsWith('blob:')) {
+      try { URL.revokeObjectURL(att.url); } catch { /* ignore */ }
+    }
+  }
+}
+
+function syncUserAttachmentsFromView(view) {
+  const list = Array.isArray(view?.attachments) ? view.attachments : [];
+  if (!list.length || !view?.job?.id) return;
+  const s = current.value;
+  const users = (s.messages || []).filter((m) => m.role === 'user');
+  const last = users[users.length - 1];
+  if (!last) return;
+  revokeBlobAttachments(last.attachments);
+  patchAnyMessage(last.id, {
+    attachments: list.map((row) => ({
+      url: row.url,
+      name: row.file || row.name || '',
+      kind: row.kind || 'image',
+      blob: false,
+    })),
+  }, { save: true });
+}
+
+function leadPatch(view) {
+  const status = String(view?.job?.status || '');
+  return {
+    leadJobId: view?.job?.id || null,
+    leadStatus: status,
+    leadSeq: Number(view?.seq) || 0,
+    text: view?.reply || '',
+    leadSteps: view?.steps || [],
+    leadNotes: view?.notes || [],
+    leadPlan: view?.plan || [],
+    leadApproval: view?.approval || null,
+    leadQuestion: view?.question || null,
+    leadNotebook: view?.notebook || null,
+    leadCanContinue: Boolean(view?.can_continue),
+    leadUndo: view?.undo || null,
+    leadMode: view?.mode || 'execute',
+    leadUsage: view?.usage || null,
+    leadLive: '',
+    ...(status === 'cancelled' && !view?.reply ? { text: t('content.media.agent.leadStopped') } : {}),
+    sources: view?.sources || [],
+    leadRefs: view?.references || [],
+    leadAttachments: view?.attachments || [],
+    previews: (view?.media || []).map((item) => ({
+      kind: item.kind,
+      url: item.url,
+      name: item.file_name || '',
+    })),
+    status: status === 'failed' ? 'error' : (LEAD_REST.has(status) ? 'done' : 'generating'),
+    error: status === 'failed' ? (view?.error || t('content.media.agent.genFailed')) : '',
+  };
+}
+
+/** jobId → { assistantId, resolve, timer } — ждём точки покоя задачи. */
+const leadWaiters = new Map();
+
+function releaseLeadWaiter(jobId) {
+  const waiter = leadWaiters.get(jobId);
+  if (!waiter) return;
+  clearInterval(waiter.timer);
+  leadWaiters.delete(jobId);
+  waiter.resolve();
+}
+
+function applyLeadView(assistantId, view) {
+  const message = findMessage((m) => m.id === assistantId);
+  if (!message || !view?.job?.id) return;
+  if ((Number(view.seq) || 0) < (Number(message.leadSeq) || 0)) return;
+  patchAnyMessage(assistantId, leadPatch(view));
+  syncUserAttachmentsFromView(view);
+  void attachLeadBatch(assistantId, view.batches);
+  if (LEAD_REST.has(view.job.status)) {
+    releaseLeadWaiter(view.job.id);
+    scrollBottom();
+  }
+}
+
+const leadBatchLoads = new Set();
+
+async function attachLeadBatch(assistantId, batches) {
+  const batchId = Array.isArray(batches) ? batches.at(-1) : null;
+  if (!batchId || leadBatchLoads.has(batchId)) return;
+  if (findMessage((m) => m.id === assistantId)?.batch?.id === batchId) return;
+  leadBatchLoads.add(batchId);
+  try {
+    const { batch } = await fetchListingBatch(batchId);
+    if (batch?.id) patchAnyMessage(assistantId, { batch });
+  } catch { /* панель пакета подтянется при следующем состоянии */ } finally {
+    leadBatchLoads.delete(batchId);
+  }
+}
+
+function onLeadEvent(evt) {
+  if (evt?.event === 'schedule') {
+    onScheduleEvent(evt);
+    return;
+  }
+  const jobId = evt?.job_id;
+  if (!jobId) return;
+  const assistantId = leadWaiters.get(jobId)?.assistantId
+    || findMessage((m) => m.leadJobId === jobId)?.id;
+  if (!assistantId) return;
+  if (evt.event === 'delta') {
+    const message = findMessage((m) => m.id === assistantId);
+    if (!message) return;
+    patchAnyMessage(assistantId, { leadLive: `${message.leadLive || ''}${evt.text || ''}` }, { save: false });
+    if (assistantId === activeAssistantId) scrollBottom();
+    return;
+  }
+  if (evt.event === 'state' && evt.view) applyLeadView(assistantId, evt.view);
+}
+
+/** Ждать, пока задача не остановится; без сокета — опрос раз в несколько секунд. */
+function awaitLead(jobId, assistantId) {
+  releaseLeadWaiter(jobId);
+  return new Promise((resolve) => {
+    const tick = async () => {
+      try {
+        applyLeadView(assistantId, await fetchLeadView(jobId));
+      } catch { /* следующий опрос */ }
+    };
+    leadWaiters.set(jobId, { assistantId, resolve, timer: setInterval(tick, LEAD_POLL_MS) });
   });
 }
 
+async function runLead(message, request) {
+  sending.value = true;
+  interruptRequested = false;
+  activeAssistantId = message.id;
+  patchAnyMessage(message.id, {
+    status: 'generating',
+    leadApproval: null,
+    leadQuestion: null,
+    leadCanContinue: false,
+    error: '',
+  });
+  try {
+    const data = await request();
+    applyLeadView(message.id, data);
+    if (!LEAD_REST.has(data?.job?.status) && data?.job?.id) {
+      activeJobId = data.job.id;
+      await awaitLead(data.job.id, message.id);
+    }
+  } catch (e) {
+    patchAnyMessage(message.id, {
+      status: 'error',
+      leadApproval: e.response?.status === 409 ? null : message.leadApproval,
+      error: e.response?.data?.error || e.message || t('content.media.agent.leadFailed'),
+    });
+  } finally {
+    sending.value = false;
+    activeJobId = null;
+    activeAssistantId = null;
+    persist();
+    await scrollBottom();
+    if (turnQueue.length) void drainTurnQueue();
+  }
+}
+
+const askPicks = ref({});
+
+function withoutKey(obj, key) {
+  return Object.fromEntries(Object.entries(obj).filter(([k]) => k !== String(key)));
+}
+
+function askPicked(message) {
+  return askPicks.value[message.id] || [];
+}
+
+function answerLead(message, optionIds = [], text = '') {
+  if (!message?.leadJobId || sending.value) return;
+  askPicks.value = withoutKey(askPicks.value, message.id);
+  void runLead(message, () => answerLeadQuestion(message.leadJobId, { optionIds, text }));
+}
+
+function pickAnswer(message, option) {
+  if (!message.leadQuestion?.allow_multiple) {
+    answerLead(message, [option.id]);
+    return;
+  }
+  const picked = askPicked(message);
+  askPicks.value = {
+    ...askPicks.value,
+    [message.id]: picked.includes(option.id) ? picked.filter((id) => id !== option.id) : [...picked, option.id],
+  };
+}
+
+function pendingQuestionMessage() {
+  const s = sessions.value.find((x) => x.id === activeId.value);
+  const last = [...(s?.messages || [])].reverse().find((m) => m.role === 'assistant');
+  return last?.leadQuestion && last.leadJobId ? last : null;
+}
+
+/** Сообщение без файлов во время хода — ведущему в ту же задачу; ответ на открытый вопрос — ответом. */
+async function steerActiveLead(text) {
+  const asking = !sending.value ? pendingQuestionMessage() : null;
+  if (asking) {
+    draft.value = '';
+    answerLead(asking, [], text);
+    return true;
+  }
+  const target = sending.value && activeJobId && activeAssistantId
+    ? findMessage((m) => m.id === activeAssistantId && m.leadJobId === activeJobId)
+    : null;
+  if (!target) return false;
+  try {
+    const data = await steerLeadJob(activeJobId, text);
+    if (!data?.accepted) return false;
+    patchAnyMessage(target.id, { leadSteerLocal: [...(target.leadSteerLocal || []), text] });
+    draft.value = '';
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const traces = ref({});
+const undoPlans = ref({});
+const undoError = ref({});
+const undoBusy = ref(false);
+
+async function openUndo(message) {
+  const jobId = message.leadJobId;
+  undoError.value = withoutKey(undoError.value, jobId);
+  undoBusy.value = true;
+  try {
+    const data = await fetchLeadUndoPlan(jobId);
+    undoPlans.value = { ...undoPlans.value, [jobId]: data.items || [] };
+  } catch (e) {
+    undoError.value = { ...undoError.value, [jobId]: e.response?.data?.error || e.message };
+  } finally {
+    undoBusy.value = false;
+  }
+}
+
+function cancelUndo(message) {
+  undoPlans.value = withoutKey(undoPlans.value, message.leadJobId);
+}
+
+async function confirmUndo(message) {
+  const jobId = message.leadJobId;
+  undoBusy.value = true;
+  try {
+    const view = await undoLeadTurn(jobId);
+    patchMessage(message.id, { leadUndo: view.undo || null, leadNotes: view.notes || message.leadNotes });
+    undoPlans.value = withoutKey(undoPlans.value, jobId);
+  } catch (e) {
+    undoError.value = { ...undoError.value, [jobId]: e.response?.data?.error || e.message };
+  } finally {
+    undoBusy.value = false;
+  }
+}
+
+/** Правка своего сообщения: { token, id, text, mentions, jobs: [{ jobId, messageId, waiting, items }], revert, loading, blocked, busy, error }. */
+const edit = ref(null);
+const editRevertItems = computed(() => (edit.value?.jobs || []).flatMap((job) => job.items));
+watch(activeId, cancelEdit);
+
+function laterLeadMessages(messageId) {
+  const list = current.value.messages || [];
+  const idx = list.findIndex((m) => m.id === messageId);
+  return idx < 0 ? [] : list.slice(idx + 1).filter((m) => m.role === 'assistant' && m.leadJobId);
+}
+
+async function startEdit(message) {
+  if (sending.value) return;
+  const token = uid();
+  edit.value = {
+    token,
+    id: message.id,
+    text: message.text || '',
+    mentions: Array.isArray(message.mentions) ? message.mentions : [],
+    jobs: [],
+    revert: true,
+    loading: true,
+    busy: false,
+    error: '',
+  };
+  const later = laterLeadMessages(message.id).filter((m) => !m.leadUndo?.results);
+  let patch;
+  try {
+    const plans = await Promise.all(later.map(async (m) => {
+      const data = await fetchLeadUndoPlan(m.leadJobId);
+      const waiting = m.leadStatus === 'waiting_human';
+      const items = data.can || waiting ? data.items || [] : [];
+      return { jobId: m.leadJobId, messageId: m.id, waiting, items };
+    }));
+    patch = { jobs: plans, loading: false };
+  } catch (e) {
+    patch = { loading: false, blocked: true, error: e.response?.data?.error || e.message };
+  }
+  if (edit.value?.token === token) Object.assign(edit.value, patch);
+}
+
+function cancelEdit() {
+  if (!edit.value?.busy) edit.value = null;
+}
+
+/** Остановить ждущие ходы после сообщения, вернуть их изменения (от новых к старым), обрезать чат и отправить заново. */
+async function submitEdit() {
+  const state = edit.value;
+  const text = String(state?.text || '').trim();
+  if (!state || state.busy || state.loading || state.blocked || !text || sending.value) return;
+  edit.value = { ...state, busy: true, error: '' };
+  const jobs = [...state.jobs].reverse().map((job) => ({ ...job }));
+  let done = state.done || 0;
+  let total = state.total || 0;
+  try {
+    for (const job of jobs.filter((row) => row.waiting)) {
+      await cancelMediaAgentJob(job.jobId);
+      job.waiting = false;
+    }
+    if (state.revert) {
+      for (const job of jobs.filter((row) => row.items.length)) {
+        const view = await undoLeadTurn(job.jobId);
+        const results = view?.undo?.results || [];
+        done += results.filter((row) => row.status === 'done').length;
+        total += results.length;
+        job.items = [];
+        patchMessage(job.messageId, { leadUndo: view?.undo || null });
+      }
+    }
+  } catch (e) {
+    edit.value = {
+      ...state,
+      jobs: jobs.reverse(),
+      done,
+      total,
+      busy: false,
+      error: e.response?.data?.error || e.message,
+    };
+    return;
+  }
+  const s = sessions.value.find((x) => x.id === activeId.value);
+  const idx = (s?.messages || []).findIndex((m) => m.id === state.id);
+  if (!s || idx < 0) {
+    edit.value = null;
+    return;
+  }
+  s.messages = s.messages.slice(0, idx);
+  edit.value = null;
+  persist();
+  await send({
+    forcedText: text,
+    edited: true,
+    mentions: state.mentions,
+    revertNote: total ? t('content.media.agent.editReverted', { done, total }) : '',
+  });
+}
+
+async function toggleTrace(jobId) {
+  if (traces.value[jobId]) {
+    traces.value = withoutKey(traces.value, jobId);
+    return;
+  }
+  try {
+    const data = await fetchLeadTrace(jobId);
+    traces.value = { ...traces.value, [jobId]: data.trace };
+  } catch (e) {
+    jobsError.value = e.response?.data?.error || e.message || t('content.media.agent.jobsFailed');
+  }
+}
+
+function formatSec(ms) {
+  return `${(Math.max(0, Number(ms) || 0) / 1000).toFixed(1)} с`;
+}
+
+function traceSummary(trace) {
+  const modelMs = (trace.model_log || []).reduce((sum, row) => sum + (Number(row.ms) || 0), 0);
+  const toolMs = (trace.steps || []).reduce((sum, row) => sum + (Number(row.ms) || 0), 0);
+  return t('content.media.agent.traceSummary', {
+    calls: (trace.model_log || []).length,
+    model: formatSec(modelMs),
+    tools: (trace.steps || []).length,
+    toolsTime: formatSec(toolMs),
+  });
+}
+
+function clipTrace(text) {
+  const value = String(text || '');
+  return value.length > 3000 ? `${value.slice(0, 3000)}…` : value;
+}
+
+function continueLead(message) {
+  if (!message?.leadJobId || sending.value) return;
+  void runLead(message, () => continueLeadJob(message.leadJobId));
+}
+
+function stopLead() {
+  void requestInterrupt(t('content.media.agent.leadStopped'));
+}
+
+function leadTimeline(message) {
+  const notes = message.leadNotes || [];
+  const steps = message.leadSteps || [];
+  const out = [];
+  for (let i = 0; i <= steps.length; i += 1) {
+    notes.filter((n) => n.after_step === i).forEach((n, k) => out.push({ key: `n${i}-${k}`, note: n.text, user: Boolean(n.user) }));
+    if (i < steps.length) out.push({ key: steps[i].id || `s${i}`, step: steps[i] });
+  }
+  const delivered = new Set(notes.filter((n) => n.user).map((n) => n.text));
+  (message.leadSteerLocal || [])
+    .filter((text) => !delivered.has(text))
+    .forEach((text, k) => out.push({ key: `p${k}`, note: text, user: true, pending: true }));
+  return out;
+}
+
+function leadReplyVisible(message) {
+  const text = String(message.text || '').trim();
+  if (!text || message.leadQuestion) return false;
+  const notes = message.leadNotes || [];
+  return notes[notes.length - 1]?.text !== text;
+}
+
+/** После перезагрузки страницы — догрузить задачи, которые ещё шли. */
+async function resumeLeadWatch() {
+  for (const s of sessions.value) {
+    for (const m of s.messages || []) {
+      if (!m.leadJobId || m.status !== 'generating' || leadWaiters.has(m.leadJobId)) continue;
+      try {
+        const view = await fetchLeadView(m.leadJobId);
+        applyLeadView(m.id, view);
+        if (!LEAD_REST.has(view?.job?.status)) void awaitLead(m.leadJobId, m.id);
+      } catch {
+        patchAnyMessage(m.id, { status: 'done' });
+      }
+    }
+  }
+}
+
 function onBatchUpdate(messageId, batch) {
+  if (findMessage((m) => m.id === messageId)?.leadJobId) {
+    patchAnyMessage(messageId, { batch });
+    return;
+  }
   patchMessage(messageId, {
     batch,
     pool: batch?.pool || null,
@@ -1138,37 +2017,11 @@ async function scrollBottom() {
   if (el) el.scrollTop = el.scrollHeight;
 }
 
-function visibleQuestions(message) {
-  const text = String(message?.text || '').trim();
-  return (message?.questions || []).filter((q) => {
-    const prompt = String(q?.prompt || q?.text || '').trim();
-    return prompt && prompt !== text;
-  });
-}
-
-function isMediaRunning(data) {
-  if (!data) return false;
-  if (data.kind === 'plan_options' || data.kind === 'ask' || data.kind === 'card_brief'
-    || data.kind === 'file_preview' || data.kind === 'plan_selected' || data.kind === 'table_enrich') {
-    return false;
-  }
-  if (data.batch && data.batch.status === 'running') return true;
-  const status = String(data.job?.status || '');
-  return Boolean(data.job?.id && (status === 'running' || status === 'leased' || status === 'generating'));
-}
-
-function stopPoll() {
-  if (pollTimer) {
-    clearInterval(pollTimer);
-    pollTimer = null;
-  }
-}
-
 async function requestInterrupt(reason = '') {
   interruptRequested = true;
-  stopPoll();
   const jobId = activeJobId;
   if (jobId) {
+    releaseLeadWaiter(jobId);
     activeJobId = null;
     try {
       await cancelMediaAgentJob(jobId);
@@ -1180,64 +2033,6 @@ async function requestInterrupt(reason = '') {
       text: reason || t('content.media.agent.turnInterrupted'),
     });
     activeAssistantId = null;
-  }
-}
-
-async function pollJob(jobId, assistantId) {
-  stopPoll();
-  activeJobId = jobId;
-  activeAssistantId = assistantId;
-  const tick = async () => {
-    if (interruptRequested) {
-      stopPoll();
-      return;
-    }
-    try {
-      const data = await fetchMediaAgentJob(jobId);
-      const job = data?.job;
-      if (!job) return;
-      if (job.status === 'cancelled') {
-        stopPoll();
-        if (activeJobId === jobId) activeJobId = null;
-        patchMessage(assistantId, {
-          status: 'done',
-          text: t('content.media.agent.turnInterrupted'),
-        });
-        return;
-      }
-      if (job.status === 'done' && job.media) {
-        stopPoll();
-        if (activeJobId === jobId) activeJobId = null;
-        const kind = String(job.media.type || job.kind) === 'video' ? 'video' : 'image';
-        const item = {
-          url: job.media.url,
-          kind,
-          name: job.media.filename || job.media.originalName || 'ai-media',
-        };
-        patchMessage(assistantId, { status: 'done', previews: [item] });
-        persist();
-        scrollBottom();
-      } else if (job.status === 'error') {
-        stopPoll();
-        if (activeJobId === jobId) activeJobId = null;
-        patchMessage(assistantId, {
-          status: 'error',
-          error: job.error || t('content.media.agent.genFailed'),
-        });
-      }
-    } catch { /* keep polling */ }
-  };
-  await tick();
-  if (!interruptRequested && activeJobId === jobId) {
-    pollTimer = setInterval(tick, 2500);
-    await new Promise((resolve) => {
-      const watch = setInterval(() => {
-        if (!pollTimer || interruptRequested || activeJobId !== jobId) {
-          clearInterval(watch);
-          resolve();
-        }
-      }, 200);
-    });
   }
 }
 
@@ -1265,6 +2060,9 @@ async function executeTurn(payload) {
   const driveIds = Array.isArray(payload.driveIds) ? payload.driveIds.filter(Boolean) : [];
   const csvText = String(payload.csvText || '');
   const csvName = String(payload.csvName || '');
+  const mentions = Array.isArray(payload.mentions) ? payload.mentions : [];
+  const planTurn = Boolean(payload.planTurn);
+  const leadModel = String(payload.leadModel || '');
   const silent = Boolean(payload.silent);
   const userAlreadyPushed = Boolean(payload.userAlreadyPushed);
 
@@ -1273,6 +2071,9 @@ async function executeTurn(payload) {
       text,
       files,
       driveIds,
+      mentions,
+      planTurn,
+      leadModel,
       silent: true,
       userAlreadyPushed: true,
     });
@@ -1294,14 +2095,16 @@ async function executeTurn(payload) {
     if (!(s.messages || []).some((m) => m.role === 'user') && text) {
       s.title = text.slice(0, 48);
     }
+    const attachments = buildLocalAttachments(files);
     s.messages.push({
       id: uid(),
       role: 'user',
       text: text || t('content.media.agent.examplesOnly'),
+      ...(attachments.length ? { attachments } : {}),
+      ...(mentions.length ? { mentions } : {}),
     });
   }
 
-  recentOpen.value = true;
   sessions.value = [s, ...sessions.value.filter((x) => x.id !== s.id)];
   activeId.value = s.id;
   persist();
@@ -1329,6 +2132,9 @@ async function executeTurn(payload) {
       targetOwnerUserId: resolvedOwnerId.value,
       csvText,
       csvName,
+      mentions,
+      planMode: planTurn,
+      leadModel,
     });
 
     if (interruptRequested) {
@@ -1342,35 +2148,16 @@ async function executeTurn(payload) {
       return;
     }
 
-    patchMessage(assistantId, {
-      text: data.reply || t('content.media.agent.working'),
-      status: isMediaRunning(data) ? 'generating' : 'done',
-      questions: data.questions || [],
-      answers: {},
-      questionsLocked: false,
-      options: data.options || [],
-      optionsLocked: false,
-      selectedOptionId: null,
-      planJobId: data.job?.id || null,
-      filePreview: data.file_preview || null,
-      enrichDiff: data.enrich_diff || null,
-      enrichCanApply: Boolean(data.can_apply),
-      enrichApplied: false,
-      tableId: data.table_id || null,
-      tableWritten: Boolean(data.table_id),
-      cardBrief: data.card_brief || null,
-      cardDraftId: null,
-      cardDraftKind: null,
-      cardPublished: false,
-      cardPublishStatus: '',
-      mediaPlan: data.media_plan || null,
-      formPath: data.form_path || null,
-      sources: data.sources || [],
-      actions: data.actions || [],
-      pool: data.pool || null,
-      batch: data.batch || null,
-    });
-    if (isMediaRunning(data) && data.job?.id) await pollJob(data.job.id, assistantId);
+    if (data.kind === 'lead') {
+      applyLeadView(assistantId, data);
+      if (!LEAD_REST.has(data.job?.status) && data.job?.id) {
+        activeJobId = data.job.id;
+        await awaitLead(data.job.id, assistantId);
+      }
+      return;
+    }
+
+    patchMessage(assistantId, { text: data.reply || '', status: 'done' });
   } catch (e) {
     if (!interruptRequested) {
       const msg = e.response?.data?.error || e.message || t('content.media.agent.genFailed');
@@ -1389,11 +2176,19 @@ async function executeTurn(payload) {
 async function send(opts) {
   const silent = Boolean(opts && opts.silent);
   const text = String((opts && opts.forcedText) ?? draft.value).trim();
-  const forcedFiles = Array.isArray(opts?.forcedFiles) ? opts.forcedFiles.filter(Boolean) : null;
+  const edited = Boolean(opts?.edited);
+  const forcedFiles = edited ? [] : Array.isArray(opts?.forcedFiles) ? opts.forcedFiles.filter(Boolean) : null;
   const files = silent ? [] : (forcedFiles || pendingFiles.value.slice());
   const driveIds = silent || forcedFiles ? [] : pendingDrive.value.map((d) => d.id).filter(Boolean);
   const csvFile = silent || forcedFiles ? null : pendingCsv.value;
+  const mentions = edited
+    ? (Array.isArray(opts.mentions) ? opts.mentions : [])
+    : silent || forcedFiles ? [] : pendingMentions.value.slice();
+  const planTurn = !opts?.execute && planMode.value;
+  const chatSettings = { planMode: Boolean(current.value.planMode), leadModel: current.value.leadModel || '' };
   if (!text && !files.length && !driveIds.length && !csvFile) return;
+  if (!silent && !edited && text && !files.length && !driveIds.length && !csvFile && !mentions.length
+    && await steerActiveLead(text)) return;
   let csvText = '';
   let csvName = '';
   if (csvFile) {
@@ -1408,24 +2203,32 @@ async function send(opts) {
     return;
   }
   let userAlreadyPushed = false;
+  if (Boolean(s.planMode) !== chatSettings.planMode || (s.leadModel || '') !== chatSettings.leadModel) {
+    Object.assign(s, chatSettings);
+    void saveSessionSettings(s.id, chatSettings).catch(() => {});
+  }
 
   if (!silent) {
     if (!(s.messages || []).some((m) => m.role === 'user') && text) {
       s.title = text.slice(0, 48);
     }
+    const attachments = buildLocalAttachments(files);
     s.messages.push({
       id: uid(),
       role: 'user',
       text: text || t('content.media.agent.examplesOnly'),
+      ...(attachments.length ? { attachments } : {}),
+      ...(mentions.length ? { mentions } : {}),
+      ...(opts?.revertNote ? { revertNote: opts.revertNote } : {}),
     });
     userAlreadyPushed = true;
     if (!forcedFiles) {
       pendingFiles.value = [];
       pendingDrive.value = [];
       pendingCsv.value = null;
+      pendingMentions.value = [];
     }
-    draft.value = '';
-    recentOpen.value = true;
+    if (!edited) draft.value = '';
     sessions.value = [s, ...sessions.value.filter((x) => x.id !== s.id)];
     activeId.value = s.id;
     persist();
@@ -1438,6 +2241,9 @@ async function send(opts) {
     driveIds,
     csvText,
     csvName,
+    mentions,
+    planTurn,
+    leadModel: chatSettings.leadModel,
     silent,
     userAlreadyPushed: userAlreadyPushed || silent,
   };
@@ -1461,355 +2267,71 @@ function formatSourceDate(raw) {
   return d.toLocaleString();
 }
 
-async function answerQuestion(messageId, questionId, opt) {
-  const s = sessions.value.find((x) => x.id === activeId.value);
-  const m = s?.messages.find((x) => x.id === messageId);
-  if (!m || m.questionsLocked) return;
-  const qid = String(questionId || '');
-  if (!qid || !opt?.id) return;
-
-  const answers = { ...(m.answers || {}), [qid]: opt.id };
-  const questions = m.questions || [];
-  const complete = questions.length > 0 && questions.every((q) => answers[String(q.id)]);
-
-  // Обновляем через patchMessage — иначе Vue может не увидеть nested mutation
-  patchMessage(messageId, {
-    answers,
-    questionsLocked: complete,
-  });
-
-  if (!complete) return;
-
-  const lines = questions.map((q) => {
-    const chosen = (q.options || []).find((o) => o.id === answers[String(q.id)]);
-    return `${q.prompt} ${chosen?.label || ''}`.trim();
-  });
-  await send({ silent: true, forcedText: lines.join('\n') });
+function leadToolLabel(toolId) {
+  const key = `content.media.agent.leadTool.${String(toolId || '').replace(/\./g, '_')}`;
+  const label = t(key);
+  return label === key ? String(toolId || '') : label;
 }
 
-async function planCardMedia(message) {
-  const brief = message?.cardBrief;
-  if (!brief || sending.value) return;
-  sending.value = true;
-  try {
-    const planned = await execOrchestratorTool({
-      tool: 'card.plan_media',
-      args: { brief, text: message.text || '' },
-      jobId: message.planJobId,
-    });
-    patchMessage(message.id, {
-      mediaPlan: planned,
-      questions: planned.questions?.length ? planned.questions : message.questions || [],
-    });
-  } catch (e) {
-    patchMessage(message.id, {
-      status: 'error',
-      error: e.response?.data?.error || e.message || t('content.media.agent.mediaPlanFailed'),
-    });
-  } finally {
-    sending.value = false;
-    persist();
+function jobStatusLabel(status) {
+  const key = `content.media.agent.jobStatus.${String(status || '')}`;
+  const label = t(key);
+  return label === key ? String(status || '') : label;
+}
+
+function formatJobTime(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
+}
+
+function leadAgentLabel(agentId) {
+  const key = `content.media.agent.leadAgent.${String(agentId || '')}`;
+  const label = t(key);
+  return label === key ? String(agentId || '') : label;
+}
+
+function formatLeadArgs(args) {
+  const shown = { ...(args || {}) };
+  if (Array.isArray(shown.rows)) {
+    const total = shown.rows.length;
+    shown.rows = shown.rows.slice(0, 3);
+    if (total > 3) shown.rows_total = total;
   }
+  const text = JSON.stringify(shown, null, 2);
+  return text.length > 1500 ? `${text.slice(0, 1500)}…` : text;
 }
 
-function setBriefField(message, field, value) {
-  if (!message?.cardBrief || message.cardDraftId) return;
-  patchMessage(message.id, {
-    cardBrief: { ...message.cardBrief, [field]: value },
-  });
-}
-
-function setBriefStoreField(message, field, value) {
-  if (!message?.cardBrief || message.cardDraftId) return;
-  patchMessage(message.id, {
-    cardBrief: {
-      ...message.cardBrief,
-      store: { ...(message.cardBrief.store || {}), [field]: value },
-    },
-  });
-}
-
-async function commitCardDraft(message) {
-  const brief = message?.cardBrief;
-  if (!brief || message.cardDraftId || sending.value) return;
-  const tool = brief.kind === 'store' ? 'store.create_draft' : 'listing.create_draft';
-  sending.value = true;
-  try {
-    const created = await execOrchestratorTool({
-      tool,
-      args: {
-        brief,
-        idempotency_key: `${message.planJobId || 'card'}:${tool}`,
-      },
-      jobId: message.planJobId,
-      decision: 'choose',
-    });
-    const id = created.page_id || created.product_id;
-    const editorPath = created.editor_path || cardEditorPath(brief.kind, id);
-    const planned = await execOrchestratorTool({
-      tool: 'card.plan_media',
-      args: { brief, text: message.text || '' },
-      jobId: message.planJobId,
-    });
-    const linked = created.media_attached?.attached?.length || 0;
-    patchMessage(message.id, {
-      cardDraftId: id,
-      cardDraftKind: brief.kind,
-      cardPublished: false,
-      formPath: editorPath,
-      mediaPlan: planned,
-      questions: planned.questions?.length ? planned.questions : message.questions || [],
-      text: linked
-        ? `${t('content.media.agent.briefWritten', { id })} К странице привязано кадров: ${linked}.`
-        : t('content.media.agent.briefWritten', { id }),
-    });
-    if (id) router.push(editorPath);
-  } catch (e) {
-    const questions = e.response?.data?.questions;
-    patchMessage(message.id, {
-      status: questions ? 'done' : 'error',
-      questions: questions || message.questions || [],
-      error: e.response?.data?.error || e.message || t('content.media.agent.briefWriteFailed'),
-    });
-  } finally {
-    sending.value = false;
-    persist();
-  }
-}
-
-async function publishCardDraft(message) {
-  const brief = message?.cardBrief;
-  const id = message?.cardDraftId;
-  if (!brief || !id || message.cardPublished || sending.value) return;
-  sending.value = true;
-  try {
-    const published = await execOrchestratorTool({
-      tool: 'card.publish',
-      args: {
-        brief,
-        page_id: brief.kind === 'store' ? undefined : id,
-        product_id: brief.kind === 'store' ? id : undefined,
-        idempotency_key: `${message.planJobId || 'card'}:card.publish`,
-      },
-      jobId: message.planJobId,
-      decision: 'approve',
-      text: '',
-    });
-    patchMessage(message.id, {
-      cardPublished: true,
-      cardPublishStatus: published.status || (published.published ? 'published' : 'pending'),
-      text: t('content.media.agent.briefPublished', {
-        status: published.status || (published.published ? 'published' : 'pending'),
-      }),
-    });
-  } catch (e) {
-    const questions = e.response?.data?.questions;
-    patchMessage(message.id, {
-      status: questions ? 'done' : 'error',
-      questions: questions || message.questions || [],
-      error: e.response?.data?.error || e.message || t('content.media.agent.briefPublishFailed'),
-    });
-  } finally {
-    sending.value = false;
-    persist();
-  }
-}
-
-async function commitFilePreview(message) {
-  const preview = message?.filePreview;
-  if (!preview?.columns?.length || message.tableWritten || sending.value) return;
-  sending.value = true;
-  try {
-    const created = await execOrchestratorTool({
-      tool: 'tables.create',
-      args: {
-        name: preview.table_name || preview.filename || t('content.media.agent.filePreviewDefaultName'),
-        description: preview.description || '',
-        rag_source: false,
-        idempotency_key: `${message.planJobId || 'preview'}:tables.create`,
-      },
-      jobId: message.planJobId,
-      decision: 'choose',
-    });
-    const cols = await execOrchestratorTool({
-      tool: 'tables.add_columns',
-      args: {
-        table_id: created.table_id,
-        columns: (preview.column_meta || preview.columns).map((col) => (
-          typeof col === 'string' ? { name: col, type: 'text' } : col
-        )),
-        idempotency_key: `${message.planJobId || 'preview'}:tables.add_columns`,
-      },
-      jobId: message.planJobId,
-      decision: 'choose',
-    });
-    await execOrchestratorTool({
-      tool: 'tables.add_rows',
-      args: {
-        table_id: created.table_id,
-        columns: cols.columns,
-        rows: preview.rows,
-        idempotency_key: `${message.planJobId || 'preview'}:tables.add_rows`,
-      },
-      jobId: message.planJobId,
-      decision: 'choose',
-    });
-    const editorPath = created.editor_path || tableEditorPath(created.table_id);
-    patchMessage(message.id, {
-      tableWritten: true,
-      tableId: created.table_id,
-      formPath: editorPath,
-      text: t('content.media.agent.filePreviewWrittenId', { id: created.table_id }),
-    });
-    if (created.table_id) router.push(editorPath);
-  } catch (e) {
-    patchMessage(message.id, {
-      status: 'error',
-      error: e.response?.data?.error || e.message || t('content.media.agent.filePreviewWriteFailed'),
-    });
-  } finally {
-    sending.value = false;
-    persist();
-  }
-}
-
-function enrichWritable(diff) {
-  return (Array.isArray(diff) ? diff : []).some((item) => (
-    item?.row_id && item?.column_id && String(item.after || '').trim()
-  ));
-}
-
-async function proposeTableEnrich(message) {
-  if (!message?.tableId || sending.value) return;
-  sending.value = true;
-  try {
-    const data = await execOrchestratorTool({
-      tool: 'tables.enrich',
-      args: {
-        table_id: message.tableId,
-        apply: false,
-        message: '',
-      },
-      jobId: message.planJobId,
-    });
-    const diff = data.diff || data.enrich_diff || [];
-    patchMessage(message.id, {
-      enrichDiff: diff,
-      enrichCanApply: Boolean(data.can_apply) || enrichWritable(diff),
-      enrichApplied: false,
-      tableId: data.table_id || message.tableId,
-      tableWritten: true,
-      text: data.reply || message.text,
-      questions: data.questions || [],
-      status: 'done',
-    });
-  } catch (e) {
-    patchMessage(message.id, {
-      status: 'error',
-      error: e.response?.data?.error || e.message || t('content.media.agent.enrichFailed'),
-    });
-  } finally {
-    sending.value = false;
-    persist();
-  }
-}
-
-async function applyTableEnrich(message) {
-  const patches = (message.enrichDiff || []).filter((item) => (
-    item?.row_id && item?.column_id && String(item.after || '').trim()
-  ));
-  if (!message?.tableId || !patches.length || message.enrichApplied || sending.value) return;
-  sending.value = true;
-  try {
-    const stamp = patches.map((item) => `${item.row_id}:${item.column_id}`).join(',');
-    const data = await execOrchestratorTool({
-      tool: 'tables.enrich',
-      args: {
-        table_id: message.tableId,
-        apply: true,
-        patches,
-        idempotency_key: `${message.planJobId || 'enrich'}:tables.enrich:${message.tableId}:${stamp}`,
-      },
-      jobId: message.planJobId,
-      decision: 'choose',
-    });
-    patchMessage(message.id, {
-      enrichApplied: true,
-      formPath: data.editor_path || message.formPath || tableEditorPath(message.tableId),
-      text: data.reply || t('content.media.agent.enrichWritten'),
-    });
-  } catch (e) {
-    patchMessage(message.id, {
-      status: 'error',
-      error: e.response?.data?.error || e.message || t('content.media.agent.enrichFailed'),
-    });
-  } finally {
-    sending.value = false;
-    persist();
-  }
-}
-
-async function choosePlanOption(message, opt) {
-  if (!message?.planJobId || !opt?.id || message.optionsLocked || sending.value) return;
-  sending.value = true;
-  try {
-    const data = await chooseOrchestratorPlan(message.planJobId, {
-      optionId: opt.id,
-      decision: 'choose',
-    });
-    patchMessage(message.id, {
-      selectedOptionId: opt.id,
-      optionsLocked: true,
-      text: data.reply || message.text,
-      batch: data.batch || message.batch || null,
-      pool: data.pool || message.pool || null,
-      filePreview: data.file_preview || message.filePreview || null,
-      enrichDiff: data.enrich_diff || message.enrichDiff || null,
-      enrichCanApply: data.can_apply != null ? Boolean(data.can_apply) : message.enrichCanApply,
-      tableId: data.table_id || message.tableId || null,
-      tableWritten: Boolean(data.table_id || message.tableWritten),
-      cardBrief: data.card_brief || message.cardBrief || null,
-      mediaPlan: data.media_plan || message.mediaPlan || null,
-      formPath: data.form_path || data.editor_path || message.formPath || null,
-      sources: data.sources || message.sources || [],
-      questions: data.questions || message.questions || [],
-      status: isMediaRunning(data) ? 'generating' : 'done',
-    });
-    if (isMediaRunning(data) && data.job?.id) {
-      await pollJob(data.job.id, message.id);
-    }
-  } catch (e) {
-    patchMessage(message.id, {
-      status: 'error',
-      error: e.response?.data?.error || e.message || t('content.media.agent.optionsFailed'),
-    });
-  } finally {
-    sending.value = false;
-  }
+async function decideLead(message, decision) {
+  const jobId = message?.leadApproval?.job_id;
+  if (!jobId || sending.value) return;
+  if (!message.leadJobId) patchMessage(message.id, { leadJobId: jobId });
+  await runLead({ ...message, leadJobId: jobId }, () => decideLeadStep(jobId, decision));
 }
 
 function sanitizeSessionMessages(messages) {
   if (!Array.isArray(messages)) return [];
   return messages.map((m) => {
-    if (!m || !Array.isArray(m.questions) || !m.questions.length) return m;
-    const answers = m.answers && typeof m.answers === 'object' ? m.answers : {};
-    const complete = m.questions.every((q) => answers[String(q?.id)]);
-    // Не держим «Ответ отправлен», если выбраны не все варианты
-    if (m.questionsLocked && !complete) {
-      return { ...m, answers, questionsLocked: false };
+    let next = m;
+    // blob: не переживает reload — оставляем только http(s)/api превью
+    if (m?.attachments?.length) {
+      const attachments = m.attachments.filter((a) => a?.url && !String(a.url).startsWith('blob:'));
+      next = attachments.length === (m.attachments || []).length
+        ? m
+        : { ...m, ...(attachments.length ? { attachments } : { attachments: undefined }) };
+      if (!attachments.length) {
+        const { attachments: _drop, ...rest } = next;
+        next = rest;
+      }
     }
-    return m;
+    if (!next || !Array.isArray(next.questions) || !next.questions.length) return next;
+    const answers = next.answers && typeof next.answers === 'object' ? next.answers : {};
+    const complete = next.questions.every((q) => answers[String(q?.id)]);
+    // Не держим «Ответ отправлен», если выбраны не все варианты
+    if (next.questionsLocked && !complete) {
+      return { ...next, answers, questionsLocked: false };
+    }
+    return next;
   });
-}
-
-async function openConnectors() {
-  pane.value = 'connectors';
-  try {
-    const data = await fetchMediaAgentStatus();
-    qwenOk.value = Boolean(data.qwenConfigured);
-  } catch {
-    qwenOk.value = false;
-  }
 }
 
 async function openJobs() {
@@ -1847,23 +2369,30 @@ watch(activeId, () => scrollBottom());
 watch(
   () => props.storageNamespace,
   async () => {
-    stopPoll();
+    [...leadWaiters.keys()].forEach(releaseLeadWaiter);
     if (persistTimer) {
       clearTimeout(persistTimer);
       persistTimer = null;
     }
     await loadSessions();
+    void resumeLeadWatch();
     scrollBottom();
   }
 );
 onMounted(async () => {
+  websocketService.on('lead-event', onLeadEvent);
   await loadSessions();
+  void resumeLeadWatch();
   loadInstalled();
+  void loadModelsAndPrices();
+  void loadSchedules();
   scrollBottom();
 });
 
 onBeforeUnmount(() => {
-  stopPoll();
+  clearTimeout(chatSearchTimer);
+  websocketService.off('lead-event', onLeadEvent);
+  [...leadWaiters.keys()].forEach(releaseLeadWaiter);
   if (persistTimer) {
     clearTimeout(persistTimer);
     persistTimer = null;
@@ -1877,7 +2406,8 @@ defineExpose({ send });
 <style scoped>
 .work {
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   min-height: calc(100vh - 72px);
   background: #fff;
   border-radius: 12px;
@@ -1892,51 +2422,63 @@ defineExpose({ send });
 }
 
 .work--preview {
-  grid-template-columns: 248px minmax(0, 1fr) minmax(280px, 42%);
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 42%);
 }
 
-.work__rail {
-  background: #f7f8fa;
-  border-right: 1px solid #eef0f3;
-  padding: 14px 10px 24px;
+.work__top {
+  padding: 8px 24px 4px;
+}
+
+.work__top-inner {
+  position: relative;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  justify-content: center;
+  align-items: center;
+  max-width: 760px;
+  width: 100%;
+  margin: 0 auto;
 }
 
-.work__brand {
+.work__tools {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 4px 8px 14px;
-}
-
-.work__logo {
-  font-weight: 750;
-  font-size: 1.05rem;
-  color: #111827;
-}
-
-.work__brand-btns {
-  display: flex;
   gap: 4px;
 }
 
-.work__brand-btns button,
+.work__menu {
+  position: relative;
+}
+
+.work__drop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  width: 240px;
+  max-height: 70vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(17, 24, 39, 0.12);
+}
+
+.work__drop--recent {
+  width: 340px;
+  max-width: calc(100vw - 32px);
+}
+
 .work__nav,
-.work__task,
-.work__recent-toggle {
+.work__task {
   border: 0;
   background: transparent;
   color: #374151;
   cursor: pointer;
   text-align: left;
-}
-
-.work__brand-btns button {
-  padding: 4px;
-  border-radius: 8px;
-  color: #6b7280;
 }
 
 .work__nav {
@@ -1948,8 +2490,52 @@ defineExpose({ send });
   font-size: 0.95rem;
 }
 
-.work__nav--sub {
-  padding-left: 34px;
+.work__nav--ico {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 12px;
+}
+
+.work__ico {
+  display: block;
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.work__dot {
+  position: absolute;
+  top: 4px;
+  right: 3px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #fff;
+  font-size: 0.65rem;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}
+
+.work__badge {
+  margin-left: auto;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #fff;
+  font-size: 0.75rem;
+  line-height: 20px;
+  text-align: center;
 }
 
 .work__nav.is-on,
@@ -1959,26 +2545,10 @@ defineExpose({ send });
 }
 
 .work__nav:hover,
-.work__task:hover,
-.work__recent-toggle:hover {
+.work__task:hover {
   background: #eceef2;
 }
 
-.work__sub {
-  display: flex;
-  flex-direction: column;
-}
-
-.work__recent-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.35rem;
-  margin-top: 14px;
-  padding: 8px 10px;
-  color: #6b7280;
-  font-size: 0.9rem;
-}
 .work__recent-count {
   margin-left: auto;
   margin-right: 4px;
@@ -2007,12 +2577,21 @@ defineExpose({ send });
   background: transparent;
   cursor: pointer;
 }
-.work__task-title {
+.work__task-main {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.work__task-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.work__task-date {
+  font-size: 0.72rem;
+  color: #9ca3af;
 }
 .work__task-del {
   flex-shrink: 0;
@@ -2035,7 +2614,73 @@ defineExpose({ send });
   color: #b00020;
   background: rgba(176, 0, 32, 0.08);
 }
+
+.chat-search {
+  margin-bottom: 6px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 10px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fff;
+  font: inherit;
+  font-size: 0.85rem;
+}
+
+.chat-search__hint {
+  margin: 8px 10px;
+  font-size: 0.8rem;
+  color: #6b7280;
+}
+
+.chat-search__hint--error {
+  color: #b00020;
+}
+
+.chat-hit {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  margin-top: 4px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-hit:hover,
+.chat-hit.is-on {
+  background: #eceef2;
+}
+
+.chat-hit__title {
+  font-size: 0.9rem;
+  color: #374151;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-hit__date {
+  font-size: 0.72rem;
+  color: #9ca3af;
+}
+
+.chat-hit__snip {
+  font-size: 0.78rem;
+  color: #6b7280;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .work__ai {
+  position: absolute;
+  right: 0;
   min-width: 32px;
   height: 28px;
   padding: 0 8px;
@@ -2064,6 +2709,23 @@ defineExpose({ send });
   overflow: hidden;
 }
 
+.work__pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.work__pane > * {
+  width: 100%;
+  max-width: 760px;
+  margin-left: auto;
+  margin-right: auto;
+  box-sizing: border-box;
+}
+
 .home {
   flex: 1;
   display: flex;
@@ -2078,22 +2740,14 @@ defineExpose({ send });
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
+  align-items: center;
   min-height: 0;
   overflow: hidden;
-}
-
-.thread-wrap__head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 16px 28px 0;
-  flex: 0 0 auto;
-}
-
-.thread-wrap__head h2 {
-  margin: 0;
-  font-size: 1rem;
-  font-weight: 650;
+  width: 100%;
+  max-width: 760px;
+  margin-left: auto;
+  margin-right: auto;
+  box-sizing: border-box;
 }
 
 .pro-pill,
@@ -2108,18 +2762,20 @@ defineExpose({ send });
 
 .thread {
   flex: 1 1 auto;
+  align-self: stretch;
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
   padding: 12px 24px 16px;
-  max-width: 760px;
   width: 100%;
+  max-width: 760px;
   margin: 0 auto;
   touch-action: pan-y;
   scrollbar-width: none;
   -ms-overflow-style: none;
+  box-sizing: border-box;
 }
 
 .thread::-webkit-scrollbar {
@@ -2146,6 +2802,106 @@ defineExpose({ send });
   line-height: 1.45;
 }
 
+.msg__atts {
+  margin-top: 8px;
+}
+
+.msg__atts-title {
+  display: block;
+  font-size: 0.72rem;
+  color: #6b7280;
+  margin-bottom: 4px;
+}
+
+.msg__atts-thumbs {
+  justify-content: flex-end;
+}
+
+.msg__mentions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.msg__mention {
+  background: #eef2ff;
+  color: #3730a3;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 0.75rem;
+}
+
+.msg__revert-note {
+  display: block;
+  margin-top: 6px;
+  font-size: 0.75rem;
+  color: #6b7280;
+}
+
+.msg__edit {
+  order: -1;
+  align-self: center;
+  margin-right: 6px;
+  border: none;
+  background: transparent;
+  color: #9ca3af;
+  font-size: 0.95rem;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.msg--user:hover .msg__edit,
+.msg__edit:focus-visible {
+  opacity: 1;
+}
+
+.msg__edit:hover {
+  color: #4b5563;
+}
+
+.msg-edit {
+  width: min(560px, 85%);
+  border: 1px solid #e0e7ff;
+  background: #f8faff;
+  border-radius: 14px;
+  padding: 10px 12px;
+}
+
+.msg-edit__text {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #d1d5db;
+  border-radius: 10px;
+  padding: 8px 10px;
+  font: inherit;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.msg-edit__revert {
+  margin-top: 8px;
+}
+
+.msg-edit__check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.msg-edit__off {
+  opacity: 0.45;
+}
+
+.msg-edit__hint {
+  margin: 6px 0;
+  font-size: 0.75rem;
+  color: #6b7280;
+}
+
 .msg__body {
   color: #1f2937;
   line-height: 1.55;
@@ -2159,75 +2915,6 @@ defineExpose({ send });
 .msg__body ul {
   margin: 4px 0 8px;
   padding-left: 1.2em;
-}
-
-.msg__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin: 8px 0 12px;
-  color: #9ca3af;
-  font-size: 0.85rem;
-}
-
-.msg__action {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.qcard {
-  border: 1px solid #e5e7eb;
-  border-radius: 14px;
-  padding: 12px 14px;
-  margin: 10px 0;
-  background: #fff;
-}
-
-.qcard__flag {
-  margin: 0 0 8px;
-  font-size: 0.8rem;
-  color: #9ca3af;
-}
-
-.qcard__q {
-  padding: 8px 0;
-  border-top: 1px solid #f3f4f6;
-}
-
-.qcard__q p {
-  margin: 0 0 6px;
-  color: #9ca3af;
-  font-size: 0.9rem;
-}
-
-.qcard__opt {
-  display: block;
-  width: 100%;
-  text-align: left;
-  border: 0;
-  background: none;
-  padding: 4px 0;
-  cursor: pointer;
-  color: #111827;
-  font-weight: 650;
-  pointer-events: auto;
-  position: relative;
-  z-index: 2;
-}
-
-.qcard__opt em {
-  font-style: normal;
-  font-weight: 650;
-}
-
-.qcard__opt.is-on {
-  color: #1a5f9e;
-}
-
-.qcard__opt:disabled {
-  cursor: default;
-  opacity: 0.55;
 }
 
 .thumbs {
@@ -2259,6 +2946,34 @@ defineExpose({ send });
   justify-content: center;
 }
 
+.lead-refs {
+  margin-top: 8px;
+}
+
+.lead-refs__title {
+  color: #6b7280;
+  font-size: 0.82rem;
+}
+
+.lead-refs__item {
+  position: relative;
+}
+
+.lead-refs__num {
+  position: absolute;
+  left: 4px;
+  top: 4px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: rgba(17, 24, 39, 0.75);
+  color: #fff;
+  font-size: 0.7rem;
+  font-style: normal;
+  line-height: 18px;
+  text-align: center;
+}
+
 .status {
   color: #6b7280;
   font-size: 0.9rem;
@@ -2268,19 +2983,16 @@ defineExpose({ send });
   color: #b42318;
 }
 
-.stub,
 .drive,
 .jobs {
   padding: 32px 36px;
 }
 
-.stub h2,
 .drive h2,
 .jobs h2 {
   margin: 0 0 8px;
 }
 
-.stub p,
 .drive p,
 .jobs p {
   color: #6b7280;
@@ -2311,7 +3023,33 @@ defineExpose({ send });
   font-size: 0.85rem;
 }
 
+.jobs__status {
+  font-style: normal;
+}
+
+.jobs__status--failed,
+.jobs__status--error {
+  color: #b42318;
+}
+
+.jobs__status--waiting_human {
+  color: #b54708;
+}
+
+.jobs__status--done {
+  color: #067647;
+}
+
+.jobs__detail {
+  padding: 8px 12px 4px;
+}
+
+.jobs__waiting {
+  color: #b54708 !important;
+}
+
 .preview {
+  grid-row: 1 / -1;
   background: #0b0c0f;
   display: flex;
   flex-direction: column;
@@ -2355,172 +3093,6 @@ defineExpose({ send });
 
 .work__hidden {
   display: none;
-}
-
-.preview {
-  margin: 10px 0;
-  padding: 10px 12px;
-  border: 1px solid #e5e7eb;
-  border-radius: 10px;
-  background: #fafafa;
-}
-
-.preview__hint,
-.preview__done,
-.preview__name {
-  margin: 6px 0;
-  color: #6b7280;
-  font-size: 0.82rem;
-}
-
-.preview__name {
-  color: #111;
-  font-weight: 600;
-}
-
-.preview__enrich {
-  display: block;
-  font-style: normal;
-  color: #6b7280;
-  font-size: 0.7rem;
-  font-weight: 400;
-}
-
-.preview__table {
-  overflow: auto;
-  max-height: 240px;
-  margin: 8px 0;
-}
-
-.preview__table table {
-  border-collapse: collapse;
-  font-size: 0.78rem;
-}
-
-.preview__table th,
-.preview__table td {
-  border: 1px solid #e5e7eb;
-  padding: 4px 6px;
-  text-align: left;
-}
-
-.preview__write {
-  border: 1px solid #111;
-  background: #111;
-  color: #fff;
-  border-radius: 8px;
-  padding: 6px 10px;
-  font: inherit;
-  cursor: pointer;
-}
-
-.enrich {
-  margin: 10px 0;
-  padding: 10px 12px;
-  border: 1px solid #e5e7eb;
-  border-radius: 10px;
-  background: #fafafa;
-  display: grid;
-  gap: 8px;
-}
-
-.enrich ul {
-  margin: 0;
-  padding-left: 18px;
-  font-size: 0.82rem;
-}
-
-.enrich a {
-  margin-left: 6px;
-  color: #2563eb;
-}
-
-.brief {
-  margin: 10px 0;
-  padding: 10px 12px;
-  border: 1px solid #e5e7eb;
-  border-radius: 10px;
-  background: #fafafa;
-  display: grid;
-  gap: 8px;
-}
-
-.brief__hint,
-.brief__done {
-  margin: 0;
-  color: #6b7280;
-  font-size: 0.82rem;
-}
-
-.brief label {
-  display: grid;
-  gap: 4px;
-  font-size: 0.82rem;
-  color: #374151;
-}
-
-.brief input,
-.brief textarea {
-  border: 1px solid #d1d5db;
-  border-radius: 8px;
-  padding: 6px 8px;
-  font: inherit;
-  background: #fff;
-}
-
-.media-plan {
-  margin: 10px 0;
-  padding: 10px 12px;
-  border: 1px solid #e5e7eb;
-  border-radius: 10px;
-  background: #fafafa;
-}
-
-.media-plan__hint {
-  margin: 6px 0;
-  color: #6b7280;
-  font-size: 0.82rem;
-}
-
-.media-plan ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 8px;
-}
-
-.media-plan li p {
-  margin: 4px 0 0;
-  font-size: 0.8rem;
-  color: #374151;
-}
-
-.media-plan__btn {
-  border: 1px solid #111;
-  background: #111;
-  color: #fff;
-  border-radius: 8px;
-  padding: 6px 10px;
-  font: inherit;
-  cursor: pointer;
-}
-
-.brief__write,
-.brief__open {
-  border: 1px solid #111;
-  background: #111;
-  color: #fff;
-  border-radius: 8px;
-  padding: 6px 10px;
-  font: inherit;
-  cursor: pointer;
-  justify-self: start;
-}
-
-.brief__open {
-  background: #fff;
-  color: #111;
 }
 
 .sources {
@@ -2571,47 +3143,525 @@ defineExpose({ send });
   white-space: nowrap;
 }
 
-.options {
-  display: grid;
-  gap: 8px;
+.lead-steps {
   margin: 10px 0;
-}
-
-.options__hint {
-  margin: 0;
-  color: #6b7280;
-  font-size: 0.82rem;
-}
-
-.options__card {
-  display: grid;
-  gap: 4px;
-  text-align: left;
   padding: 10px 12px;
   border: 1px solid #e5e7eb;
   border-radius: 10px;
-  background: #fff;
-  cursor: pointer;
+  background: #fafafa;
+  font-size: 0.82rem;
 }
 
-.options__card.is-on,
-.options__card:hover:not(:disabled) {
-  border-color: #111827;
+.lead-steps ol {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
 }
 
-.options__card:disabled {
-  opacity: 0.7;
-  cursor: default;
+.lead-steps__item {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
-.options__title {
+.lead-steps__tool {
   font-weight: 600;
 }
 
-.options__sum,
-.options__cost {
+.lead-steps__item--sub {
+  margin-left: 14px;
+}
+
+.lead-steps__agent {
+  color: #4f46e5;
+  font-weight: 600;
+}
+
+.lead-steps__sum {
+  color: #6b7280;
+}
+
+.lead-steps__item--failed .lead-steps__sum {
+  color: #b91c1c;
+}
+
+.lead-steps__item--cancelled .lead-steps__sum {
+  text-decoration: line-through;
+}
+
+.lead-flow__list {
+  margin: 4px 0 8px;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+  font-size: 0.82rem;
+}
+
+.lead-flow__list .lead-steps__item {
+  padding: 4px 10px;
+  border-left: 2px solid #e5e7eb;
+  background: #fafafa;
+  border-radius: 0 8px 8px 0;
+}
+
+.lead-flow__note {
+  font-size: 0.9rem;
+  color: #111827;
+  white-space: pre-wrap;
+}
+
+.lead-flow__note--user {
+  color: #374151;
+}
+
+.lead-flow__note.is-pending {
+  opacity: 0.6;
+}
+
+.lead-flow__you {
+  font-weight: 600;
+}
+
+.lead-flow__live {
+  white-space: pre-wrap;
+}
+
+.lead-flow__live::after {
+  content: '▍';
+  margin-left: 2px;
+  color: #9ca3af;
+  animation: lead-caret 1s steps(2) infinite;
+}
+
+@keyframes lead-caret {
+  50% { opacity: 0; }
+}
+
+.lead-flow__working {
+  color: #6b7280;
+  font-size: 0.85rem;
+}
+
+.lead-flow__btns {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.lead-flow__stop,
+.lead-flow__continue {
+  padding: 5px 14px;
+  border-radius: 8px;
+  border: 1px solid #111827;
+  background: #fff;
+  cursor: pointer;
+  font-size: 0.82rem;
+}
+
+.lead-flow__continue {
+  background: #111827;
+  color: #fff;
+}
+
+.lead-cost {
+  margin: 8px 0 0;
+  font-size: 0.75rem;
+  color: #9ca3af;
+}
+
+.lead-plan-run {
+  margin-top: 10px;
+  border: 1px solid #e0e7ff;
+  background: #f8faff;
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.lead-plan-run ul {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+}
+
+.lead-plan-run li label {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 4px 0;
+  cursor: pointer;
+}
+
+.lead-plan-run__skip {
+  color: #9ca3af;
+  text-decoration: line-through;
+}
+
+.lead-plan-run__hint {
+  margin: 0 0 6px;
+  font-size: 0.8rem;
+  color: #6b7280;
+}
+
+.lead-plan {
+  align-self: center;
+  width: calc(100% - 48px);
+  max-width: 520px;
+  margin: 8px auto;
+  padding: 10px 14px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #fafafa;
+  font-size: 0.85rem;
+  box-sizing: border-box;
+}
+
+.lead-plan ul {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 3px;
+}
+
+.lead-plan__item::before {
+  content: '○';
+  display: inline-block;
+  width: 18px;
+  color: #9ca3af;
+}
+
+.lead-plan__item--in_progress {
+  font-weight: 600;
+}
+
+.lead-plan__item--in_progress::before {
+  content: '◐';
+  color: #4f46e5;
+}
+
+.lead-plan__item--done {
+  color: #6b7280;
+}
+
+.lead-plan__item--done::before {
+  content: '●';
+  color: #16a34a;
+}
+
+.lead-plan__item--cancelled {
+  color: #9ca3af;
+  text-decoration: line-through;
+}
+
+.lead-approve {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid #111827;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.lead-approve__title {
+  margin: 0 0 6px;
+  font-weight: 600;
+}
+
+.lead-approve__args {
+  margin: 0 0 8px;
+  max-height: 220px;
+  overflow: auto;
+  padding: 8px;
+  border-radius: 8px;
+  background: #f3f4f6;
+  font-size: 0.75rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.lead-approve__btns {
+  display: flex;
+  gap: 8px;
+}
+
+.lead-undo {
+  margin: 10px 0;
+  font-size: 0.8125rem;
+}
+
+.lead-undo__open {
+  padding: 4px 12px;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  background: #fff;
+  color: #374151;
+  cursor: pointer;
+}
+
+.lead-undo__open:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.lead-undo__title {
+  margin: 0 0 6px;
+  font-weight: 600;
+}
+
+.lead-undo__list {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.lead-undo__list li {
+  margin: 0 0 4px;
+}
+
+.lead-undo__mark {
+  display: inline-block;
+  min-width: 92px;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #f3f4f6;
+  color: #374151;
+  font-size: 0.75rem;
+}
+
+.lead-undo__item--revert .lead-undo__mark,
+.lead-undo__item--delete .lead-undo__mark,
+.lead-undo__item--done .lead-undo__mark {
+  background: #dcfce7;
+  color: #14532d;
+}
+
+.lead-undo__item--irreversible .lead-undo__mark,
+.lead-undo__item--failed .lead-undo__mark {
+  background: #fee2e2;
+  color: #7f1d1d;
+}
+
+.lead-undo__item--skipped .lead-undo__mark {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.lead-undo__error {
+  margin: 6px 0 0;
+  color: #b91c1c;
+}
+
+.lead-diff {
+  margin: 0 0 8px;
+  max-height: 320px;
+  overflow: auto;
+  font-size: 0.8125rem;
+}
+
+.lead-diff__target {
+  margin: 0 0 6px;
+  color: #374151;
+}
+
+.lead-diff__warn,
+.lead-diff__note {
+  margin: 0 0 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.lead-diff__row {
+  display: grid;
+  gap: 2px;
+  margin: 0 0 8px;
+}
+
+.lead-diff__field {
+  color: #6b7280;
+  font-size: 0.75rem;
+}
+
+.lead-diff__before,
+.lead-diff__after,
+.lead-diff__gone {
+  padding: 4px 8px;
+  border-radius: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.lead-diff__before {
+  background: #fee2e2;
+  color: #7f1d1d;
+  text-decoration: line-through;
+  text-decoration-color: rgba(127, 29, 29, 0.4);
+}
+
+.lead-diff__after {
+  background: #dcfce7;
+  color: #14532d;
+}
+
+.lead-diff__gone {
+  background: #f3f4f6;
+  color: #6b7280;
+  font-style: italic;
+}
+
+.lead-approve__yes,
+.lead-approve__all,
+.lead-approve__no {
+  padding: 6px 14px;
+  border-radius: 8px;
+  border: 1px solid #111827;
+  cursor: pointer;
+}
+
+.lead-approve__yes {
+  background: #111827;
+  color: #fff;
+}
+
+.lead-approve__no,
+.lead-approve__all {
+  background: #fff;
+  color: #111827;
+}
+
+.lead-approve__yes:disabled,
+.lead-approve__all:disabled,
+.lead-approve__no:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.lead-ask {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid #c7d2fe;
+  border-radius: 10px;
+  background: #f5f7ff;
+}
+
+.lead-ask__title {
+  margin: 0 0 8px;
+  font-weight: 600;
+}
+
+.lead-ask__opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lead-ask__opt,
+.lead-ask__send {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid #111827;
+  background: #fff;
+  color: #111827;
+  font: inherit;
+  cursor: pointer;
+}
+
+.lead-ask__opt.is-on,
+.lead-ask__send {
+  background: #111827;
+  color: #fff;
+}
+
+.lead-ask__send {
+  margin-top: 8px;
+}
+
+.lead-ask__opt:disabled,
+.lead-ask__send:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.lead-ask__hint {
+  margin: 8px 0 0;
   color: #6b7280;
   font-size: 0.82rem;
+}
+
+.jobs__trace-btn {
+  margin: 4px 0 8px;
+  padding: 4px 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 999px;
+  background: #fff;
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.trace__sum {
+  margin: 0 0 6px;
+  font-weight: 600;
+}
+
+.trace__steps {
+  margin: 0 0 8px;
+  padding-left: 1.2em;
+  font-size: 0.88rem;
+}
+
+.trace__steps li {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.trace__steps em {
+  margin-left: auto;
+  color: #6b7280;
+  font-style: normal;
+}
+
+.trace__step--failed span:first-child {
+  color: #b42318;
+}
+
+.trace__muted {
+  color: #6b7280;
+}
+
+.trace__msgs summary {
+  cursor: pointer;
+  color: #374151;
+}
+
+.trace__msg {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-left: 3px solid #e5e7eb;
+  font-size: 0.82rem;
+}
+
+.trace__msg--user {
+  border-left-color: #111827;
+}
+
+.trace__msg--assistant {
+  border-left-color: #6366f1;
+}
+
+.trace__msg--tool {
+  border-left-color: #10b981;
+}
+
+.trace__msg pre {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.78rem;
 }
 
 .owner-pick {
@@ -2659,11 +3709,10 @@ defineExpose({ send });
 @media (max-width: 900px) {
   .work,
   .work--preview {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
-  .work__rail {
-    border-right: 0;
-    border-bottom: 1px solid #eef0f3;
+  .preview {
+    grid-row: auto;
   }
 }
 </style>

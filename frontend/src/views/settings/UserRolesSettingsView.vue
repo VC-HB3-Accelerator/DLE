@@ -2,7 +2,7 @@
   Copyright (c) 2024-2026 Тарабанов Александр Викторович
   All rights reserved.
 
-  Хаб настроек ролей: вкладки «Сообщения» / «Страницы и блоки» / «Действия» / «ИИ-агент».
+  Хаб настроек ролей.
 -->
 
 <template>
@@ -24,6 +24,7 @@
     </nav>
 
     <UserRolesMessagesTab v-if="activeTab === 'messages'" />
+    <UserRolesNotificationsTab v-else-if="activeTab === 'notifications'" />
     <UserRolesScreensTab v-else-if="activeTab === 'screens'" />
     <UserRolesActionsTab v-else-if="activeTab === 'actions'" />
     <UserRolesAiAgentTab v-else-if="activeTab === 'ai'" />
@@ -36,6 +37,7 @@ import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import AdminPageShell from '@/components/admin/AdminPageShell.vue';
 import UserRolesMessagesTab from '@/views/settings/UserRolesMessagesTab.vue';
+import UserRolesNotificationsTab from '@/views/settings/UserRolesNotificationsTab.vue';
 import UserRolesScreensTab from '@/views/settings/UserRolesScreensTab.vue';
 import UserRolesActionsTab from '@/views/settings/UserRolesActionsTab.vue';
 import UserRolesAiAgentTab from '@/views/settings/UserRolesAiAgentTab.vue';
@@ -46,6 +48,7 @@ const router = useRouter();
 
 const tabs = [
   { id: 'messages', labelKey: 'settings.security.roles.tabs.messages' },
+  { id: 'notifications', labelKey: 'settings.security.roles.tabs.notifications' },
   { id: 'screens', labelKey: 'settings.security.roles.tabs.screens' },
   { id: 'actions', labelKey: 'settings.security.roles.tabs.actions' },
   { id: 'ai', labelKey: 'settings.security.roles.tabs.ai' }
@@ -60,6 +63,7 @@ function tabFromRoute() {
   // legacy nested paths
   const path = String(route.path || '');
   if (path.endsWith('/screens')) return 'screens';
+  if (path.endsWith('/notifications')) return 'notifications';
   if (path.endsWith('/actions')) return 'actions';
   if (path.endsWith('/ai-agent')) return 'ai';
   if (path.endsWith('/messages')) return 'messages';
@@ -82,6 +86,7 @@ watch(
     const path = String(route.path || '').replace(/\/$/, '');
     if (
       path === '/settings/security/roles/messages'
+      || path === '/settings/security/roles/notifications'
       || path === '/settings/security/roles/screens'
       || path === '/settings/security/roles/actions'
       || path === '/settings/security/roles/ai-agent'

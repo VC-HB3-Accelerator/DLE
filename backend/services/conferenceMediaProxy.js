@@ -22,6 +22,7 @@ const knowledge = require('./conferenceKnowledgeService');
 
 const RAG_MIN_QUERY = 8;
 const mediaClosers = new Map();
+const userMediaClosers = new Map();
 const closedConferences = new Set();
 
 function closeConferenceMedia(conferenceId, reason = 'ended') {
@@ -34,6 +35,14 @@ function closeConferenceMedia(conferenceId, reason = 'ended') {
 
 function openConferenceMedia(conferenceId) {
   closedConferences.delete(Number(conferenceId));
+}
+
+function closeUserConferenceMedia(userId, reason = 'auth_revoked') {
+  const id = Number(userId);
+  if (!Number.isInteger(id) || id <= 0) return;
+  const closers = userMediaClosers.get(id);
+  if (!closers) return;
+  for (const close of [...closers]) close(reason);
 }
 
 function sendJson(ws, obj) {
@@ -493,10 +502,16 @@ async function handleConferenceSocket(clientWs, ticket) {
   }
   if (!mediaClosers.has(conferenceKey)) mediaClosers.set(conferenceKey, new Set());
   mediaClosers.get(conferenceKey).add(closeAll);
+  const userKey = Number(actorId);
+  if (!userMediaClosers.has(userKey)) userMediaClosers.set(userKey, new Set());
+  userMediaClosers.get(userKey).add(closeAll);
   clientWs.on('close', () => {
     const closers = mediaClosers.get(conferenceKey);
     closers?.delete(closeAll);
     if (closers && closers.size === 0) mediaClosers.delete(conferenceKey);
+    const userClosers = userMediaClosers.get(userKey);
+    userClosers?.delete(closeAll);
+    if (userClosers && userClosers.size === 0) userMediaClosers.delete(userKey);
     closeAll('client_close');
   });
 
@@ -514,5 +529,6 @@ async function handleConferenceSocket(clientWs, ticket) {
 module.exports = {
   handleConferenceSocket,
   closeConferenceMedia,
+  closeUserConferenceMedia,
   openConferenceMedia
 };

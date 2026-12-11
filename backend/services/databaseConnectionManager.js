@@ -98,7 +98,7 @@ class DatabaseConnectionManager {
    * Создание пула подключений
    */
   createPool(config) {
-    return new Pool({
+    const pool = new Pool({
       host: config.db_host,
       port: config.db_port,
       database: config.db_name,
@@ -113,6 +113,11 @@ class DatabaseConnectionManager {
       allowExitOnIdle: true,
       maxLifetimeSeconds: 0
     });
+    // Без обработчика обрыв idle-соединения (рестарт Postgres) роняет процесс через uncaughtException.
+    pool.on('error', (err) => {
+      logger.error('[DatabaseConnectionManager] Ошибка idle-клиента пула:', err.message);
+    });
+    return pool;
   }
 
   /**

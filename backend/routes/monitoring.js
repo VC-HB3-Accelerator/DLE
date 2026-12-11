@@ -18,10 +18,13 @@ const aiCache = require('../services/ai-cache');
 const aiQueue = require('../services/ai-queue');
 const logger = require('../utils/logger');
 const ollamaConfig = require('../services/ollamaConfig');
+const { requireAuth } = require('../middleware/auth');
+const { requirePermission } = require('../middleware/permissions');
+const { PERMISSIONS } = require('../shared/permissions');
 
 const TIMEOUTS = ollamaConfig.getTimeouts();
 
-router.get('/', async (req, res) => {
+router.get('/', requireAuth, requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
   const results = {};
   
   // Backend
@@ -85,7 +88,7 @@ router.get('/', async (req, res) => {
 });
 
 // GET /api/monitoring/ai-stats - статистика AI
-router.get('/ai-stats', async (req, res) => {
+router.get('/ai-stats', requireAuth, requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
   try {
     res.json({
       status: 'ok',
@@ -114,13 +117,13 @@ router.get('/ai-stats', async (req, res) => {
     logger.error('Error getting AI stats:', error);
     res.status(500).json({
       status: 'error',
-      error: error.message
+      error: 'Ошибка получения статистики AI'
     });
   }
 });
 
 // POST /api/monitoring/ai-cache/clear - очистка кэша
-router.post('/ai-cache/clear', async (req, res) => {
+router.post('/ai-cache/clear', requireAuth, requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
   try {
     aiCache.clear();
     res.json({
@@ -137,7 +140,7 @@ router.post('/ai-cache/clear', async (req, res) => {
 });
 
 // POST /api/monitoring/ai-queue/clear - очистка очереди
-router.post('/ai-queue/clear', async (req, res) => {
+router.post('/ai-queue/clear', requireAuth, requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
   try {
     aiQueue.clearQueue();
     res.json({

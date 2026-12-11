@@ -37,8 +37,22 @@ function goHome() {
   router.replace({ name: 'home' });
 }
 
+function takeTokenAndClearAddressBar() {
+  const hashToken = new URLSearchParams(window.location.hash.slice(1)).get('token');
+  const token = String(hashToken || route.query.token || '').trim();
+  const cleanQuery = new URLSearchParams(window.location.search);
+  cleanQuery.delete('token');
+  const query = cleanQuery.toString();
+  window.history.replaceState(
+    window.history.state,
+    '',
+    `${window.location.pathname}${query ? `?${query}` : ''}`
+  );
+  return token;
+}
+
 onMounted(async () => {
-  const token = String(route.query.token || '').trim();
+  const token = takeTokenAndClearAddressBar();
   if (!token) {
     error.value = t('contacts.conference.join.missingToken');
     loading.value = false;

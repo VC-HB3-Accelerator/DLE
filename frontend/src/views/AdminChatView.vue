@@ -12,6 +12,7 @@
 
 <template>
   <BaseLayout>
+    <div class="admin-chat-page">
     <div class="admin-chat-header page-with-close">
       <PageCloseButton :fallback="{ name: 'personal-messages' }" />
       <span>{{ chatTitle }}</span>
@@ -22,9 +23,28 @@
         <strong>{{ t('contacts.conference.participant.inviteTitle') }}</strong>
         <span>{{ t('contacts.conference.participant.inviteHint') }}</span>
       </div>
-      <el-button type="primary" :loading="joining" @click="startConference">
-        {{ t('contacts.conference.participant.start') }}
-      </el-button>
+      <div class="conference-invite-actions">
+        <div class="conference-invite-buttons">
+          <el-button
+            type="primary"
+            :loading="joining"
+            :disabled="declining || (needsPolicyConsent && !policyAccepted)"
+            @click="startConference"
+          >
+            {{ t('conferenceInvite.join') }}
+          </el-button>
+          <el-button :loading="declining" :disabled="joining" @click="declineConference">
+            {{ t('conferenceInvite.dismiss') }}
+          </el-button>
+        </div>
+        <label v-if="needsPolicyConsent" class="conference-consent">
+          <input v-model="policyAccepted" type="checkbox" />
+          <span>{{ t('auth.consent.prefix') }}</span>
+          <a :href="privacyDocsUrl" target="_blank" rel="noopener noreferrer" @click.stop>
+            {{ t('auth.consent.link') }}
+          </a>
+        </label>
+      </div>
     </div>
     
     <div v-if="isLoadingMessages" class="loading-container">
@@ -49,6 +69,7 @@
         @load-more="loadMessages"
       />
     </div>
+    </div>
   </BaseLayout>
 </template>
 
@@ -62,24 +83,38 @@ import PageCloseButton from '@/components/PageCloseButton.vue';
 import ChatInterface from '../components/ChatInterface.vue';
 import { getPrivateMessages, sendPrivateMessage, getPrivateConversations, markPrivateMessagesAsRead } from '../services/messagesService.js';
 import { useAuthContext } from '@/composables/useAuth';
+import { usePermissions } from '@/composables/usePermissions';
 import conferenceService from '@/services/conferenceService';
 import websocketServiceModule from '@/services/websocketService';
+import { getPrivacyDocsUrl } from '@/constants/publishedDocs';
+import { declineConferenceInvite, isConferenceInviteDismissed } from '@/utils/conferenceInvites';
 
 const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
 const { userId } = useAuthContext();
+const { isEditor } = usePermissions();
 const { websocketService } = websocketServiceModule;
 
 const adminId = computed(() => route.params.adminId);
-const inviteConferenceId = ref(null);
+// null — список приглашений не загрузился; тогда верим ?conference= из письма
+const myInvites = ref(null);
 const peerName = ref('');
-const conferenceId = computed(() => {
-  const n = Number(route.query.conference);
-  if (Number.isInteger(n) && n > 0) return n;
-  return inviteConferenceId.value;
+const conferenceInvite = computed(() => {
+  const queryId = Number(route.query.conference);
+  const hasQuery = Number.isInteger(queryId) && queryId > 0;
+  if (myInvites.value === null) {
+    return hasQuery ? { id: queryId, status: null } : null;
+  }
+  const host = Number(adminId.value);
+  const match = hasQuery
+    ? myInvites.value.find((i) => Number(i.id) === queryId)
+    : myInvites.value.find((i) => Number(i.host_id) === host);
+  return match && !isConferenceInviteDismissed(match.id) ? match : null;
 });
+const conferenceId = computed(() => conferenceInvite.value?.id || null);
 const currentUserId = computed(() => userId.value);
+const needsPolicyConsent = computed(() => !isEditor.value);
 const chatTitle = computed(() => {
   if (peerName.value) {
     return t('chat.privateChatWith', { name: peerName.value });
@@ -91,7 +126,10 @@ const chatAttachments = ref([]);
 const chatNewMessage = ref('');
 const isLoadingMessages = ref(false);
 const joining = ref(false);
+const declining = ref(false);
+const policyAccepted = ref(false);
 const activeConversationId = ref(null);
+const privacyDocsUrl = getPrivacyDocsUrl();
 let reloadTimer = null;
 
 function scheduleReloadFromWs(payload) {
@@ -107,22 +145,37 @@ function scheduleReloadFromWs(payload) {
 }
 
 async function loadInviteForHost() {
-  if (route.query.conference) return;
   try {
     const data = await conferenceService.listMyInvites();
-    const host = Number(adminId.value);
-    const match = (data.invites || []).find((i) => Number(i.host_id) === host);
-    inviteConferenceId.value = match?.id || null;
+    myInvites.value = data.invites || [];
   } catch {
-    inviteConferenceId.value = null;
+    myInvites.value = null;
+  }
+}
+
+async function declineConference() {
+  if (!conferenceInvite.value) return;
+  declining.value = true;
+  try {
+    await declineConferenceInvite(conferenceInvite.value);
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.error || t('conferenceInvite.declineError'));
+  } finally {
+    declining.value = false;
   }
 }
 
 async function startConference() {
   if (!conferenceId.value) return;
+  if (needsPolicyConsent.value && !policyAccepted.value) {
+    ElMessage.warning(t('auth.consent.required'));
+    return;
+  }
   joining.value = true;
   try {
-    const data = await conferenceService.joinSession(conferenceId.value);
+    const data = await conferenceService.joinSession(conferenceId.value, {
+      policy_accepted: needsPolicyConsent.value
+    });
     await router.push({
       name: 'conference-participant-live',
       params: { sessionId: String(data.session.id) }
@@ -134,7 +187,16 @@ async function startConference() {
   }
 }
 
-async function loadMessages({ silent = false } = {}) {
+// Собеседник прочитал — перечитать точки без своей отметки прочтения (иначе два открытых чата будят друг друга)
+function onMessagesRead(data) {
+  if (String(data?.readerId) !== String(adminId.value)) return;
+  if (reloadTimer) clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(() => {
+    loadMessages({ silent: true, markRead: false });
+  }, 150);
+}
+
+async function loadMessages({ silent = false, markRead = true } = {}) {
   if (!adminId.value) return;
   
   try {
@@ -151,10 +213,12 @@ async function loadMessages({ silent = false } = {}) {
         || '';
       const messagesResponse = await getPrivateMessages(conversation.conversation_id);
       messages.value = messagesResponse?.messages || [];
-      try {
-        await markPrivateMessagesAsRead(conversation.conversation_id);
-      } catch (error) {
-        console.error('[AdminChatView] Ошибка отметки сообщений как прочитанных:', error);
+      if (markRead) {
+        try {
+          await markPrivateMessagesAsRead(conversation.conversation_id);
+        } catch (error) {
+          console.error('[AdminChatView] Ошибка отметки сообщений как прочитанных:', error);
+        }
       }
     } else {
       activeConversationId.value = null;
@@ -195,6 +259,7 @@ async function handleSendMessage({ message, attachments = [] }) {
 }
 
 watch(adminId, async () => {
+  policyAccepted.value = false;
   await loadInviteForHost();
   await loadMessages();
 });
@@ -205,6 +270,8 @@ onMounted(async () => {
   }
   websocketService.on('messages-updated', scheduleReloadFromWs);
   websocketService.on('conversation-updated', scheduleReloadFromWs);
+  websocketService.on('messages-read', onMessagesRead);
+  websocketService.on('conference-invites-updated', loadInviteForHost);
   await loadInviteForHost();
   await loadMessages();
 });
@@ -213,6 +280,8 @@ onUnmounted(() => {
   if (reloadTimer) clearTimeout(reloadTimer);
   websocketService.off('messages-updated', scheduleReloadFromWs);
   websocketService.off('conversation-updated', scheduleReloadFromWs);
+  websocketService.off('messages-read', onMessagesRead);
+  websocketService.off('conference-invites-updated', loadInviteForHost);
 });
 </script>
 
@@ -252,6 +321,42 @@ onUnmounted(() => {
   font-size: 0.9rem;
 }
 
+.conference-invite-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.conference-invite-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.conference-invite-buttons .el-button + .el-button {
+  margin-left: 0;
+}
+
+.conference-consent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-grey, #606266);
+  font-size: 0.82rem;
+  line-height: 1.3;
+}
+
+.conference-consent input {
+  margin: 0;
+}
+
+.conference-consent a {
+  color: var(--color-primary);
+  text-decoration: underline;
+}
+
 .loading-container {
   height: 200px;
   position: relative;
@@ -287,12 +392,29 @@ onUnmounted(() => {
     font-size: 1rem;
   }
   
-  .chat-panel {
-    height: calc(100dvh - 100px);
+  /* Колонка на высоту экрана под шапкой сайта: заголовок и приглашение любой высоты, поле ввода не уходит вниз */
+  .admin-chat-page {
+    display: flex;
+    flex-direction: column;
+    height: calc(100dvh - var(--header-height, 65px) - 16px);
+    overflow: hidden;
   }
 
+  .admin-chat-page > .admin-chat-header,
+  .admin-chat-page > .conference-invite {
+    flex-shrink: 0;
+  }
+
+  .chat-panel,
   .chat-panel.with-invite {
-    height: calc(100dvh - 180px);
+    flex: 1 1 auto;
+    height: auto;
+    min-height: 0;
+  }
+
+  .conference-invite-actions {
+    align-items: stretch;
+    width: 100%;
   }
 }
 </style>

@@ -13,13 +13,15 @@ const store = require('../services/storeService');
 const storeV2 = require('../services/storeSectionsCheckout');
 const storeReviews = require('../services/storeReviewsService');
 const storeExternal = require('../services/storeExternalSourcesService');
+const accessResolver = require('../services/accessResolverService');
+const { errorStatus, publicErrorMessage } = require('../utils/publicError');
 
 function sendError(res, error) {
-  const status = error.status || 500;
+  const status = errorStatus(error);
   if (status >= 500) logger.error('[store]', error);
   res.status(status).json({
     success: false,
-    error: error.message || 'Store error',
+    error: publicErrorMessage(error, 'Ошибка магазина', status),
     code: error.code || null,
   });
 }
@@ -37,6 +39,80 @@ function actorId(req) {
 async function canViewCrm(req) {
   const role = await getUserRole(req);
   return hasPermission(role, PERMISSIONS.VIEW_CRM) || hasPermission(role, PERMISSIONS.MANAGE_LEGAL_DOCS);
+}
+
+async function resolveStoreAccess(req) {
+  const viewerId = actorId(req);
+  return {
+    viewerId,
+    access: await accessResolver.resolveAccess(viewerId),
+  };
+}
+
+function isStoreOwner(req, resource) {
+  const viewerId = actorId(req);
+  const { authType, address } = sessionWallet(req);
+  return Boolean(
+    (resource?.user_id && viewerId && String(resource.user_id) === viewerId)
+    || (
+      authType === 'wallet'
+      && address
+      && resource?.buyer
+      && String(resource.buyer).toLowerCase() === String(address).toLowerCase()
+    )
+  );
+}
+
+function isWalletStoreOwner(req, resource) {
+  const { authType, address } = sessionWallet(req);
+  return Boolean(
+    authType === 'wallet'
+    && address
+    && resource?.buyer
+    && String(resource.buyer).toLowerCase() === String(address).toLowerCase()
+  );
+}
+
+async function canReadStoreResource(req, resource, resolved = null) {
+  if (isStoreOwner(req, resource)) return true;
+  const storeAccess = resolved || await resolveStoreAccess(req);
+  if (storeAccess.access?.dataScope === 'global') return true;
+  if (
+    storeAccess.access?.dataScope === 'domain'
+    && resource?.user_id
+    && await accessResolver.canViewContact(
+      storeAccess.access,
+      resource.user_id,
+      storeAccess.viewerId
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+async function canWriteStoreResource(req, resource, resolved = null) {
+  const storeAccess = resolved || await resolveStoreAccess(req);
+  if (accessResolver.isPlatformEditor(storeAccess.access)) return true;
+  return Boolean(
+    storeAccess.access?.dataScope === 'domain'
+    && storeAccess.access?.isDomainAdmin
+    && accessResolver.hasActionPermission(storeAccess.access, PERMISSIONS.EDIT_DOMAIN_CONTACTS)
+    && resource?.user_id
+    && await accessResolver.canViewContact(
+      storeAccess.access,
+      resource.user_id,
+      storeAccess.viewerId
+    )
+  );
+}
+
+function storeAccessError(message = 'Нет доступа к заказу') {
+  const err = new Error(message);
+  err.status = 403;
+  err.expose = true;
+  err.code = 'STORE_ACCESS_DENIED';
+  return err;
 }
 
 router.get('/settings', requireAuth, requirePermission(PERMISSIONS.MANAGE_LEGAL_DOCS), async (req, res) => {
@@ -105,28 +181,31 @@ router.get('/catalog', async (req, res) => {
       if (reserved.has(k)) continue;
       if (typeof v === 'string' && v.trim()) facets[k] = v.trim();
     }
-    const products = await store.listProducts({
+    const localProducts = await store.listProducts({
       publishedOnly: true,
       sectionId: req.query.section_id || null,
       sectionSlug: req.query.section || req.query.slug || null,
       facets,
       createdBy: req.query.owner || req.query.created_by || null,
     });
-    // внешние витрины показываем только в общем каталоге (без фильтров раздела/фасетов/владельца)
-    // include_external=0 — служебный режим: так источник отдаёт только свои карточки (без рекурсии)
-    const hasLocalFilters = Object.keys(facets).length > 0
-      || Boolean(req.query.section_id || req.query.section || req.query.slug
-        || req.query.owner || req.query.created_by);
-    let out = products;
+    const hasLocalFilters = Boolean(
+      req.query.section_id
+      || req.query.section
+      || req.query.slug
+      || req.query.owner
+      || req.query.created_by
+      || Object.keys(facets).length > 0
+    );
+    let products = localProducts;
     if (req.query.include_external !== '0' && !hasLocalFilters) {
       try {
-        const external = await storeExternal.listPublicExternalProducts();
-        out = [...products, ...external];
+        const externalProducts = await storeExternal.listPublicExternalProducts();
+        if (externalProducts.length) products = [...localProducts, ...externalProducts];
       } catch (extErr) {
-        logger.warn('[store] external catalog skipped:', extErr.message);
+        logger.warn('[store] external catalog failed:', extErr.message);
       }
     }
-    res.json({ products: out });
+    res.json({ products });
   } catch (error) {
     sendError(res, error);
   }
@@ -148,51 +227,6 @@ router.get('/catalog/:id', async (req, res) => {
   }
 });
 
-// --- внешние витрины (этап 1): подключение чужого DLE-магазина, см. TZ_STORE_EXTERNAL_SOURCES ---
-router.get('/external-sources', requireAuth, requirePermission(PERMISSIONS.MANAGE_LEGAL_DOCS), async (req, res) => {
-  try {
-    const sources = await storeExternal.listSourcesForEditor();
-    res.json({ sources });
-  } catch (error) {
-    sendError(res, error);
-  }
-});
-
-router.post('/external-sources', requireAuth, requirePermission(PERMISSIONS.MANAGE_LEGAL_DOCS), async (req, res) => {
-  try {
-    const source = await storeExternal.createSource(req.body || {}, { ownHost: req.get('host') });
-    res.status(201).json({ source });
-  } catch (error) {
-    sendError(res, error);
-  }
-});
-
-router.patch('/external-sources/:id', requireAuth, requirePermission(PERMISSIONS.MANAGE_LEGAL_DOCS), async (req, res) => {
-  try {
-    const source = await storeExternal.updateSource(req.params.id, req.body || {});
-    res.json({ source });
-  } catch (error) {
-    sendError(res, error);
-  }
-});
-
-router.post('/external-sources/:id/sync', requireAuth, requirePermission(PERMISSIONS.MANAGE_LEGAL_DOCS), async (req, res) => {
-  try {
-    const source = await storeExternal.syncSource(req.params.id);
-    res.json({ source });
-  } catch (error) {
-    sendError(res, error);
-  }
-});
-
-router.delete('/external-sources/:id', requireAuth, requirePermission(PERMISSIONS.MANAGE_LEGAL_DOCS), async (req, res) => {
-  try {
-    res.json(await storeExternal.deleteSource(req.params.id));
-  } catch (error) {
-    sendError(res, error);
-  }
-});
-
 router.get('/products/:id/reviews', async (req, res) => {
   try {
     const reviews = await storeReviews.listReviewsPublic(req.params.id);
@@ -208,6 +242,7 @@ router.put('/products/:id/review', requireAuth, async (req, res) => {
     if (authType !== 'wallet' || !address) {
       const err = new Error('Нужна SIWE-сессия кошелька');
       err.status = 403;
+      err.expose = true;
       err.code = 'WALLET_AUTH_REQUIRED';
       throw err;
     }
@@ -252,6 +287,7 @@ router.post('/cabinet/ask', requireAuth, async (req, res) => {
     if (authType !== 'wallet' || !address) {
       const err = new Error('Нужна SIWE-сессия кошелька');
       err.status = 403;
+      err.expose = true;
       throw err;
     }
     const ids = Array.isArray(req.body?.productIds || req.body?.product_ids)
@@ -260,6 +296,7 @@ router.post('/cabinet/ask', requireAuth, async (req, res) => {
     if (!ids.length) {
       const err = new Error('Отметьте хотя бы одну карточку');
       err.status = 400;
+      err.expose = true;
       throw err;
     }
     const sessionId = req.session?.userId != null ? String(req.session.userId) : null;
@@ -284,21 +321,24 @@ router.get('/orders/contact/:userId', requireAuth, async (req, res) => {
   try {
     const target = String(req.params.userId || '');
     const selfId = req.session?.userId != null ? String(req.session.userId) : '';
-    const crm = await canViewCrm(req);
-    if (!crm && selfId !== target) {
-      const err = new Error('Нет доступа к заказам');
-      err.status = 403;
-      throw err;
-    }
     const { authType, address } = sessionWallet(req);
-    if (!crm) {
+    const { access } = await resolveStoreAccess(req);
+    const canReadTarget = selfId === target
+      || access?.dataScope === 'global'
+      || (
+        access?.dataScope === 'domain'
+        && await accessResolver.canViewContact(access, target, selfId)
+      );
+    if (!canReadTarget) throw storeAccessError('Нет доступа к заказам');
+    if (selfId === target && access?.dataScope !== 'global') {
       if (authType !== 'wallet' || !address) {
         const err = new Error('Нужна SIWE-сессия кошелька');
         err.status = 403;
+        err.expose = true;
         throw err;
       }
     }
-    const orders = crm && selfId !== target
+    const orders = selfId !== target
       ? await store.listOrdersForUserId(target)
       : await store.listOrdersMine(address);
     res.json({ orders });
@@ -327,7 +367,10 @@ router.get('/products', requireAuth, async (req, res) => {
     let createdBy = null;
 
     if (profileOwnerId) {
-      const gate = await accessResolver.assertCanAccessProfileOwnedData(viewerId, profileOwnerId);
+      const { requestWantsFreshAccess } = require('../middleware/permissions');
+      const gate = await accessResolver.assertCanAccessProfileOwnedData(viewerId, profileOwnerId, {
+        fresh: requestWantsFreshAccess(req),
+      });
       if (!gate.ok) {
         return res.status(gate.status || 403).json({ success: false, error: gate.error || 'Forbidden' });
       }
@@ -431,6 +474,7 @@ router.get('/orders/mine', requireAuth, async (req, res) => {
     if (authType !== 'wallet' || !address) {
       const err = new Error('Нужна SIWE-сессия кошелька');
       err.status = 403;
+      err.expose = true;
       err.code = 'WALLET_AUTH_REQUIRED';
       throw err;
     }
@@ -441,12 +485,21 @@ router.get('/orders/mine', requireAuth, async (req, res) => {
   }
 });
 
-router.get('/orders', requireAuth, requirePermission(PERMISSIONS.VIEW_CRM), async (req, res) => {
+router.get('/orders', requireAuth, async (req, res) => {
   try {
-    const orders = await store.listOrdersCrm({
+    const storeAccess = await resolveStoreAccess(req);
+    const { authType, address } = sessionWallet(req);
+    const candidates = await store.listOrdersCrm({
       status: req.query.status || '',
       q: req.query.q || req.query.search || '',
+      access: storeAccess.access,
+      viewerUserId: storeAccess.viewerId,
+      buyerAddress: authType === 'wallet' ? address : null,
     });
+    const orders = [];
+    for (const order of candidates) {
+      if (await canReadStoreResource(req, order, storeAccess)) orders.push(order);
+    }
     res.json({ orders });
   } catch (error) {
     sendError(res, error);
@@ -459,6 +512,7 @@ router.post('/orders', requireAuth, async (req, res) => {
     if (authType !== 'wallet' || !address) {
       const err = new Error('Оплата только через SIWE wallet');
       err.status = 403;
+      err.expose = true;
       err.code = 'WALLET_AUTH_REQUIRED';
       throw err;
     }
@@ -466,6 +520,7 @@ router.post('/orders', requireAuth, async (req, res) => {
     if (buyer.toLowerCase() !== String(address).toLowerCase()) {
       const err = new Error('Кошелёк в заявке должен совпадать с сессией');
       err.status = 403;
+      err.expose = true;
       err.code = 'BUYER_MISMATCH';
       throw err;
     }
@@ -484,14 +539,7 @@ router.post('/orders', requireAuth, async (req, res) => {
 router.get('/orders/:id', requireAuth, async (req, res) => {
   try {
     const order = await store.getOrder(req.params.id);
-    const { authType, address } = sessionWallet(req);
-    const isOwner = authType === 'wallet' && address
-      && String(order.buyer).toLowerCase() === String(address).toLowerCase();
-    if (!isOwner && !(await canViewCrm(req))) {
-      const err = new Error('Нет доступа к заказу');
-      err.status = 403;
-      throw err;
-    }
+    if (!(await canReadStoreResource(req, order))) throw storeAccessError();
     res.json({ order });
   } catch (error) {
     sendError(res, error);
@@ -501,13 +549,8 @@ router.get('/orders/:id', requireAuth, async (req, res) => {
 router.post('/orders/:id/check-payment', requireAuth, async (req, res) => {
   try {
     const order = await store.getOrder(req.params.id);
-    const { authType, address } = sessionWallet(req);
-    const isOwner = authType === 'wallet' && address
-      && String(order.buyer).toLowerCase() === String(address).toLowerCase();
-    if (!isOwner && !(await canViewCrm(req))) {
-      const err = new Error('Нет доступа');
-      err.status = 403;
-      throw err;
+    if (!isWalletStoreOwner(req, order) && !(await canWriteStoreResource(req, order))) {
+      throw storeAccessError();
     }
     const updated = await store.checkOrderPayment(req.params.id, {
       txHashHint: req.body?.txHash || req.body?.tx_hash || null,
@@ -521,9 +564,10 @@ router.post('/orders/:id/check-payment', requireAuth, async (req, res) => {
 router.post('/orders/:id/cancel', requireAuth, async (req, res) => {
   try {
     const { authType, address } = sessionWallet(req);
-    const role = await getUserRole(req);
-    const force = hasPermission(role, PERMISSIONS.VIEW_CRM)
-      || hasPermission(role, PERMISSIONS.MANAGE_LEGAL_DOCS);
+    const existing = await store.getOrder(req.params.id);
+    const owner = isWalletStoreOwner(req, existing);
+    const force = !owner && await canWriteStoreResource(req, existing);
+    if (!owner && !force) throw storeAccessError();
     const order = await store.cancelOrder(req.params.id, {
       buyer: authType === 'wallet' ? address : null,
       force,
@@ -534,8 +578,10 @@ router.post('/orders/:id/cancel', requireAuth, async (req, res) => {
   }
 });
 
-router.post('/orders/:id/mark-fulfilled', requireAuth, requirePermission(PERMISSIONS.VIEW_CRM), async (req, res) => {
+router.post('/orders/:id/mark-fulfilled', requireAuth, async (req, res) => {
   try {
+    const existing = await store.getOrder(req.params.id);
+    if (!(await canWriteStoreResource(req, existing))) throw storeAccessError();
     const order = await store.markOrderFulfilled(req.params.id);
     res.json({ order });
   } catch (error) {
@@ -543,8 +589,10 @@ router.post('/orders/:id/mark-fulfilled', requireAuth, requirePermission(PERMISS
   }
 });
 
-router.post('/orders/:id/mark-refunded', requireAuth, requirePermission(PERMISSIONS.VIEW_CRM), async (req, res) => {
+router.post('/orders/:id/mark-refunded', requireAuth, async (req, res) => {
   try {
+    const existing = await store.getOrder(req.params.id);
+    if (!(await canWriteStoreResource(req, existing))) throw storeAccessError();
     const order = await store.markOrderRefunded(req.params.id);
     res.json({ order });
   } catch (error) {
@@ -552,8 +600,10 @@ router.post('/orders/:id/mark-refunded', requireAuth, requirePermission(PERMISSI
   }
 });
 
-router.post('/orders/:id/prepare-fulfillment', requireAuth, requirePermission(PERMISSIONS.VIEW_CRM), async (req, res) => {
+router.post('/orders/:id/prepare-fulfillment', requireAuth, async (req, res) => {
   try {
+    const existing = await store.getOrder(req.params.id);
+    if (!(await canWriteStoreResource(req, existing))) throw storeAccessError();
     const data = await store.prepareFulfillment(req.params.id, {
       tokenIds: req.body?.tokenIds || req.body?.token_ids,
       erc1155TokenId: req.body?.erc1155TokenId || req.body?.receipt_erc1155_token_id,
@@ -573,8 +623,10 @@ router.post('/settings/pull-treasury', requireAuth, requirePermission(PERMISSION
   }
 });
 
-router.post('/orders/:id/prepare-refund', requireAuth, requirePermission(PERMISSIONS.VIEW_CRM), async (req, res) => {
+router.post('/orders/:id/prepare-refund', requireAuth, async (req, res) => {
   try {
+    const existing = await store.getOrder(req.params.id);
+    if (!(await canWriteStoreResource(req, existing))) throw storeAccessError();
     const data = await store.prepareRefund(req.params.id);
     res.json(data);
   } catch (error) {
@@ -582,8 +634,10 @@ router.post('/orders/:id/prepare-refund', requireAuth, requirePermission(PERMISS
   }
 });
 
-router.post('/orders/:id/link-fulfillment-proposal', requireAuth, requirePermission(PERMISSIONS.VIEW_CRM), async (req, res) => {
+router.post('/orders/:id/link-fulfillment-proposal', requireAuth, async (req, res) => {
   try {
+    const existing = await store.getOrder(req.params.id);
+    if (!(await canWriteStoreResource(req, existing))) throw storeAccessError();
     const order = await store.markFulfillmentProposed(req.params.id, req.body?.proposalId);
     res.json({ order });
   } catch (error) {
@@ -591,8 +645,10 @@ router.post('/orders/:id/link-fulfillment-proposal', requireAuth, requirePermiss
   }
 });
 
-router.post('/orders/:id/link-refund-proposal', requireAuth, requirePermission(PERMISSIONS.VIEW_CRM), async (req, res) => {
+router.post('/orders/:id/link-refund-proposal', requireAuth, async (req, res) => {
   try {
+    const existing = await store.getOrder(req.params.id);
+    if (!(await canWriteStoreResource(req, existing))) throw storeAccessError();
     const order = await store.markRefundProposed(req.params.id, req.body?.proposalId);
     res.json({ order });
   } catch (error) {
@@ -654,6 +710,7 @@ router.post('/checkouts', requireAuth, async (req, res) => {
     if (authType !== 'wallet' || !address) {
       const err = new Error('Нужна SIWE-сессия кошелька');
       err.status = 403;
+      err.expose = true;
       err.code = 'WALLET_AUTH_REQUIRED';
       throw err;
     }
@@ -671,22 +728,21 @@ router.post('/checkouts', requireAuth, async (req, res) => {
 router.get('/checkouts/:id', requireAuth, async (req, res) => {
   try {
     const checkout = await storeV2.getCheckout(req.params.id);
-    const { authType, address } = sessionWallet(req);
-    const crm = await canViewCrm(req);
-    if (!crm && (!address || String(checkout.buyer).toLowerCase() !== String(address).toLowerCase())) {
-      const err = new Error('Нет доступа');
-      err.status = 403;
-      throw err;
-    }
+    if (!(await canReadStoreResource(req, checkout))) throw storeAccessError('Нет доступа');
     res.json({ checkout });
   } catch (error) {
     sendError(res, error);
   }
 });
 
-router.get('/checkouts', requireAuth, requirePermission(PERMISSIONS.VIEW_CRM), async (req, res) => {
+router.get('/checkouts', requireAuth, async (req, res) => {
   try {
-    const checkouts = await storeV2.listCheckoutsCrm();
+    const storeAccess = await resolveStoreAccess(req);
+    const candidates = await storeV2.listCheckoutsCrm();
+    const checkouts = [];
+    for (const checkout of candidates) {
+      if (await canReadStoreResource(req, checkout, storeAccess)) checkouts.push(checkout);
+    }
     res.json({ checkouts });
   } catch (error) {
     sendError(res, error);
@@ -695,10 +751,61 @@ router.get('/checkouts', requireAuth, requirePermission(PERMISSIONS.VIEW_CRM), a
 
 router.post('/checkouts/:id/check-payment', requireAuth, async (req, res) => {
   try {
+    const existing = await storeV2.getCheckout(req.params.id);
+    if (!isWalletStoreOwner(req, existing) && !(await canWriteStoreResource(req, existing))) {
+      throw storeAccessError('Нет доступа');
+    }
     const checkout = await storeV2.checkCheckoutPayment(req.params.id, {
       txHashHint: req.body?.txHash || req.body?.tx_hash || null,
     });
     res.json({ checkout });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+// --- Внешние витрины (TZ_STORE_EXTERNAL_SOURCES, этап 1) ---
+
+router.get('/external-sources', requireAuth, requirePermission(PERMISSIONS.MANAGE_LEGAL_DOCS), async (_req, res) => {
+  try {
+    const sources = await storeExternal.listSourcesForEditor();
+    res.json({ sources });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+router.post('/external-sources', requireAuth, requirePermission(PERMISSIONS.MANAGE_LEGAL_DOCS), async (req, res) => {
+  try {
+    const source = await storeExternal.createSource(req.body || {}, { ownHost: req.hostname });
+    res.status(201).json({ source });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+router.patch('/external-sources/:id', requireAuth, requirePermission(PERMISSIONS.MANAGE_LEGAL_DOCS), async (req, res) => {
+  try {
+    const source = await storeExternal.updateSource(req.params.id, req.body || {});
+    res.json({ source });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+router.post('/external-sources/:id/sync', requireAuth, requirePermission(PERMISSIONS.MANAGE_LEGAL_DOCS), async (req, res) => {
+  try {
+    const source = await storeExternal.syncSource(req.params.id);
+    res.json({ source });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+router.delete('/external-sources/:id', requireAuth, requirePermission(PERMISSIONS.MANAGE_LEGAL_DOCS), async (req, res) => {
+  try {
+    const result = await storeExternal.deleteSource(req.params.id);
+    res.json(result);
   } catch (error) {
     sendError(res, error);
   }

@@ -14,7 +14,8 @@ import { ref, onMounted, onUnmounted } from 'vue';
 import { getPublicMessages } from '../services/messagesService';
 import axios from 'axios';
 
-export function useContactsAndMessagesWebSocket() {
+export function useContactsAndMessagesWebSocket(options = {}) {
+  const enabled = options.enabled !== false;
   const contacts = ref([]);
   const messages = ref([]);
   const readContacts = ref([]); // id просмотренных контактов
@@ -46,12 +47,14 @@ export function useContactsAndMessagesWebSocket() {
   }
 
   async function fetchContacts() {
+    if (!enabled) return;
     // Список контактов загружается постранично в ContactTable
     contacts.value = [];
     updateNewContacts();
   }
 
   async function fetchContactsReadStatus() {
+    if (!enabled) return;
     try {
       const { data } = await axios.get('/users/read-contacts-status');
       readContacts.value = data || [];
@@ -78,6 +81,7 @@ export function useContactsAndMessagesWebSocket() {
   }
 
   async function markContactAsRead(contactId) {
+    if (!enabled) return;
     try {
       console.log('[useContactsWebSocket] Marking contact as read:', contactId);
       const response = await axios.post('/users/mark-contact-read', { contactId });
@@ -101,6 +105,7 @@ export function useContactsAndMessagesWebSocket() {
   }
 
   async function fetchReadStatus() {
+    if (!enabled) return;
     try {
       const { data } = await axios.get('/messages/read-status');
       lastReadMessageDate.value = data || {};
@@ -110,6 +115,7 @@ export function useContactsAndMessagesWebSocket() {
   }
 
   async function fetchMessages() {
+    if (!enabled) return;
     try {
       // Используем новый API для публичных сообщений с пагинацией
       const response = await getPublicMessages(null, { limit: 50, offset: 0 });
@@ -133,6 +139,7 @@ export function useContactsAndMessagesWebSocket() {
   }
 
   async function markMessagesAsReadForUser(userId) {
+    if (!enabled) return;
     // Найти максимальный created_at для сообщений этого пользователя
     const userMessages = messages.value.filter(m => m.user_id === userId && m.sender_type === 'user');
     if (userMessages.length) {
@@ -156,6 +163,7 @@ export function useContactsAndMessagesWebSocket() {
   }
 
   function setupWebSocket() {
+    if (!enabled) return;
     const wsProtocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
     ws = new WebSocket(`${wsProtocol}://${window.location.host}/ws`);
     ws.onmessage = (event) => {
@@ -179,26 +187,27 @@ export function useContactsAndMessagesWebSocket() {
     lastReadMessageDate.value = {};
   }
 
-  // Подписываемся на централизованные события очистки и обновления данных
-  window.addEventListener('clear-application-data', () => {
-    console.log('[useContactsWebSocket] Received clear-application-data event, clearing contacts data');
-    clearContactsData(); // Очищаем данные при выходе из системы
-    console.log('[useContactsWebSocket] Contacts data cleared successfully');
-  });
-  
-  window.addEventListener('refresh-application-data', () => {
-    console.log('[useContactsWebSocket] Refreshing contacts data');
-    fetchContacts(); // Обновляем данные при входе в систему
-  });
+  const handleClearApplicationData = () => {
+    clearContactsData();
+  };
+  const handleRefreshApplicationData = () => {
+    if (!enabled) return;
+    fetchContacts();
+  };
 
   // Централизованная подписка на изменения аутентификации
   onMounted(async () => {
+    if (!enabled) return;
+    window.addEventListener('clear-application-data', handleClearApplicationData);
+    window.addEventListener('refresh-application-data', handleRefreshApplicationData);
     await fetchContactsReadStatus();
     await fetchReadStatus();
     await fetchMessages();
     setupWebSocket();
   });
   onUnmounted(() => {
+    window.removeEventListener('clear-application-data', handleClearApplicationData);
+    window.removeEventListener('refresh-application-data', handleRefreshApplicationData);
     if (ws) ws.close();
   });
 

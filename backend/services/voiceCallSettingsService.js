@@ -67,6 +67,7 @@ function defaultSettings() {
     model_call: '',
     system_prompt: DEFAULT_CALL_SYSTEM_PROMPT,
     booking_editor_user_id: null,
+    booking_editor_user_ids: [],
     pay_mode: 'wallet',
     pay_to_address: '',
     chain_id: null,
@@ -127,6 +128,37 @@ function asEnum(value, fallback, allowed) {
   return allowed.includes(raw) ? raw : fallback;
 }
 
+/** Список editor id для публичной записи; legacy — одиночный booking_editor_user_id */
+function normalizeEditorIds(raw, legacyId = null) {
+  let list = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch (_) {
+      list = String(raw)
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+  }
+  const ids = [];
+  const seen = new Set();
+  for (const item of list) {
+    const n = Number(item);
+    if (!Number.isInteger(n) || n <= 0 || seen.has(n)) continue;
+    seen.add(n);
+    ids.push(n);
+  }
+  if (!ids.length) {
+    const legacy = Number(legacyId);
+    if (Number.isInteger(legacy) && legacy > 0) ids.push(legacy);
+  }
+  return ids;
+}
+
 function normalizePackages(raw) {
   const list = Array.isArray(raw) ? raw : DEFAULT_PACKAGES;
   const out = [];
@@ -138,6 +170,7 @@ function normalizePackages(raw) {
       const err = new Error('Некорректная цена пакета');
       err.code = 'INVALID_PACKAGE_PRICE';
       err.status = 400;
+      err.expose = true;
       throw err;
     }
     out.push({
@@ -150,6 +183,7 @@ function normalizePackages(raw) {
     const err = new Error('Нужен хотя бы один пакет минут');
     err.code = 'PACKAGES_REQUIRED';
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   return out;
@@ -162,6 +196,7 @@ function optionalAddress(value) {
     const err = new Error('Укажите корректный адрес кошелька или контракта');
     err.code = 'INVALID_ADDRESS';
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   return ethers.getAddress(raw);
@@ -183,7 +218,16 @@ function mapRow(row) {
     paid_enabled: Boolean(row.paid_enabled),
     model_call: row.model_call || '',
     system_prompt: String(row.system_prompt || '').trim() || defaults.system_prompt,
-    booking_editor_user_id: row.booking_editor_user_id ? Number(row.booking_editor_user_id) : null,
+    ...(() => {
+      const ids = normalizeEditorIds(
+        row.booking_editor_user_ids_json,
+        row.booking_editor_user_id
+      );
+      return {
+        booking_editor_user_ids: ids,
+        booking_editor_user_id: ids[0] || null,
+      };
+    })(),
     pay_mode: row.pay_mode === 'treasury' ? 'treasury' : 'wallet',
     pay_to_address: row.pay_to_address || '',
     chain_id: row.chain_id ? Number(row.chain_id) : null,
@@ -253,6 +297,9 @@ function publicConfig(settings) {
     hard_stop: settings.hard_stop,
     save_call_recording: settings.save_call_recording !== false,
     booking_editor_user_id: settings.booking_editor_user_id,
+    booking_editor_user_ids: Array.isArray(settings.booking_editor_user_ids)
+      ? settings.booking_editor_user_ids
+      : [],
     booking_slot_minutes: settings.booking_slot_minutes,
     booking_hours: settings.booking_hours,
     model_call: settings.model_call || '',
@@ -287,6 +334,7 @@ async function assertEditorUser(userId) {
     const err = new Error('Для записи нужен пользователь с ролью editor');
     err.code = 'EDITOR_REQUIRED';
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   return Number(rows[0].id);
@@ -309,9 +357,14 @@ async function saveSettings(payload = {}, updatedBy = null) {
       .replace(/\r\n/g, '\n')
       .trim()
       .slice(0, 8000) || DEFAULT_CALL_SYSTEM_PROMPT,
-    booking_editor_user_id: payload.booking_editor_user_id === '' || payload.booking_editor_user_id == null
-      ? null
-      : asInt(payload.booking_editor_user_id, null),
+    booking_editor_user_ids: normalizeEditorIds(
+      payload.booking_editor_user_ids != null
+        ? payload.booking_editor_user_ids
+        : (payload.booking_editor_user_id != null
+          ? [payload.booking_editor_user_id]
+          : current.booking_editor_user_ids),
+      null
+    ),
     pay_mode: payload.pay_mode === 'treasury' ? 'treasury' : 'wallet',
     pay_to_address: optionalAddress(payload.pay_to_address ?? current.pay_to_address),
     chain_id: payload.chain_id === '' || payload.chain_id == null ? null : asInt(payload.chain_id, current.chain_id),
@@ -365,18 +418,38 @@ async function saveSettings(payload = {}, updatedBy = null) {
       current.booking_hours
     )
   };
-  if (!next.booking_editor_user_id) next.booking_editor_user_id = null;
+  next.booking_editor_user_id = next.booking_editor_user_ids[0] || null;
 
-  if (next.booking_editor_user_id) {
-    await assertEditorUser(next.booking_editor_user_id);
+  for (const editorId of next.booking_editor_user_ids) {
+    await assertEditorUser(editorId);
   }
 
   if (next.model_call) {
-    const { isVoiceCallRealtimeModel } = require('./qwenRealtimeService');
+    const {
+      isVoiceCallRealtimeModel,
+      checkVoiceCallRealtimeModel
+    } = require('./qwenRealtimeService');
+    const aiProviderSettingsService = require('./aiProviderSettingsService');
     if (!isVoiceCallRealtimeModel(next.model_call)) {
-      const err = new Error('Для трубки нужна модель qwen3.5-omni-flash-realtime или omni-plus-realtime. Перевод, ASR и TTS сюда не подходят.');
+      const err = new Error('Для трубки нужна разговорная realtime-модель (не перевод, не ASR, не TTS).');
       err.status = 400;
+      err.expose = true;
       err.code = 'MODEL_CALL_INVALID';
+      throw err;
+    }
+    const provider = await aiProviderSettingsService.getProviderSettings('qwencloud');
+    if (!provider?.api_key) {
+      const err = new Error('Сначала настройте ключ Qwen Cloud');
+      err.status = 400;
+      err.expose = true;
+      err.code = 'QWENCLOUD_KEY_MISSING';
+      throw err;
+    }
+    if (!(await checkVoiceCallRealtimeModel(provider, next.model_call))) {
+      const err = new Error('Эта модель недоступна по сохранённому ключу Qwen Cloud');
+      err.status = 400;
+      err.expose = true;
+      err.code = 'MODEL_CALL_UNAVAILABLE';
       throw err;
     }
   }
@@ -385,18 +458,21 @@ async function saveSettings(payload = {}, updatedBy = null) {
     if (!next.pay_to_address) {
       const err = new Error('Для платных звонков укажите адрес кошелька или контракта');
       err.status = 400;
+      err.expose = true;
       err.code = 'PAY_TO_REQUIRED';
       throw err;
     }
     if (!next.token_address) {
       const err = new Error('Для платных звонков укажите адрес токена');
       err.status = 400;
+      err.expose = true;
       err.code = 'TOKEN_REQUIRED';
       throw err;
     }
     if (!next.chain_id) {
       const err = new Error('Для платных звонков укажите сеть');
       err.status = 400;
+      err.expose = true;
       err.code = 'CHAIN_REQUIRED';
       throw err;
     }
@@ -409,6 +485,7 @@ async function saveSettings(payload = {}, updatedBy = null) {
        model_call = $3,
        system_prompt = $19,
        booking_editor_user_id = $4,
+       booking_editor_user_ids_json = $38::jsonb,
        pay_mode = $5,
        pay_to_address = $6,
        chain_id = $7,
@@ -480,7 +557,8 @@ async function saveSettings(payload = {}, updatedBy = null) {
       next.forbid_vulgar_tone,
       next.forbid_patronizing_tone,
       next.forbid_slang_mirroring,
-      next.save_call_recording
+      next.save_call_recording,
+      JSON.stringify(next.booking_editor_user_ids),
     ]
   );
   return getSettings();
@@ -504,6 +582,40 @@ function isHardStopEnabled(settings) {
   return settings.hard_stop !== false;
 }
 
+/** Модели трубки: каталог ключа Qwen → фильтр realtime-диалог → live WS probe. */
+async function listAvailableCallModels() {
+  const aiProviderSettingsService = require('./aiProviderSettingsService');
+  const {
+    isVoiceCallRealtimeModel,
+    getAvailableVoiceCallRealtimeModels
+  } = require('./qwenRealtimeService');
+
+  const provider = await aiProviderSettingsService.getProviderSettings('qwencloud');
+  if (!provider?.api_key) {
+    const err = new Error('Сначала настройте ключ Qwen Cloud');
+    err.status = 400;
+    err.expose = true;
+    err.code = 'QWENCLOUD_KEY_MISSING';
+    throw err;
+  }
+
+  const providerModels = await aiProviderSettingsService.getProviderModels('qwencloud', provider);
+  const candidates = (providerModels || []).filter((m) => isVoiceCallRealtimeModel(m?.id));
+  const available = await getAvailableVoiceCallRealtimeModels(provider, candidates);
+  const metaById = new Map(
+    (providerModels || []).map((m) => [String(m.id), m])
+  );
+
+  return available.map(({ id }) => {
+    const meta = metaById.get(id) || {};
+    return {
+      id,
+      provider: 'qwencloud',
+      label: meta.label || id
+    };
+  });
+}
+
 module.exports = {
   DEFAULT_PACKAGES,
   DEFAULT_CALL_SYSTEM_PROMPT,
@@ -521,6 +633,7 @@ module.exports = {
   publicConfig,
   getSettings,
   saveSettings,
+  listAvailableCallModels,
   findPackage,
   packageNeedsPayment,
   isHardStopEnabled,

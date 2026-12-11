@@ -185,6 +185,8 @@ async function getLatestRelease() {
             published_at, created_at
      FROM update_releases
      WHERE is_published = true
+       AND pack_sha256 IS NOT NULL
+       AND pack_size_bytes IS NOT NULL
      ORDER BY created_at DESC
      LIMIT 1`
   );
@@ -221,6 +223,7 @@ async function authorizeDownload({ dleContract, userId, walletAddress, req, requ
   if (!release) {
     const err = new Error('No published update release');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
 
@@ -255,6 +258,7 @@ async function authorizeDownload({ dleContract, userId, walletAddress, req, requ
     minFrom: release.min_from,
     changelog: release.changelog,
     packSha256: release.pack_sha256,
+    packSizeBytes: release.pack_size_bytes,
     expiresAt: expiresAt.toISOString(),
     downloadUrl,
   };
@@ -263,7 +267,7 @@ async function authorizeDownload({ dleContract, userId, walletAddress, req, requ
 async function consumeDownloadToken(token) {
   const { rows } = await db.getQuery()(
     `SELECT t.id, t.used_at, t.expires_at, r.pack_filename, r.version, r.pack_sha256,
-            r.gitea_asset_url
+            r.pack_size_bytes, r.gitea_asset_url
      FROM update_download_tokens t
      JOIN update_releases r ON r.id = t.release_id
      WHERE t.token = $1
@@ -274,16 +278,19 @@ async function consumeDownloadToken(token) {
   if (!row) {
     const err = new Error('Invalid download token');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
   if (row.used_at) {
     const err = new Error('Download token already used');
     err.status = 410;
+    err.expose = true;
     throw err;
   }
   if (new Date(row.expires_at).getTime() < Date.now()) {
     const err = new Error('Download token expired');
     err.status = 410;
+    err.expose = true;
     throw err;
   }
 
@@ -322,6 +329,7 @@ async function consumeDownloadToken(token) {
     filename: row.pack_filename,
     version: row.version,
     sha256: row.pack_sha256,
+    sizeBytes: row.pack_size_bytes,
   };
 }
 
@@ -338,12 +346,19 @@ async function registerRelease({
   publish = false,
   giteaAssetUrl = null,
 }) {
+  if (publish && (!packSha256 || !packSizeBytes)) {
+    const err = new Error('Нельзя опубликовать пакет без SHA-256 и размера');
+    err.status = 400;
+    err.expose = true;
+    throw err;
+  }
   const resolvedMinFrom = await resolveReleaseMinFrom({ version, minFrom });
   const { rows } = await db.getQuery()(
     `INSERT INTO update_releases
        (version, min_from, changelog, pack_filename, pack_sha256, pack_size_bytes,
         gitea_asset_url, is_published, published_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $8 THEN NOW() ELSE NULL END)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
+             CASE WHEN $8 THEN NOW() ELSE NULL END)
      ON CONFLICT (version) DO UPDATE SET
        min_from = EXCLUDED.min_from,
        changelog = EXCLUDED.changelog,
@@ -391,12 +406,14 @@ async function resolveLocalPackFile(filename) {
   if (!safe || safe !== filename || !safe.endsWith('.tar.gz')) {
     const err = new Error('Invalid pack filename');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   const filePath = path.join(PACK_DIR, safe);
   if (!fs.existsSync(filePath)) {
     const err = new Error('Pack file not found');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
   return { filePath, filename: safe };

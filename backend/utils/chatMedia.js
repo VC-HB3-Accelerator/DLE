@@ -6,6 +6,7 @@
  */
 
 const { fixUtf8Filename, fixMulterFile } = require('./utf8Filename');
+const { setSafeMediaHeaders } = require('./safeMediaHeaders');
 
 function loadMediaLimits() {
   try {
@@ -226,6 +227,13 @@ function byteaToBuffer(value) {
   return Buffer.from(value);
 }
 
+/** Вложение чата: MIME мог прийти от клиента (сигнатура не распознана) — см. setSafeMediaHeaders */
+function setAttachmentResponseHeaders(res, { mime, filename, size, cacheControl }) {
+  setSafeMediaHeaders(res, { mime, filename: filename || 'attachment' });
+  if (cacheControl) res.setHeader('Cache-Control', cacheControl);
+  if (size != null) res.setHeader('Content-Length', String(size));
+}
+
 function contentTypeForKind(kind) {
   if (kind === ATTACHMENT_KINDS.VIDEO_NOTE || kind === ATTACHMENT_KINDS.VIDEO) return 'video';
   if (kind === ATTACHMENT_KINDS.AUDIO) return 'audio';
@@ -249,8 +257,10 @@ module.exports = {
   attachmentMetasForRows,
   cmsRecordingRedirectUrl,
   byteaToBuffer,
+  setAttachmentResponseHeaders,
   contentTypeForKind,
   detectAttachmentKind,
   sniffMimeFromBuffer,
-  mediaPlaceholder
+  mediaPlaceholder,
+  isMediaTooLarge
 };

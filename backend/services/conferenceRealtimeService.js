@@ -66,6 +66,7 @@ async function assertConferenceMember(conferenceId, userId) {
   if (!Number.isInteger(id) || id <= 0 || !Number.isInteger(uid) || uid <= 0) {
     const err = new Error('Некорректный запрос');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -74,6 +75,7 @@ async function assertConferenceMember(conferenceId, userId) {
   if (!conf) {
     const err = new Error('Конференция не найдена');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
 
@@ -88,6 +90,7 @@ async function assertConferenceMember(conferenceId, userId) {
   if (!rows.length && !isHost && !isContact) {
     const err = new Error('Нет доступа к этой конференции');
     err.status = 403;
+    err.expose = true;
     err.code = 'NOT_PARTICIPANT';
     throw err;
   }
@@ -120,11 +123,13 @@ async function addCoachRule(conferenceId, body, createdBy) {
   if (!text) {
     const err = new Error('Пустая coach-инструкция');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   if (text.length > 4000) {
     const err = new Error('Coach-инструкция слишком длинная');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -155,7 +160,7 @@ async function listTranscript(conferenceId, { includeCoach = false } = {}) {
   const encryptionKey = getEncryptionKey();
   const { rows } = await db.getQuery()(
     `SELECT
-       id, role, created_at,
+       id, role, source, created_at,
        decrypt_text(text_encrypted, $2) AS text,
        CASE WHEN text_translated_encrypted IS NULL OR text_translated_encrypted = '' THEN NULL
             ELSE decrypt_text(text_translated_encrypted, $2) END AS text_translated
@@ -175,7 +180,7 @@ async function listTranscript(conferenceId, { includeCoach = false } = {}) {
   }));
 }
 
-async function appendTranscript(conferenceId, role, text, { translatedText = null } = {}) {
+async function appendTranscript(conferenceId, role, text, { translatedText = null, source = null } = {}) {
   const allowed = new Set([
     'participant',
     'agent',
@@ -187,6 +192,7 @@ async function appendTranscript(conferenceId, role, text, { translatedText = nul
   if (!allowed.has(role)) {
     const err = new Error('Некорректная роль транскрипта');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   const body = String(text || '').trim();
@@ -194,19 +200,22 @@ async function appendTranscript(conferenceId, role, text, { translatedText = nul
 
   const encryptionKey = getEncryptionKey();
   const translated = translatedText ? String(translatedText).trim().slice(0, 8000) : null;
+  const itemSource = source === 'chat' ? 'chat' : null;
   const { rows } = await db.getQuery()(
     `INSERT INTO conference_transcript_items (
-       conference_id, role, text_encrypted, text_translated_encrypted
+       conference_id, role, text_encrypted, text_translated_encrypted, source
      ) VALUES (
        $1, $2, encrypt_text($3, $4),
-       CASE WHEN $5::text IS NULL OR $5::text = '' THEN NULL ELSE encrypt_text($5, $4) END
+       CASE WHEN $5::text IS NULL OR $5::text = '' THEN NULL ELSE encrypt_text($5, $4) END,
+       $6
      )
      RETURNING id, created_at`,
-    [conferenceId, role, body.slice(0, 8000), encryptionKey, translated]
+    [conferenceId, role, body.slice(0, 8000), encryptionKey, translated, itemSource]
   );
   return {
     id: rows[0].id,
     role,
+    source: itemSource,
     text: body.slice(0, 8000),
     text_translated: translated,
     created_at: rows[0].created_at
@@ -283,6 +292,7 @@ async function resolveRealtimeProvider(settings) {
 
   const err = new Error('Нет ключа для голосового агента (qwencloud или openai)');
   err.status = 400;
+  err.expose = true;
   err.code = 'REALTIME_KEY_MISSING';
   throw err;
 }
@@ -404,6 +414,7 @@ async function createRealtimeSession(conferenceId, actorId) {
   if (!['draft', 'scheduled', 'live'].includes(conf.status)) {
     const err = new Error('Конференция не активна');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -414,6 +425,7 @@ async function createRealtimeSession(conferenceId, actorId) {
       'Realtime доступен основному участнику (контакту). Остальные — видео/чат комнаты.'
     );
     err.status = 403;
+    err.expose = true;
     err.code = 'REALTIME_PRIMARY_ONLY';
     throw err;
   }
@@ -422,6 +434,7 @@ async function createRealtimeSession(conferenceId, actorId) {
   if (!settings.enabled) {
     const err = new Error('ИИ-агент конференции выключен в настройках');
     err.status = 400;
+    err.expose = true;
     err.code = 'AGENT_DISABLED';
     throw err;
   }
@@ -443,6 +456,7 @@ async function createRealtimeSession(conferenceId, actorId) {
   if (closedConferences.has(Number(conferenceId))) {
     const err = new Error('Конференция уже завершена');
     err.status = 400;
+    err.expose = true;
     err.code = 'CONFERENCE_ENDED';
     throw err;
   }
@@ -455,6 +469,7 @@ async function createInterpretationSession(conferenceId, actorId) {
   if (!['draft', 'scheduled', 'live'].includes(conf.status)) {
     const err = new Error('Конференция не активна');
     err.status = 400;
+    err.expose = true;
     err.code = 'CONFERENCE_ENDED';
     throw err;
   }
@@ -463,17 +478,20 @@ async function createInterpretationSession(conferenceId, actorId) {
   if (!isHost && !isPrimary) {
     const err = new Error('Синхрон доступен редактору и основному участнику');
     err.status = 403;
+    err.expose = true;
     throw err;
   }
   if (!conf.interpretation_enabled) {
     const err = new Error('Режим лайв-синхрона выключен в настройках конференции');
     err.status = 400;
+    err.expose = true;
     err.code = 'INTERPRETATION_DISABLED';
     throw err;
   }
   if (!getState(conferenceId).interpretationRunning) {
     const err = new Error('Лайв-перевод не запущен');
     err.status = 400;
+    err.expose = true;
     err.code = 'INTERPRETATION_NOT_RUNNING';
     throw err;
   }
@@ -505,6 +523,7 @@ async function startAgent(conferenceId, actorId) {
   if (!settings.enabled) {
     const err = new Error('ИИ-агент конференции выключен в настройках');
     err.status = 400;
+    err.expose = true;
     err.code = 'AGENT_DISABLED';
     throw err;
   }
@@ -541,18 +560,21 @@ async function setInterpretationRunning(conferenceId, running, actorId) {
   if (!isHost && !isPrimary) {
     const err = new Error('Лайв-перевод доступен редактору и основному участнику');
     err.status = 403;
+    err.expose = true;
     err.code = 'INTERPRETATION_PRIMARY_ONLY';
     throw err;
   }
   if (running && !['draft', 'scheduled', 'live'].includes(conf.status)) {
     const err = new Error('Конференция не активна');
     err.status = 400;
+    err.expose = true;
     err.code = 'CONFERENCE_ENDED';
     throw err;
   }
   if (running && !conf.interpretation_enabled) {
     const err = new Error('Лайв-перевод выключен в настройках конференции');
     err.status = 400;
+    err.expose = true;
     err.code = 'INTERPRETATION_DISABLED';
     throw err;
   }
@@ -561,12 +583,14 @@ async function setInterpretationRunning(conferenceId, running, actorId) {
     if (!qwen?.api_key || !qwen?.base_url) {
       const err = new Error('Для лайв-перевода настройте ключ и Base URL Qwen Cloud');
       err.status = 400;
+      err.expose = true;
       err.code = 'QWENCLOUD_INTERPRETATION_NOT_CONFIGURED';
       throw err;
     }
     if (closedConferences.has(Number(conferenceId))) {
       const err = new Error('Конференция уже завершена');
       err.status = 400;
+      err.expose = true;
       err.code = 'CONFERENCE_ENDED';
       throw err;
     }

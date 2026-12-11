@@ -10,8 +10,9 @@
  * GitHub: https://github.com/VC-HB3-Accelerator
  */
 
-import { createRouter, createWebHistory } from 'vue-router';
-import HomeView from '../views/HomeView.vue';
+import { createRouter, createWebHistory, START_LOCATION } from 'vue-router';
+import { ensureRuExtraMessages } from '../locales/index.js';
+const HomeView = () => import('../views/HomeView.vue');
 // Импортируем (пока не созданные) компоненты для подстраниц настроек
 const SettingsAiView = () => import('../views/settings/AiSettingsView.vue');
 const SettingsSecurityView = () => import('../views/settings/SecuritySettingsView.vue');
@@ -19,6 +20,8 @@ const SettingsSecurityView = () => import('../views/settings/SecuritySettingsVie
 import axios from 'axios';
 import { setToStorage } from '../utils/storage.js';
 import { PERMISSIONS } from './permissions.js';
+import { BLOG_FEED_SECTION_SLUGS, LISTINGS_PATH } from '../constants/listingsPath.js';
+import { pageMaxScrollTop, pageScroller, scrollPageTo } from '../utils/pageScroll.js';
 import {
   ensureScreenAccessLoaded,
   canAccessPath,
@@ -40,13 +43,19 @@ const routes = [
     component: HomeView,
   },
   {
-    path: '/blog',
+    path: LISTINGS_PATH,
     name: 'blog',
     component: () => import('../views/BlogView.vue'),
   },
+  // Старый адрес ленты: ссылки внутри сайта и в старых страницах (полную загрузку переадресует nginx)
+  { path: '/blog', redirect: (to) => ({ path: LISTINGS_PATH, query: to.query, hash: to.hash }) },
   {
-    // Не /blog/settings — иначе конфликт со slug статьи «settings»
-    path: '/blog/feed-settings',
+    path: '/blog/:rest(.*)',
+    redirect: (to) => ({ path: `${LISTINGS_PATH}/${to.params.rest}`, query: to.query, hash: to.hash }),
+  },
+  {
+    // Не …/settings — иначе конфликт со slug статьи «settings»
+    path: `${LISTINGS_PATH}/feed-settings`,
     name: 'blog-feed-settings',
     component: () => import('../views/BlogFeedSettingsView.vue'),
     meta: {
@@ -56,19 +65,19 @@ const routes = [
     },
   },
   {
-    path: '/blog/my-subscriptions',
+    path: `${LISTINGS_PATH}/my-subscriptions`,
     name: 'blog-my-subscriptions',
     component: () => import('../views/BlogMySubscriptionsView.vue'),
     meta: { closeFallback: 'blog' },
   },
   {
-    path: '/blog/drafts',
+    path: `${LISTINGS_PATH}/drafts`,
     name: 'blog-drafts',
     component: () => import('../views/BlogDraftsView.vue'),
     meta: { closeFallback: 'blog' },
   },
   {
-    path: '/blog/:slug',
+    path: `${LISTINGS_PATH}/:slug`,
     name: 'blog-article',
     component: () => import('../views/BlogView.vue'),
   },
@@ -128,6 +137,56 @@ const routes = [
         },
       },
       {
+        path: 'security/integrations',
+        name: 'settings-security-integrations',
+        component: () => import('../views/settings/IntegrationsHubView.vue'),
+        meta: {
+          permission: PERMISSIONS.MANAGE_SETTINGS,
+          closeFallback: 'settings-security',
+          permissionFallback: 'settings-security',
+        },
+      },
+      {
+        path: 'security/integrations/api',
+        name: 'settings-security-integrations-api',
+        component: () => import('../views/settings/ApiIntegrationsSettingsView.vue'),
+        meta: {
+          permission: PERMISSIONS.MANAGE_SETTINGS,
+          closeFallback: 'settings-security-integrations',
+          permissionFallback: 'settings-security-integrations',
+        },
+      },
+      {
+        path: 'security/integrations/email',
+        name: 'email-settings',
+        component: () => import('@/views/settings/AI/EmailSettingsView.vue'),
+        meta: {
+          permission: PERMISSIONS.MANAGE_SETTINGS,
+          closeFallback: 'settings-security-integrations',
+          permissionFallback: 'settings-security-integrations',
+        },
+      },
+      {
+        path: 'security/integrations/telegram',
+        name: 'telegram-settings',
+        component: () => import('@/views/settings/AI/TelegramSettingsView.vue'),
+        meta: {
+          permission: PERMISSIONS.MANAGE_SETTINGS,
+          closeFallback: 'settings-security-integrations',
+          permissionFallback: 'settings-security-integrations',
+        },
+      },
+      {
+        path: 'security/integrations/vpn',
+        name: 'vpn-settings',
+        component: () => import('@/views/settings/AI/VpnSettingsView.vue'),
+        meta: {
+          permission: PERMISSIONS.MANAGE_SETTINGS,
+          closeFallback: 'settings-security-integrations',
+          permissionFallback: 'settings-security-integrations',
+        },
+      },
+      {
         path: 'security/roles/messages',
         redirect: { name: 'settings-security-roles', query: { tab: 'messages' } },
       },
@@ -158,11 +217,7 @@ const routes = [
         path: 'updates',
         name: 'settings-updates',
         component: () => import('@/views/settings/UpdatesSettingsView.vue'),
-        meta: {
-          permission: PERMISSIONS.MANAGE_SETTINGS,
-          closeFallback: 'settings-index',
-          permissionFallback: 'settings-index',
-        },
+        meta: { closeFallback: 'settings-index' },
       },
       {
         path: 'telegram',
@@ -176,52 +231,32 @@ const routes = [
         path: 'sidebar',
         name: 'settings-sidebar',
         component: () => import('@/views/settings/SidebarSettingsView.vue'),
-        meta: {
-          permission: PERMISSIONS.MANAGE_SETTINGS,
-          closeFallback: 'settings-index',
-          permissionFallback: 'settings-index',
-        },
+        meta: { closeFallback: 'settings-index' },
         redirect: { name: 'settings-sidebar-text' },
         children: [
           {
             path: 'text',
             name: 'settings-sidebar-text',
             component: () => import('@/views/settings/SidebarTextSettingsTab.vue'),
-            meta: {
-              permission: PERMISSIONS.MANAGE_SETTINGS,
-              closeFallback: 'settings-index',
-              permissionFallback: 'settings-index',
-            },
+            meta: { closeFallback: 'settings-index' },
           },
           {
             path: 'languages',
             name: 'settings-sidebar-languages',
             component: () => import('@/views/settings/SidebarLanguagesSettingsTab.vue'),
-            meta: {
-              permission: PERMISSIONS.MANAGE_SETTINGS,
-              closeFallback: 'settings-index',
-              permissionFallback: 'settings-index',
-            },
+            meta: { closeFallback: 'settings-index' },
           },
           {
             path: 'auth',
             name: 'settings-sidebar-auth',
             component: () => import('@/views/settings/SidebarAuthMethodsSettingsTab.vue'),
-            meta: {
-              permission: PERMISSIONS.MANAGE_SETTINGS,
-              closeFallback: 'settings-index',
-              permissionFallback: 'settings-index',
-            },
+            meta: { closeFallback: 'settings-index' },
           },
           {
             path: 'buttons',
             name: 'settings-sidebar-buttons',
             component: () => import('@/views/settings/SidebarButtonsSettingsTab.vue'),
-            meta: {
-              permission: PERMISSIONS.MANAGE_SETTINGS,
-              closeFallback: 'settings-index',
-              permissionFallback: 'settings-index',
-            },
+            meta: { closeFallback: 'settings-index' },
           },
           {
             path: 'regions',
@@ -287,13 +322,7 @@ const routes = [
   },
   {
     path: '/settings/ai/vpn',
-    name: 'vpn-settings',
-    component: () => import('@/views/settings/AI/VpnSettingsView.vue'),
-    meta: {
-      permission: PERMISSIONS.MANAGE_SETTINGS,
-      closeFallback: 'settings-ai',
-      permissionFallback: 'settings-ai',
-    },
+    redirect: { name: 'vpn-settings' },
   },
   {
     path: '/settings/ai/ollama',
@@ -323,6 +352,46 @@ const routes = [
     path: '/settings/ai/assistant',
     name: 'ai-assistant-settings',
     component: () => import('@/views/settings/AI/AiAssistantSettings.vue'),
+    meta: {
+      permission: PERMISSIONS.MANAGE_SETTINGS,
+      closeFallback: 'settings-ai',
+      permissionFallback: 'settings-ai',
+    },
+  },
+  {
+    path: '/settings/ai/orchestrator',
+    name: 'ai-orchestrator-settings',
+    component: () => import('@/views/settings/AI/AiOrchestratorSettingsView.vue'),
+    meta: {
+      permission: PERMISSIONS.MANAGE_SETTINGS,
+      closeFallback: 'settings-ai',
+      permissionFallback: 'settings-ai',
+    },
+  },
+  {
+    path: '/settings/ai/broadcast-agent',
+    name: 'ai-broadcast-agent-settings',
+    component: () => import('@/views/settings/AI/AiBroadcastAgentSettingsView.vue'),
+    meta: {
+      permission: PERMISSIONS.MANAGE_SETTINGS,
+      closeFallback: 'settings-ai',
+      permissionFallback: 'settings-ai',
+    },
+  },
+  {
+    path: '/settings/ai/conference-agent',
+    name: 'ai-conference-agent-settings',
+    component: () => import('@/views/settings/AI/AiConferenceAgentSettingsView.vue'),
+    meta: {
+      permission: PERMISSIONS.MANAGE_SETTINGS,
+      closeFallback: 'settings-ai',
+      permissionFallback: 'settings-ai',
+    },
+  },
+  {
+    path: '/settings/ai/site-parser',
+    name: 'ai-site-parser-settings',
+    component: () => import('@/views/settings/AI/AiSiteParserSettingsView.vue'),
     meta: {
       permission: PERMISSIONS.MANAGE_SETTINGS,
       closeFallback: 'settings-ai',
@@ -450,6 +519,12 @@ const routes = [
             component: () => import('../views/contacts/ConferenceSettingsView.vue'),
           },
           {
+            path: 'schedule',
+            name: 'contact-conference-schedule',
+            meta: { closeFallback: 'contact-conference' },
+            component: () => import('../views/contacts/VoiceCallScheduleView.vue'),
+          },
+          {
             path: 'create',
             name: 'contact-conference-create',
             meta: { editorOnly: true, closeFallback: 'contact-conference' },
@@ -458,8 +533,7 @@ const routes = [
           {
             path: 'agent',
             name: 'contact-conference-agent',
-            component: () => import('../views/contacts/ConferenceAgentView.vue'),
-            meta: { editorOnly: true, closeFallback: 'contact-conference' },
+            redirect: { name: 'ai-conference-agent-settings' },
           },
           {
             path: 'live/:sessionId',
@@ -484,33 +558,55 @@ const routes = [
     meta: { permission: PERMISSIONS.EDIT_CONTACTS },
     children: [
       {
+        // TZ_CALL_SYSTEM: хаб не отдельный inbox — в «Личные звонки»; ?ids= → календарь
         path: '',
         name: 'hub-conferences',
-        meta: { closeFallback: 'crm' },
-        component: () => import('../views/contacts/ConferenceHubHomeView.vue'),
+        meta: { closeFallback: 'personal-calls' },
+        redirect: (to) => {
+          const ids = String(to.query.ids || '')
+            .split(',')
+            .map((s) => Number(String(s).trim()))
+            .filter((n) => Number.isInteger(n) && n > 0)
+            .slice(0, 3);
+          if (ids.length) {
+            return { name: 'contacts-calls-calendar', query: { ids: ids.join(',') } };
+          }
+          return { name: 'personal-calls' };
+        },
       },
       {
         path: 'schedule',
         name: 'hub-conference-schedule',
-        meta: { closeFallback: 'hub-conferences' },
-        component: () => import('../views/contacts/VoiceCallScheduleView.vue'),
+        meta: { closeFallback: 'personal-calls' },
+        redirect: () => {
+          const id = sessionUserId?.value;
+          if (id != null && id !== '') {
+            return {
+              name: 'contact-conference-schedule',
+              params: { id: String(id) },
+            };
+          }
+          return { name: 'personal-calls' };
+        },
       },
       {
         path: ':sessionId',
         name: 'hub-conference',
-        meta: { closeFallback: 'hub-conferences' },
+        meta: { closeFallback: 'personal-calls' },
         component: () => import('../views/contacts/ConferenceHubSettingsView.vue'),
       },
       {
         path: ':sessionId/agent',
         name: 'hub-conference-agent',
-        component: () => import('../views/contacts/ConferenceAgentView.vue'),
-        meta: { editorOnly: true, closeFallback: 'hub-conferences' },
+        redirect: (to) => ({
+          name: 'ai-conference-agent-settings',
+          query: { from: String(to.params.sessionId || '') },
+        }),
       },
       {
         path: ':sessionId/live',
         name: 'hub-conference-live',
-        meta: { closeFallback: 'hub-conferences' },
+        meta: { closeFallback: 'personal-calls' },
         component: () => import('../views/contacts/ConferenceLiveView.vue'),
       },
     ],
@@ -525,33 +621,34 @@ const routes = [
     path: '/contacts-list/import',
     name: 'contacts-import',
     meta: {
-      anyPermission: [
-        PERMISSIONS.EDIT_CONTACTS,
-        PERMISSIONS.IMPORT_OWN_CONTACTS,
-        PERMISSIONS.EDIT_DOMAIN_CONTACTS,
-      ],
+      permission: PERMISSIONS.EDIT_CONTACTS,
       closeFallback: 'contacts-list',
     },
     component: () => import('../views/contacts/ContactImportView.vue'),
   },
   {
     path: '/contacts-list/parser',
-    component: () => import('../views/contacts/ContactSiteParserLayout.vue'),
-    meta: { permission: PERMISSIONS.EDIT_CONTACTS },
-    children: [
-      {
-        path: '',
-        name: 'contacts-site-parser',
-        meta: { closeFallback: 'contacts-list' },
-        component: () => import('../views/contacts/ContactSiteParserView.vue'),
-      },
-    ],
+    name: 'contacts-site-parser',
+    redirect: (to) => ({
+      name: 'ai-site-parser-settings',
+      query: to.query,
+    }),
+  },
+  {
+    path: '/contacts-list/parser/report',
+    name: 'contacts-parse-propose-report',
+    component: () => import('../views/contacts/ContactParseProposeReportView.vue'),
+    meta: {
+      permission: PERMISSIONS.EDIT_CONTACTS,
+      closeFallback: 'ai-site-parser-settings',
+      permissionFallback: 'contacts-list',
+    },
   },
   {
     path: '/contacts-list/broadcast',
     component: () => import('../views/contacts/BroadcastLayout.vue'),
     meta: {
-      anyPermission: [PERMISSIONS.BROADCAST, PERMISSIONS.BROADCAST_OWN_CONTACTS],
+      permission: PERMISSIONS.BROADCAST,
     },
     children: [
       {
@@ -563,8 +660,10 @@ const routes = [
       {
         path: 'agent',
         name: 'contacts-broadcast-agent',
-        meta: { closeFallback: 'contacts-broadcast' },
-        component: () => import('../views/contacts/BroadcastAgentView.vue'),
+        redirect: (to) => ({
+          name: 'ai-broadcast-agent-settings',
+          query: to.query,
+        }),
       },
       {
         path: 'analytics',
@@ -577,6 +676,12 @@ const routes = [
         name: 'contacts-broadcast-history',
         meta: { closeFallback: 'contacts-broadcast' },
         component: () => import('../views/contacts/BroadcastHistoryView.vue'),
+      },
+      {
+        path: 'history/:id',
+        name: 'contacts-broadcast-campaign',
+        meta: { closeFallback: 'contacts-broadcast-history' },
+        component: () => import('../views/contacts/BroadcastCampaignDetailView.vue'),
       },
     ],
   },
@@ -599,6 +704,12 @@ const routes = [
     meta: { permission: PERMISSIONS.PERSONAL_CALLS, closeFallback: 'crm' },
   },
   {
+    path: '/inbound-calls',
+    name: 'inbound-calls',
+    component: () => import('../views/InboundCallsView.vue'),
+    meta: { requiresAuth: true, editorOnly: true, closeFallback: 'contacts-list' },
+  },
+  {
     path: '/contacts-list/calls/calendar',
     name: 'contacts-calls-calendar',
     component: () => import('../views/contacts/CallsCalendarView.vue'),
@@ -610,23 +721,11 @@ const routes = [
 
   {
     path: '/settings/ai/telegram',
-    name: 'telegram-settings',
-    component: () => import('@/views/settings/AI/TelegramSettingsView.vue'),
-    meta: {
-      permission: PERMISSIONS.MANAGE_SETTINGS,
-      closeFallback: 'settings-ai',
-      permissionFallback: 'settings-ai',
-    },
+    redirect: { name: 'telegram-settings' },
   },
   {
     path: '/settings/ai/email',
-    name: 'email-settings',
-    component: () => import('@/views/settings/AI/EmailSettingsView.vue'),
-    meta: {
-      permission: PERMISSIONS.MANAGE_SETTINGS,
-      closeFallback: 'settings-ai',
-      permissionFallback: 'settings-ai',
-    },
+    redirect: { name: 'email-settings' },
   },
   {
     path: '/content',
@@ -638,6 +737,16 @@ const routes = [
     path: '/content/moderation',
     name: 'content-moderation',
     component: () => import('../views/content/ModerationQueueView.vue'),
+    meta: {
+      permission: PERMISSIONS.MANAGE_LEGAL_DOCS,
+      closeFallback: 'content-list',
+      permissionFallback: 'content-list',
+    },
+  },
+  {
+    path: '/content/traffic',
+    name: 'content-traffic',
+    component: () => import('../views/content/TrafficAnalyticsView.vue'),
     meta: {
       permission: PERMISSIONS.MANAGE_LEGAL_DOCS,
       closeFallback: 'content-list',
@@ -822,6 +931,88 @@ const routes = [
     component: () => import('../views/ManagementView.vue'),
   },
   {
+    path: '/demo/contacts',
+    name: 'demo-contacts',
+    component: () => import('../views/ContactsView.vue'),
+    props: { demoMode: true },
+    meta: { closeFallback: 'management' },
+  },
+  {
+    path: '/demo/tables',
+    name: 'demo-tables',
+    component: () => import('../views/tables/TablesListView.vue'),
+    props: { demoMode: true },
+    meta: { closeFallback: 'management' },
+  },
+  {
+    path: '/demo/vds',
+    name: 'demo-vds',
+    component: () => import('../views/VdsManagementView.vue'),
+    props: { demoMode: true },
+    meta: { closeFallback: 'management' },
+  },
+  {
+    path: '/demo',
+    component: () => import('../views/SettingsView.vue'),
+    children: [
+      {
+        path: 'ai',
+        name: 'demo-ai',
+        component: () => import('../views/settings/AiSettingsView.vue'),
+        props: { demoMode: true },
+        meta: { closeFallback: 'management' },
+      },
+      {
+        path: 'security',
+        name: 'demo-security',
+        component: () => import('../views/settings/SecuritySettingsView.vue'),
+        props: { demoMode: true },
+        meta: { closeFallback: 'management' },
+      },
+      {
+        path: 'sidebar',
+        name: 'demo-sidebar',
+        component: () => import('../views/settings/SidebarSettingsView.vue'),
+        props: { demoMode: true },
+        redirect: { name: 'demo-sidebar-text' },
+        meta: { closeFallback: 'management' },
+        children: [
+          {
+            path: 'text',
+            name: 'demo-sidebar-text',
+            component: () => import('../views/settings/SidebarTextSettingsTab.vue'),
+            props: { demoMode: true },
+          },
+          {
+            path: 'languages',
+            name: 'demo-sidebar-languages',
+            component: () => import('../views/settings/SidebarLanguagesSettingsTab.vue'),
+            props: { demoMode: true },
+          },
+          {
+            path: 'auth',
+            name: 'demo-sidebar-auth',
+            component: () => import('../views/settings/SidebarAuthMethodsSettingsTab.vue'),
+            props: { demoMode: true },
+          },
+          {
+            path: 'buttons',
+            name: 'demo-sidebar-buttons',
+            component: () => import('../views/settings/SidebarButtonsSettingsTab.vue'),
+            props: { demoMode: true },
+          },
+        ],
+      },
+      {
+        path: 'updates',
+        name: 'demo-updates',
+        component: () => import('../views/settings/UpdatesSettingsView.vue'),
+        props: { demoMode: true },
+        meta: { closeFallback: 'management' },
+      },
+    ],
+  },
+  {
     path: '/management/dle',
     name: 'management-dle',
     meta: { closeFallback: 'management' },
@@ -853,61 +1044,37 @@ const routes = [
     path: '/management/add-module',
     name: 'management-add-module',
     component: () => import('../views/smartcontracts/AddModuleFormView.vue'),
-    meta: {
-      permission: PERMISSIONS.GOVERNANCE_PROPOSAL,
-      permissionFallback: 'management-create-proposal',
-      closeFallback: 'management-create-proposal',
-    },
+    meta: { closeFallback: 'management-create-proposal' },
   },
   {
     path: '/management/transfer-tokens',
     name: 'management-transfer-tokens',
     component: () => import('../views/smartcontracts/TransferTokensFormView.vue'),
-    meta: {
-      permission: PERMISSIONS.GOVERNANCE_PROPOSAL,
-      permissionFallback: 'management-create-proposal',
-      closeFallback: 'management-create-proposal',
-    },
+    meta: { closeFallback: 'management-create-proposal' },
   },
   {
     path: '/management/dle-core-op',
     name: 'management-dle-core-op',
     component: () => import('../views/smartcontracts/DleCoreOpFormView.vue'),
-    meta: {
-      permission: PERMISSIONS.GOVERNANCE_PROPOSAL,
-      permissionFallback: 'management-create-proposal',
-      closeFallback: 'management-create-proposal',
-    },
+    meta: { closeFallback: 'management-create-proposal' },
   },
   {
     path: '/management/remove-module',
     name: 'management-remove-module',
     component: () => import('../views/smartcontracts/RemoveModuleFormView.vue'),
-    meta: {
-      permission: PERMISSIONS.GOVERNANCE_PROPOSAL,
-      permissionFallback: 'management-create-proposal',
-      closeFallback: 'management-create-proposal',
-    },
+    meta: { closeFallback: 'management-create-proposal' },
   },
   {
     path: '/management/module-bridge-op',
     name: 'management-module-bridge-op',
     component: () => import('../views/smartcontracts/ModuleBridgeOpFormView.vue'),
-    meta: {
-      permission: PERMISSIONS.GOVERNANCE_PROPOSAL,
-      permissionFallback: 'management-create-proposal',
-      closeFallback: 'management-create-proposal',
-    },
+    meta: { closeFallback: 'management-create-proposal' },
   },
   {
     path: '/management/treasury-bridge-op',
     name: 'management-treasury-bridge-op',
     component: () => import('../views/smartcontracts/TreasuryBridgeOpFormView.vue'),
-    meta: {
-      permission: PERMISSIONS.GOVERNANCE_PROPOSAL,
-      permissionFallback: 'management-create-proposal',
-      closeFallback: 'management-create-proposal',
-    },
+    meta: { closeFallback: 'management-create-proposal' },
   },
   {
     path: '/management/modules',
@@ -970,6 +1137,11 @@ const routes = [
     component: () => import('../views/ConferenceJoinView.vue'),
   },
   {
+    path: '/login-link',
+    name: 'login-link',
+    component: () => import('../views/LoginLinkView.vue'),
+  },
+  {
     path: '/groups',
     name: 'groups',
     meta: { closeFallback: 'crm' },
@@ -977,9 +1149,98 @@ const routes = [
   },
 ];
 
+const SCROLL_RESTORE_TIMEOUT_MS = 2500;
+/** Тот же адрес, но другой экран: страница списка, форма карточки лизинга (&add=1) — сверху */
+const SCREEN_QUERY_KEYS = ['page', 'add'];
+
+/** «Назад» в асинхронную ленту: ждём, пока страница дорастёт до сохранённой позиции. */
+function waitForScrollHeight(top) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const check = () => {
+      if (pageMaxScrollTop() >= top || Date.now() - started > SCROLL_RESTORE_TIMEOUT_MS) resolve();
+      else requestAnimationFrame(check);
+    };
+    check();
+  });
+}
+
+/** Прокрутка .main-content по записям истории (окно роутер запоминает сам) */
+const mainScrollTops = new Map();
+let currentHistoryPosition = null;
+
+/**
+ * Новая страница — сверху; «Назад» / «Вперёд» — где был; смена фильтров на том же адресе — без сброса.
+ * Исключения: meta.keepScroll у маршрута; router.push({ …, state: { resetScroll: true } }) — сверху на том же адресе.
+ */
 const router = createRouter({
   history: createWebHistory(),
   routes,
+  scrollBehavior(to, from, savedPosition) {
+    if (savedPosition) {
+      const inMain = Boolean(pageScroller());
+      const top = inMain ? mainScrollTops.get(window.history.state?.position) || 0 : savedPosition.top || 0;
+      return waitForScrollHeight(top).then(() => {
+        if (!pageScroller()) return savedPosition;
+        scrollPageTo(top);
+        return false;
+      });
+    }
+    if (to.hash && pageScroller()) {
+      document.querySelector(to.hash)?.scrollIntoView();
+      return false;
+    }
+    if (to.hash) return { el: to.hash };
+    if (to.meta.keepScroll) return false;
+    const sameScreen = to.path === from.path
+      && !window.history.state?.resetScroll
+      && SCREEN_QUERY_KEYS.every((k) => to.query[k] === from.query[k]);
+    if (sameScreen) return false;
+    scrollPageTo(0);
+    return { top: 0 };
+  },
+});
+
+router.beforeEach(() => {
+  const el = pageScroller();
+  if (el && currentHistoryPosition != null) mainScrollTops.set(currentHistoryPosition, el.scrollTop);
+});
+
+router.afterEach(() => {
+  currentHistoryPosition = window.history.state?.position ?? null;
+});
+
+/** Обходятся основной частью переводов ru — на первом заходе служебную не ждём (LOCALE_SPLIT в vite.config.js) */
+const CORE_LOCALE_ROUTES = new Set([
+  'home',
+  'blog',
+  'blog-article',
+  'storefront',
+  'store-section',
+  'store-product',
+  'content-published',
+  'content-published-slug',
+]);
+
+/** Карточка /contacts/:id/* без hard permission — не держим белый экран на API прав (как CORE). */
+function isSoftOpenContactPath(to) {
+  if (!String(to.path || '').startsWith('/contacts/')) return false;
+  return !to.matched.some(
+    (r) => r.meta?.permission || r.meta?.anyPermission || r.meta?.requiresAuth || r.meta?.editorOnly
+  );
+}
+
+function isSoftOpenRoute(to) {
+  return CORE_LOCALE_ROUTES.has(to.name) || isSoftOpenContactPath(to);
+}
+
+router.beforeEach(async (to, from) => {
+  if (from === START_LOCATION && isSoftOpenRoute(to)) {
+    // Не блокируем первый кадр; служебные ru догрузятся в фоне
+    ensureRuExtraMessages().catch(() => {});
+    return;
+  }
+  await ensureRuExtraMessages().catch(() => {});
 });
 
 function isOwnContactScreen(to, meOverride) {
@@ -994,15 +1255,13 @@ function isOwnContactScreen(to, meOverride) {
     to.name === 'contact-orders' ||
     to.name === 'contact-cart' ||
     to.name === 'contact-conference' ||
+    to.name === 'contact-conference-schedule' ||
     to.name === 'contact-conference-live'
   );
 }
 
-/** Главная `/` — только для гостя; вошедший → своя карточка. */
-function ownContactDetailsRoute(rawId) {
-  const id = Number(rawId);
-  if (!Number.isInteger(id) || id <= 0) return null;
-  return { name: 'contact-details', params: { id: String(id) } };
+async function syncAccessRoles(role) {
+  await Promise.all([syncScreenAccessRole(role), syncActionAccessRole(role)]);
 }
 
 // console.log('router/index.js: Router created');
@@ -1013,20 +1272,37 @@ router.beforeEach(async (to, from, next) => {
     return next({ name: 'home' });
   }
 
+  const feedSectionSlug = String(to.params?.slug || '');
+  if (to.name === 'blog-article' && BLOG_FEED_SECTION_SLUGS.has(feedSectionSlug)) {
+    return next({
+      name: 'blog',
+      query: { ...to.query, section: feedSectionSlug },
+      hash: to.hash,
+      replace: true,
+    });
+  }
+
   const requiredPermission = to.meta?.permission;
   const anyPermission = Array.isArray(to.meta?.anyPermission) ? to.meta.anyPermission : null;
   const requiresAuth = to.meta?.requiresAuth;
   const editorOnly = to.matched.some((r) => r.meta?.editorOnly);
 
-  try {
-    // Вошедший на `/` → личный чат/карточка (сайдбар «Чат» ведёт туда же)
-    if (to.name === 'home') {
-      const dest = ownContactDetailsRoute(sessionUserId?.value);
-      if (dest) return next(dest);
-    }
+  // Публичные + карточка контакта без hard permission: права в фоне, экран сразу.
+  // Закрытые экраны (permission / auth / conference) по-прежнему ждут API.
+  if (
+    isSoftOpenRoute(to) &&
+    !requiredPermission &&
+    !anyPermission &&
+    !requiresAuth &&
+    !editorOnly
+  ) {
+    ensureScreenAccessLoaded().catch(() => {});
+    ensureActionAccessLoaded().catch(() => {});
+    return next();
+  }
 
-    await ensureScreenAccessLoaded();
-    await ensureActionAccessLoaded();
+  try {
+    await Promise.all([ensureScreenAccessLoaded(), ensureActionAccessLoaded()]);
     // Маршруты с permission (admin-chat и т.п.) сначала синхронизируют роль ниже —
     // иначе устаревший кэш матрицы режет /admin-chat/:id до syncScreenAccessRole.
     if (
@@ -1052,8 +1328,7 @@ router.beforeEach(async (to, from, next) => {
         if (response.data?.authenticated && response.data.userAccessLevel) {
           const role = response.data.userAccessLevel.level;
           if (role === 'readonly' || role === 'editor' || role === 'user') {
-            await syncScreenAccessRole(role);
-            await syncActionAccessRole(role);
+            await syncAccessRoles(role);
           }
         }
       } else if (sessionUserId?.value) {
@@ -1063,8 +1338,7 @@ router.beforeEach(async (to, from, next) => {
           if (response.data?.authenticated && response.data.userAccessLevel) {
             const role = response.data.userAccessLevel.level;
             if (role === 'readonly' || role === 'editor' || role === 'user') {
-              await syncScreenAccessRole(role);
-              await syncActionAccessRole(role);
+              await syncAccessRoles(role);
             }
           }
         } catch (_) {
@@ -1093,9 +1367,7 @@ router.beforeEach(async (to, from, next) => {
       userRole = 'editor';
     }
 
-    const screenRole = userRole;
-    await syncScreenAccessRole(screenRole);
-    await syncActionAccessRole(userRole);
+    await syncAccessRoles(userRole);
 
     if (!canAccessPath(to.path)) {
       if (isOwnContactScreen(to, authData.userId ?? sessionUserId?.value)) {

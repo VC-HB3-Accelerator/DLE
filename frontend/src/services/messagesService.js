@@ -130,8 +130,8 @@ export default {
     autoPrepare = true,
     aiPersonalize = false,
     scheduleDays = [1, 2, 3, 4, 5],
-    scheduleHourStart = 10,
-    scheduleHourEnd = 18,
+    scheduleHourStart = 0,
+    scheduleHourEnd = 0,
     scheduleTimezone = 'Europe/Moscow',
     channels = ['web', 'email', 'telegram']
   }) {
@@ -148,6 +148,7 @@ export default {
     formData.append('auto_prepare', autoPrepare ? 'true' : 'false');
     formData.append('ai_personalize', aiPersonalize ? 'true' : 'false');
     formData.append('schedule_days', JSON.stringify(scheduleDays));
+    // start === end → круглосуточно в выбранные дни (см. isWithinSchedule)
     formData.append('schedule_hour_start', String(scheduleHourStart));
     formData.append('schedule_hour_end', String(scheduleHourEnd));
     formData.append('schedule_timezone', scheduleTimezone);
@@ -186,11 +187,21 @@ export default {
     });
     return data;
   },
-  async saveBroadcastDraft(campaignId, userId, { subject, body }) {
-    const { data } = await api.put(`/messages/broadcast/campaigns/${campaignId}/drafts/${userId}`, {
-      subject,
-      body
-    }, {
+  async saveBroadcastDraft(campaignId, userId, {
+    subject,
+    body,
+    greeting,
+    message,
+    signature,
+    legalFooter
+  }) {
+    const payload = { subject };
+    if (body !== undefined) payload.body = body;
+    if (greeting !== undefined) payload.greeting = greeting;
+    if (message !== undefined) payload.message = message;
+    if (signature !== undefined) payload.signature = signature;
+    if (legalFooter !== undefined) payload.legal_footer = legalFooter;
+    const { data } = await api.put(`/messages/broadcast/campaigns/${campaignId}/drafts/${userId}`, payload, {
       withCredentials: true
     });
     return data;
@@ -235,6 +246,27 @@ export default {
       subject,
       greeting,
       body,
+      signature,
+      legal_footer: legalFooter
+    }, {
+      withCredentials: true
+    });
+    return data;
+  },
+  /** HTML-превью шаблона рассылки (без LLM) — тот же compose, что уходит в SMTP. */
+  async previewBroadcastHtml({
+    subject = '',
+    greeting = '',
+    body = '',
+    message = '',
+    signature = '',
+    legalFooter = ''
+  }) {
+    const { data } = await api.post('/messages/broadcast/preview-html', {
+      subject,
+      greeting,
+      body: body || message,
+      message: message || body,
       signature,
       legal_footer: legalFooter
     }, {
@@ -315,8 +347,26 @@ export default {
     });
     return data;
   },
-  async getBroadcastAnalytics() {
+  async getBroadcastHistoryIds({ dateFrom = '', dateTo = '' } = {}) {
+    const params = { idsOnly: 1 };
+    if (dateFrom) params.dateFrom = dateFrom;
+    if (dateTo) params.dateTo = dateTo;
+    const { data } = await api.get('/messages/broadcast/history', {
+      params,
+      withCredentials: true
+    });
+    return data;
+  },
+  async getBroadcastAnalytics({ ids = '', campaignIds = '' } = {}) {
+    const params = {};
+    const campaignRaw = Array.isArray(campaignIds)
+      ? campaignIds.join(',')
+      : String(campaignIds || '').trim();
+    const recipRaw = Array.isArray(ids) ? ids.join(',') : String(ids || '').trim();
+    if (campaignRaw) params.campaignIds = campaignRaw;
+    else if (recipRaw) params.ids = recipRaw;
     const { data } = await api.get('/messages/broadcast/analytics', {
+      params,
       withCredentials: true
     });
     return data;
@@ -467,6 +517,11 @@ export async function deleteMessageHistory(userId) {
   return data;
 }
 
+export async function hideMessageForMe(messageId) {
+  const { data } = await api.post(`/messages/${messageId}/hide-for-me`, {}, { withCredentials: true });
+  return data;
+}
+
 // Новые функции для приватных сообщений
 export async function getPrivateConversations() {
   const { data } = await api.get('/messages/private/conversations');
@@ -498,6 +553,26 @@ export async function sendPrivateMessage({ recipientId, content, attachments = [
 // Функции для работы с уведомлениями
 export async function getPrivateUnreadCount() {
   const { data } = await api.get('/messages/private/unread-count');
+  return data;
+}
+
+/** { public, private, total } — входящие public + admin_chat. */
+export async function getInboxUnreadCount() {
+  const { data } = await api.get('/messages/inbox/unread-count');
+  return data;
+}
+
+/** peerId — чужая карточка; null — своя (все входящие public). */
+export async function markInboxPublicRead(peerId = null) {
+  const { data } = await api.post('/messages/inbox/mark-public-read', peerId ? { peerId } : {});
+  return data;
+}
+
+/** scope: 'me' — скрыть у себя; 'all' — удалить у обоих (только начавший переписку). */
+export async function deletePrivateConversation(conversationId, scope = 'me') {
+  const { data } = await api.delete(`/messages/private/${conversationId}`, {
+    params: { scope }
+  });
   return data;
 }
 

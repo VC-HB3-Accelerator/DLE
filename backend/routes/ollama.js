@@ -15,6 +15,8 @@ const router = express.Router();
 const axios = require('axios');
 const logger = require('../utils/logger');
 const { requireAuth } = require('../middleware/auth');
+const { requirePermission } = require('../middleware/permissions');
+const { PERMISSIONS } = require('../shared/permissions');
 const ollamaConfig = require('../services/ollamaConfig');
 const ollamaMemoryService = require('../services/ollamaMemoryService');
 
@@ -96,7 +98,7 @@ router.get('/models', requireAuth, async (req, res) => {
 });
 
 // Установка модели
-router.post('/install', requireAuth, async (req, res) => {
+router.post('/install', requireAuth, requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
   const { model } = req.body;
   const modelName = String(model || '').trim();
 
@@ -146,11 +148,11 @@ router.get('/memory/loaded', requireAuth, async (req, res) => {
     res.json({ success: true, loaded, preloadModel: preloadModel || null });
   } catch (error) {
     logger.error('Error getting loaded Ollama models:', error);
-    res.status(500).json({ success: false, error: error.message });
+    res.status(500).json({ success: false, error: 'Ошибка получения загруженных моделей' });
   }
 });
 
-router.post('/memory/load', requireAuth, async (req, res) => {
+router.post('/memory/load', requireAuth, requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
   try {
     const model = ollamaMemoryService.validateModelName(req.body?.model);
     const userId = req.session?.userId || null;
@@ -160,11 +162,11 @@ router.post('/memory/load', requireAuth, async (req, res) => {
     res.json({ success: true, ...result, loaded, preloadModel });
   } catch (error) {
     logger.error('Error loading Ollama model into memory:', error);
-    res.status(500).json({ success: false, error: error.message });
+    res.status(500).json({ success: false, error: 'Ошибка загрузки модели в память' });
   }
 });
 
-router.post('/memory/unload', requireAuth, async (req, res) => {
+router.post('/memory/unload', requireAuth, requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
   try {
     const model = ollamaMemoryService.validateModelName(req.body?.model);
     const result = await ollamaMemoryService.unloadModelFromMemory(model);
@@ -172,29 +174,29 @@ router.post('/memory/unload', requireAuth, async (req, res) => {
     res.json({ success: true, ...result, loaded });
   } catch (error) {
     logger.error('Error unloading Ollama model from memory:', error);
-    res.status(500).json({ success: false, error: error.message });
+    res.status(500).json({ success: false, error: 'Ошибка выгрузки модели из памяти' });
   }
 });
 
-router.post('/memory/unload-all', requireAuth, async (req, res) => {
+router.post('/memory/unload-all', requireAuth, requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
   try {
     const { results, loaded } = await ollamaMemoryService.unloadAllFromMemory();
     res.json({ success: true, results, loaded });
   } catch (error) {
     logger.error('Error unloading all Ollama models:', error);
-    res.status(500).json({ success: false, error: error.message });
+    res.status(500).json({ success: false, error: 'Ошибка выгрузки моделей из памяти' });
   }
 });
 
 // Удаление модели
-router.delete('/models/:modelName', requireAuth, async (req, res) => {
+router.delete('/models/:modelName', requireAuth, requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
   let decodedName;
   try {
     decodedName = ollamaMemoryService.validateModelName(
       decodeURIComponent(req.params.modelName || '')
     );
-  } catch (error) {
-    return res.status(400).json({ error: error.message });
+  } catch {
+    return res.status(400).json({ error: 'Invalid model name' });
   }
 
   try {
@@ -221,7 +223,7 @@ router.delete('/models/:modelName', requireAuth, async (req, res) => {
     res.json({ success: true, message: `Model ${decodedName} removed successfully` });
   } catch (error) {
     logger.error(`Error removing model ${decodedName}:`, error);
-    res.status(500).json({ error: `Failed to remove model: ${error.message}` });
+    res.status(500).json({ error: 'Failed to remove model' });
   }
 });
 
@@ -232,8 +234,8 @@ router.get('/models/:modelName', requireAuth, async (req, res) => {
     decodedName = ollamaMemoryService.validateModelName(
       decodeURIComponent(req.params.modelName || '')
     );
-  } catch (error) {
-    return res.status(400).json({ error: error.message });
+  } catch {
+    return res.status(400).json({ error: 'Invalid model name' });
   }
 
   try {

@@ -14,8 +14,7 @@ const {
   prepareImportIdentities,
   buildParasiteHostSet,
   rankWebsitesForImport,
-  websiteHostname,
-  collectCorpAuthDomains
+  websiteHostname
 } = require('../utils/contactImportMulti');
 const { createLivenessCache } = require('../utils/contactImportWebsiteLiveness');
 const identityService = require('./identity-service');
@@ -67,101 +66,17 @@ async function isCancelRequested(jobId) {
 
 function parseJobPayload(raw) {
   if (Array.isArray(raw)) {
-    return { contacts: raw, addCorpAuthDomains: false, collectedDomains: [] };
+    return { contacts: raw };
   }
   if (raw && Array.isArray(raw.contacts)) {
-    return {
-      contacts: raw.contacts,
-      addCorpAuthDomains: Boolean(raw.addCorpAuthDomains),
-      collectedDomains: Array.isArray(raw.collectedDomains)
-        ? raw.collectedDomains.map((d) => String(d || '').trim().toLowerCase()).filter(Boolean)
-        : []
-    };
+    return { contacts: raw.contacts };
   }
-  return { contacts: [], addCorpAuthDomains: false, collectedDomains: [] };
-}
-
-async function persistCollectedDomains(jobId, domainSet) {
-  const domains = [...(domainSet || [])];
-  await db.getQuery()(
-    `UPDATE contact_import_jobs
-     SET payload = CASE
-       WHEN jsonb_typeof(payload) = 'object' AND (payload ? 'contacts')
-       THEN jsonb_set(payload, '{collectedDomains}', $2::jsonb, true)
-       ELSE payload
-     END
-     WHERE id = $1`,
-    [jobId, JSON.stringify(domains)]
-  );
-}
-
-async function recaptureCorpDomains(contacts, untilIndex, rowCtx) {
-  if (!untilIndex || untilIndex <= 0 || !Array.isArray(contacts)) return;
-  const parasiteHosts = rowCtx.parasiteHosts instanceof Set ? rowCtx.parasiteHosts : new Set();
-  for (let i = 0; i < untilIndex && i < contacts.length; i += 1) {
-    const prepared = prepareImportIdentities(contacts[i], identityService);
-    let websites = prepared.websites || [];
-    if (websites.length && rowCtx.liveness) {
-      websites = await rowCtx.liveness.filterAliveUrls(websites);
-    }
-    websites = rankWebsitesForImport(websites, {
-      emails: prepared.emails,
-      parasiteHosts
-    });
-    for (const domain of collectCorpAuthDomains({
-      emails: prepared.emails,
-      websites,
-      parasiteHosts
-    })) {
-      rowCtx.collectCorpDomains.add(domain);
-    }
-  }
-}
-
-async function upsertCollectedAuthDomains({ addCorpAuthDomains, rowCtx, requestedBy, errors }) {
-  if (!addCorpAuthDomains || !rowCtx?.isPlatformEditor) return null;
-  const list = errors || [];
-  try {
-    const authDomainRulesService = require('./authDomainRulesService');
-    const collected = [...(rowCtx.collectCorpDomains || [])];
-    const authDomainsResult = await authDomainRulesService.upsertDomainRulesFromImport(
-      collected,
-      requestedBy
-    );
-    if (authDomainsResult.added > 0) {
-      await authDomainRulesService.recheckRolesAfterChange().catch((recheckErr) => {
-        logger.warn('[ContactImportJob] auth domain recheck:', recheckErr.message);
-      });
-    }
-    list.unshift({
-      kind: 'auth_domains',
-      partial: true,
-      added: authDomainsResult.added,
-      skipped: authDomainsResult.skipped,
-      domains: authDomainsResult.values,
-      warning: authDomainsResult.added
-        ? `В правила входа добавлено доменов: ${authDomainsResult.added}`
-        : 'Новых корп. доменов в правила входа не добавлено (уже есть или в файле нет рабочих сайтов/email)'
-    });
-    return authDomainsResult;
-  } catch (authErr) {
-    logger.warn('[ContactImportJob] auth domains upsert:', authErr.message);
-    list.unshift({
-      kind: 'auth_domains',
-      partial: true,
-      added: 0,
-      skipped: 0,
-      domains: [],
-      warning: `Не удалось добавить корп. домены в правила входа: ${authErr.message}`
-    });
-    return null;
-  }
+  return { contacts: [] };
 }
 
 function mapJobRow(row) {
   if (!row) return null;
-    const errors = Array.isArray(row.errors) ? row.errors : [];
-  const authDomains = errors.find((item) => item && item.kind === 'auth_domains') || null;
+  const errors = Array.isArray(row.errors) ? row.errors : [];
   return {
     id: row.id,
     status: row.status,
@@ -172,7 +87,6 @@ function mapJobRow(row) {
     updated: Number(row.updated) || 0,
     errorsTotal: Number(row.errors_total) || 0,
     errors: errors.filter((item) => item && item.kind !== 'auth_domains'),
-    authDomains,
     error_summary: row.error_summary || null,
     created_at: row.created_at,
     started_at: row.started_at,
@@ -247,15 +161,17 @@ async function resolveRequestedBy(requestedBy) {
   return null;
 }
 
-async function createJob({ contacts, requestedBy = null, addCorpAuthDomains = false }) {
+async function createJob({ contacts, requestedBy = null }) {
   if (!Array.isArray(contacts)) {
     const err = new Error('Ожидается массив контактов');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   if (!contacts.length) {
     const err = new Error('Список контактов пуст');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   if (contacts.length > MAX_CONTACTS_PER_JOB) {
@@ -263,6 +179,7 @@ async function createJob({ contacts, requestedBy = null, addCorpAuthDomains = fa
       `Слишком много строк за раз (макс. ${MAX_CONTACTS_PER_JOB}). Разбейте файл на части.`
     );
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -274,10 +191,7 @@ async function createJob({ contacts, requestedBy = null, addCorpAuthDomains = fa
      ) VALUES ('pending', $1, $2, $3::jsonb)
      RETURNING id, status, requested_by, total, processed, added, updated,
                errors_total, errors, error_summary, created_at, started_at, finished_at`,
-    [safeRequestedBy, contacts.length, JSON.stringify({
-      contacts,
-      addCorpAuthDomains: Boolean(addCorpAuthDomains)
-    })]
+    [safeRequestedBy, contacts.length, JSON.stringify({ contacts })]
   );
   return mapJobRow(rows[0]);
 }
@@ -320,16 +234,6 @@ async function processOneContact(c, encryptionKey, ctx = {}) {
 
   websites = rankWebsitesForImport(websites, { emails, parasiteHosts });
 
-  if (ctx.collectCorpDomains instanceof Set) {
-    for (const domain of collectCorpAuthDomains({
-      emails,
-      websites,
-      parasiteHosts
-    })) {
-      ctx.collectCorpDomains.add(domain);
-    }
-  }
-
   if (!emails.length && !phones.length && !websites.length && !telegram && !wallet) {
     throw new Error(
       siteWarnings[0]
@@ -341,29 +245,9 @@ async function processOneContact(c, encryptionKey, ctx = {}) {
   const dbq = db.getQuery();
 
   let userId = null;
-  let foundUser = null;
-  for (const email of emails) {
-    foundUser = await identityService.findUserIdByIdentity('email', email);
-    if (foundUser) break;
-  }
-  if (!foundUser) {
-    for (const phone of phones) {
-      foundUser = await identityService.findUserIdByIdentity('phone', phone);
-      if (foundUser) break;
-    }
-  }
-  if (!foundUser) {
-    for (const site of websites) {
-      foundUser = await identityService.findUserIdByIdentity('website', site);
-      if (foundUser) break;
-    }
-  }
-  if (!foundUser && telegram) {
-    foundUser = await identityService.findUserIdByIdentity('telegram', telegram);
-  }
-  if (!foundUser && wallet) {
-    foundUser = await identityService.findUserIdByIdentity('wallet', wallet);
-  }
+  // Существующий контакт — только по основной почте = первая почта строки (TZ_CONTACTS_ACCESS_AND_MESSAGING §5):
+  // общий сайт группы, номер колл-центра, неосновная почта разные компании не склеивают.
+  const foundUser = emails.length ? await identityService.findUserIdByPrimaryEmail(emails[0]) : null;
 
   let added = 0;
   let updated = 0;
@@ -401,9 +285,17 @@ async function processOneContact(c, encryptionKey, ctx = {}) {
 
   if (ctx.isPlatformEditor) {
     if (importComment) {
-      await userContactFilesService.updateContactExtras(userId, {
-        comment: importComment
-      }, encryptionKey);
+      // Существующий контакт: дописать в конец, если такого текста ещё нет; старый не стирать
+      let comment = importComment;
+      if (!createdUserId) {
+        const extras = (await userContactFilesService.getContactExtrasMapForUserIds([userId], encryptionKey))[userId];
+        const current = String(extras?.comment || '').trim();
+        if (current.includes(importComment.trim())) comment = null;
+        else if (current) comment = `${current}\n${importComment.trim()}`;
+      }
+      if (comment) {
+        await userContactFilesService.updateContactExtras(userId, { comment }, encryptionKey);
+      }
     }
   } else if (ctx.importedBy && (displayName || importComment)) {
     const personalPayload = {};
@@ -544,7 +436,7 @@ async function runJob(jobId) {
     return getJob(jobId);
   }
 
-  const { contacts, addCorpAuthDomains, collectedDomains } = parseJobPayload(job.payload);
+  const { contacts } = parseJobPayload(job.payload);
   if (!contacts.length) {
     await updateJob(jobId, {
       status: 'failed',
@@ -591,7 +483,6 @@ async function runJob(jobId) {
     importedBy: job.requested_by,
     jobId: job.id,
     isPlatformEditor: false,
-    collectCorpDomains: new Set(collectedDomains),
   };
   try {
     const accessResolver = require('./accessResolverService');
@@ -603,34 +494,23 @@ async function runJob(jobId) {
     logger.warn('[ContactImportJob] resolve importer access:', e.message);
   }
 
-  if (startIndex > 0 && rowCtx.collectCorpDomains.size === 0) {
-    await recaptureCorpDomains(contacts, startIndex, rowCtx);
-  }
-
   const persistProgress = async (processed) => {
     await updateJob(jobId, {
       processed,
       added,
       updated,
-      errors_total: errors.filter((item) => item && item.kind !== 'auth_domains').length,
+      errors_total: errors.length,
       errors: errors.slice(0, ERRORS_CAP)
     });
-    await persistCollectedDomains(jobId, rowCtx.collectCorpDomains);
   };
 
-  const finishAuthAndStore = async ({ status, processed, error_summary, clearPayload }) => {
-    await upsertCollectedAuthDomains({
-      addCorpAuthDomains,
-      rowCtx,
-      requestedBy: job.requested_by,
-      errors
-    });
+  const finishAndStore = async ({ status, processed, error_summary, clearPayload }) => {
     await updateJob(jobId, {
       status,
       processed,
       added,
       updated,
-      errors_total: errors.filter((item) => item && item.kind !== 'auth_domains').length,
+      errors_total: errors.length,
       errors: errors.slice(0, ERRORS_CAP),
       error_summary: error_summary || null,
       finished_at: new Date().toISOString(),
@@ -643,7 +523,7 @@ async function runJob(jobId) {
   try {
     for (let i = startIndex; i < contacts.length; i += 1) {
       if (await isCancelRequested(jobId)) {
-        await finishAuthAndStore({
+        await finishAndStore({
           status: 'cancelled',
           processed: i,
           error_summary: 'Остановлено пользователем',
@@ -682,7 +562,7 @@ async function runJob(jobId) {
       }
     }
 
-    await finishAuthAndStore({
+    await finishAndStore({
       status: 'done',
       processed: contacts.length,
       clearPayload: true
@@ -694,8 +574,7 @@ async function runJob(jobId) {
   } catch (fatal) {
     logger.error(`[ContactImportJob] aborted id=${jobId}:`, fatal);
     try {
-      await persistCollectedDomains(jobId, rowCtx.collectCorpDomains);
-      await finishAuthAndStore({
+      await finishAndStore({
         status: 'failed',
         processed: processedAt,
         error_summary: fatal.message || String(fatal),
@@ -728,8 +607,8 @@ function enqueueJob(jobId) {
   return run;
 }
 
-async function startImportJob({ contacts, requestedBy = null, addCorpAuthDomains = false }) {
-  const job = await createJob({ contacts, requestedBy, addCorpAuthDomains });
+async function startImportJob({ contacts, requestedBy = null }) {
+  const job = await createJob({ contacts, requestedBy });
   enqueueJob(job.id).catch((error) => {
     logger.error(`[ContactImportJob] worker failed id=${job.id}:`, error);
     updateJob(job.id, {

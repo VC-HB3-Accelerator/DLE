@@ -17,7 +17,8 @@ import { useProposalValidation } from './useProposalValidation';
 import { voteForProposal, executeProposal as executeProposalUtil, cancelProposal as cancelProposalUtil, checkTokenBalance, switchToVotingNetwork, messageForVoteRevert, messageForProposalRevert } from '@/utils/dle-contract';
 import api from '@/api/axios';
 import { i18n } from '@/locales/index.js';
-import { usePermissions } from './usePermissions';
+import { ensureWalletSession } from '@/utils/walletSession';
+import { normalizePublicDle } from '@/utils/publicDle';
 
 const t = (key, params) => i18n.global.t(key, params);
 
@@ -115,7 +116,34 @@ export function useProposals(dleAddress, isAuthenticated, userAddress, selectedC
     validationStats,
     isValidating
   } = useProposalValidation();
-  const { canGovern } = usePermissions();
+  const connectedHolder = async (
+    contractAddress = dleAddress.value,
+    chainId = unref(selectedChainId)
+  ) => {
+    const authenticated = await ensureWalletSession(isAuthenticated);
+    if (!authenticated) {
+      throw new Error(t('smartcontracts.createProposal.authRequiredHint'));
+    }
+    const accounts = await window.ethereum?.request({ method: 'eth_accounts' });
+    const wallet = accounts?.[0] || unref(userAddress);
+    if (!wallet) {
+      throw new Error(t('smartcontracts.proposals.composableErrors.metamaskNotFound'));
+    }
+    if (Number.isFinite(Number(chainId)) && Number(chainId) > 0) {
+      const switched = await switchToVotingNetwork(Number(chainId));
+      if (!switched) {
+        throw new Error(t('smartcontracts.proposals.composableErrors.networkSwitchFailed', {
+          networkName: String(chainId),
+          chainId: Number(chainId),
+        }));
+      }
+    }
+    const balanceCheck = await checkTokenBalance(contractAddress, wallet);
+    if (!balanceCheck.hasTokens) {
+      throw new Error(t('smartcontracts.proposals.composableErrors.noTokensForVoting'));
+    }
+    return wallet;
+  };
 
   const loadProposals = async () => {
     try {
@@ -137,7 +165,7 @@ export function useProposals(dleAddress, isAuthenticated, userAddress, selectedC
           console.error('Не удалось получить список DLE');
           return;
         }
-        allDles = dleResponse.data.data || [];
+        allDles = (dleResponse.data.data || []).map(normalizePublicDle);
       }
 
       console.log(`[Proposals] Найдено DLE: ${allDles.length}`, allDles);
@@ -394,9 +422,7 @@ export function useProposals(dleAddress, isAuthenticated, userAddress, selectedC
   const voteOnProposal = async (proposalId, support) => {
     try {
       isVoting.value = true;
-      if (!canGovern.value) {
-        throw new Error(t('smartcontracts.proposals.tokenHolderVoteHint'));
-      }
+      const wallet = await connectedHolder();
       
       // Проверяем наличие MetaMask
       if (!window.ethereum) {
@@ -445,19 +471,7 @@ export function useProposals(dleAddress, isAuthenticated, userAddress, selectedC
         throw new Error(t('smartcontracts.proposals.composableErrors.votingDeadlineExpired'));
       }
       
-      // Проверяем баланс токенов пользователя
-      console.log('💰 [DEBUG] Проверяем баланс токенов...');
-      try {
-        const balanceCheck = await checkTokenBalance(dleAddress.value, userAddress.value);
-        console.log('💰 [DEBUG] Баланс токенов:', balanceCheck);
-        
-        if (!balanceCheck.hasTokens) {
-          throw new Error(t('smartcontracts.proposals.composableErrors.noTokensForVoting'));
-        }
-      } catch (balanceError) {
-        console.warn('⚠️ [DEBUG] Ошибка проверки баланса (продолжаем):', balanceError.message);
-        // Не останавливаем голосование, если не удалось проверить баланс
-      }
+      console.log('💰 [DEBUG] Держатель DLE подтверждён:', wallet);
       
       // Голос только в сети, где создано предложение (не в targetChains исполнения).
       const voteChainId = Number(
@@ -521,6 +535,7 @@ export function useProposals(dleAddress, isAuthenticated, userAddress, selectedC
     try {
       console.log('⚡ [EXECUTE] Исполняем предложение через DLE контракт:', { proposalId, dleAddress: dleAddress.value });
       isExecuting.value = true;
+      await connectedHolder();
       
       // Проверяем состояние предложения перед выполнением
       console.log('🔍 [DEBUG] Проверяем состояние предложения для выполнения...');
@@ -615,6 +630,7 @@ export function useProposals(dleAddress, isAuthenticated, userAddress, selectedC
     try {
       console.log('❌ [CANCEL] Отменяем предложение через DLE контракт:', { proposalId, reason, dleAddress: dleAddress.value });
       isCancelling.value = true;
+      const wallet = await connectedHolder();
       
       // Проверяем состояние предложения перед отменой
       console.log('🔍 [DEBUG] Проверяем состояние предложения для отмены...');
@@ -642,7 +658,7 @@ export function useProposals(dleAddress, isAuthenticated, userAddress, selectedC
       }
       
       // Проверяем, что пользователь является инициатором
-      if (proposal.initiator?.toLowerCase() !== userAddress.value?.toLowerCase()) {
+      if (proposal.initiator?.toLowerCase() !== wallet.toLowerCase()) {
         throw new Error(t('smartcontracts.proposals.composableErrors.onlyInitiatorCanCancel'));
       }
       
@@ -942,28 +958,8 @@ export function useProposals(dleAddress, isAuthenticated, userAddress, selectedC
           
           console.log(`🔍 [${index + 1}/${activeChains.length}] Используем ID предложения: ${chainProposalId} для голосования в цепочке ${chain.chainId}`);
           
-          // Проверяем баланс токенов в каждой сети (балансы могут отличаться в разных сетях)
-          console.log(`💰 [${index + 1}/${activeChains.length}] Проверяем баланс токенов в ${chain.networkName}...`);
-          try {
-            const balanceCheck = await checkTokenBalance(contractAddress, userAddress.value);
-            console.log(`💰 [${index + 1}/${activeChains.length}] Баланс токенов в ${chain.networkName}:`, balanceCheck);
-            
-            if (!balanceCheck.hasTokens) {
-              console.warn(`⚠️ [${index + 1}/${activeChains.length}] Нет токенов в ${chain.networkName}, пропускаем голосование в этой сети`);
-              results.push({
-                chainId: chain.chainId,
-                networkName: chain.networkName,
-                success: false,
-                error: t('smartcontracts.proposals.composableErrors.noTokensInNetwork', { networkName: chain.networkName })
-              });
-              // Продолжаем с следующей сетью
-              continue;
-            }
-          } catch (balanceError) {
-            console.warn(`⚠️ [${index + 1}/${activeChains.length}] Ошибка проверки баланса в ${chain.networkName} (продолжаем):`, balanceError.message);
-            // При ошибке проверки баланса продолжаем попытку голосования
-            // Контракт сам проверит баланс и вернет ошибку, если токенов нет
-          }
+          // Баланс проверяется непосредственно перед действием и не зависит от кэша аналитики.
+          await connectedHolder(contractAddress, chain.chainId);
           
           // Голосуем
           console.log(`🗳️ [${index + 1}/${activeChains.length}] Отправляем голосование для proposalId=${chainProposalId} в ${chain.networkName}...`);

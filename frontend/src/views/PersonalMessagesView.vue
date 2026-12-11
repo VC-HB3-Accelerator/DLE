@@ -18,9 +18,9 @@
       <span v-if="newMessagesCount > 0" class="badge">+{{ newMessagesCount }}</span>
     </div>
 
-    <div v-if="conferenceInvites.length" class="conference-invites">
+    <div v-if="visibleConferenceInvites.length" class="conference-invites">
       <div
-        v-for="inv in conferenceInvites"
+        v-for="inv in visibleConferenceInvites"
         :key="inv.id"
         class="conference-invite-card"
       >
@@ -28,14 +28,25 @@
           <strong>{{ t('contacts.conference.participant.inviteTitle') }}</strong>
           <span>{{ inv.title || t('contacts.conference.live.untitled') }} (#{{ inv.id }})</span>
         </div>
-        <el-button
-          type="primary"
-          size="small"
-          :loading="joiningId === inv.id"
-          @click="openConferenceInvite(inv)"
-        >
-          {{ t('contacts.conference.participant.start') }}
-        </el-button>
+        <div class="conference-invite-actions">
+          <el-button
+            type="primary"
+            size="small"
+            :loading="joiningId === inv.id"
+            :disabled="decliningId === inv.id"
+            @click="openConferenceInvite(inv)"
+          >
+            {{ t('conferenceInvite.join') }}
+          </el-button>
+          <el-button
+            size="small"
+            :loading="decliningId === inv.id"
+            :disabled="joiningId === inv.id"
+            @click="declineInvite(inv)"
+          >
+            {{ t('conferenceInvite.dismiss') }}
+          </el-button>
+        </div>
       </div>
     </div>
     
@@ -43,7 +54,7 @@
       <div class="loading">{{ t('chat.loadingConversations') }}</div>
     </div>
     
-    <div v-else-if="personalMessages.length === 0 && !conferenceInvites.length" class="empty-state">
+    <div v-else-if="personalMessages.length === 0 && !visibleConferenceInvites.length" class="empty-state">
       <p>{{ t('chat.noConversations') }}</p>
     </div>
     
@@ -58,26 +69,50 @@
           <div class="message-preview">{{ message.last_message || t('chat.noMessages') }}</div>
           <div class="message-date">{{ formatDate(message.last_message_at) }}</div>
         </div>
-        <el-button type="primary" size="small" @click="openPersonalChat(message)">
-          {{ t('chat.open') }}
-        </el-button>
+        <div class="message-actions">
+          <el-button type="primary" size="small" @click="openPersonalChat(message)">
+            {{ t('chat.open') }}
+          </el-button>
+          <el-button
+            size="small"
+            :loading="deletingKey === `${message.conversation_id}:me`"
+            @click="deleteChat(message, 'me')"
+          >
+            {{ t('chat.deleteForMe') }}
+          </el-button>
+          <el-button
+            v-if="message.can_delete_for_all"
+            type="danger"
+            plain
+            size="small"
+            :loading="deletingKey === `${message.conversation_id}:all`"
+            @click="deleteChat(message, 'all')"
+          >
+            {{ t('chat.deleteForAll') }}
+          </el-button>
+        </div>
       </div>
     </div>
   </BaseLayout>
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted, watch } from 'vue';
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter, useRoute } from 'vue-router';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import BaseLayout from '../components/BaseLayout.vue';
 import PageCloseButton from '@/components/PageCloseButton.vue';
 import { usePermissions } from '@/composables/usePermissions';
 import { useAuthContext } from '@/composables/useAuth';
-import { getPrivateConversations } from '../services/messagesService';
+import {
+  getPrivateConversations,
+  getPrivateUnreadCount,
+  deletePrivateConversation
+} from '../services/messagesService';
 import conferenceService from '@/services/conferenceService';
 import websocketServiceModule from '@/services/websocketService';
+import { declineConferenceInvite, isConferenceInviteDismissed } from '@/utils/conferenceInvites';
 
 const { t } = useI18n();
 const router = useRouter();
@@ -90,7 +125,12 @@ const isLoading = ref(true);
 const personalMessages = ref([]);
 const newMessagesCount = ref(0);
 const conferenceInvites = ref([]);
+const visibleConferenceInvites = computed(() =>
+  conferenceInvites.value.filter((inv) => !isConferenceInviteDismissed(inv.id))
+);
 const joiningId = ref(null);
+const decliningId = ref(null);
+const deletingKey = ref(null);
 let listReloadTimer = null;
 
 function scheduleListReloadFromWs() {
@@ -126,6 +166,17 @@ async function openConferenceInvite(inv) {
   }
 }
 
+async function declineInvite(inv) {
+  decliningId.value = inv.id;
+  try {
+    await declineConferenceInvite(inv);
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.error || t('conferenceInvite.declineError'));
+  } finally {
+    decliningId.value = null;
+  }
+}
+
 async function fetchPersonalMessages() {
   try {
     isLoading.value = true;
@@ -139,11 +190,12 @@ async function fetchPersonalMessages() {
     
     console.log('[PersonalMessagesView] Полученные conversations:', conversations);
     
+    loadUnreadCount();
+
     // Проверяем, что у нас есть данные
     if (!conversations || conversations.length === 0) {
       console.log('[PersonalMessagesView] Нет приватных чатов');
       personalMessages.value = [];
-      newMessagesCount.value = 0;
       return;
     }
     
@@ -161,11 +213,10 @@ async function fetchPersonalMessages() {
         name: conv.peer_name || t('chat.chatWithUser', { id: peerId }),
         last_message: conv.last_message || t('chat.noMessages'),
         last_message_at: conv.last_message_at || conv.updated_at,
-        message_count: conv.message_count || 0
+        message_count: conv.message_count || 0,
+        can_delete_for_all: Boolean(conv.can_delete_for_all)
       };
     });
-    
-    newMessagesCount.value = personalMessages.value.length;
     
     console.log('[PersonalMessagesView] Сформировано бесед:', personalMessages.value.length);
   } catch (error) {
@@ -173,6 +224,45 @@ async function fetchPersonalMessages() {
     personalMessages.value = [];
   } finally {
     isLoading.value = false;
+  }
+}
+
+async function loadUnreadCount() {
+  try {
+    const data = await getPrivateUnreadCount();
+    newMessagesCount.value = Number(data?.unreadCount) || 0;
+  } catch {
+    newMessagesCount.value = 0;
+  }
+}
+
+async function deleteChat(conversation, scope) {
+  try {
+    await ElMessageBox.confirm(
+      t(scope === 'all' ? 'chat.deleteForAllConfirm' : 'chat.deleteForMeConfirm', { name: conversation.name }),
+      t(scope === 'all' ? 'chat.deleteForAll' : 'chat.deleteForMe'),
+      {
+        type: 'warning',
+        confirmButtonText: t('common.delete'),
+        cancelButtonText: t('common.cancel')
+      }
+    );
+  } catch {
+    return;
+  }
+
+  deletingKey.value = `${conversation.conversation_id}:${scope}`;
+  try {
+    await deletePrivateConversation(conversation.conversation_id, scope);
+    personalMessages.value = personalMessages.value.filter(
+      (m) => m.conversation_id !== conversation.conversation_id
+    );
+    await loadUnreadCount();
+    ElMessage.success(t('chat.deleteChatDone'));
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.error || t('chat.deleteChatError'));
+  } finally {
+    deletingKey.value = null;
   }
 }
 
@@ -211,6 +301,7 @@ onMounted(async () => {
     websocketService.on('messages-updated', scheduleListReloadFromWs);
     websocketService.on('contacts-updated', scheduleListReloadFromWs);
     websocketService.on('conversation-updated', scheduleListReloadFromWs);
+    websocketService.on('conference-invites-updated', loadConferenceInvites);
     await Promise.all([fetchPersonalMessages(), loadConferenceInvites()]);
   }
 });
@@ -220,6 +311,7 @@ onUnmounted(() => {
   websocketService.off('messages-updated', scheduleListReloadFromWs);
   websocketService.off('contacts-updated', scheduleListReloadFromWs);
   websocketService.off('conversation-updated', scheduleListReloadFromWs);
+  websocketService.off('conference-invites-updated', loadConferenceInvites);
 });
 </script>
 
@@ -252,6 +344,17 @@ onUnmounted(() => {
 .conference-invite-text span {
   font-size: 0.9rem;
   color: #606266;
+}
+
+.conference-invite-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.conference-invite-actions .el-button + .el-button {
+  margin-left: 0;
 }
 
 .personal-messages-header {
@@ -309,6 +412,18 @@ onUnmounted(() => {
 
 .message-info {
   flex: 1;
+  min-width: 0;
+}
+
+.message-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.message-actions .el-button + .el-button {
+  margin-left: 0;
 }
 
 .admin-name {
@@ -369,6 +484,14 @@ onUnmounted(() => {
   
   .message-info {
     width: 100%;
+  }
+
+  .message-actions {
+    justify-content: stretch;
+  }
+
+  .message-actions .el-button {
+    flex: 1 1 auto;
   }
   
   .admin-name {

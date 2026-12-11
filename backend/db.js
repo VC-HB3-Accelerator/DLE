@@ -47,9 +47,9 @@ let pool = new Pool({
   password: process.env.DB_PASSWORD,
   ssl: false,
   // Настройки для предотвращения утечек памяти и таймаутов
-  max: 100, // Увеличиваем максимальное количество клиентов в пуле (было 50)
+  max: 60, // Ниже max_connections Postgres (200): запас для миграций, psql
   min: 10, // Минимальное количество клиентов в пуле для лучшей производительности (было 5)
-  idleTimeoutMillis: 180000, // Время жизни неактивного клиента (180 сек, было 120)
+  idleTimeoutMillis: 30000, // Простаивающие соединения отдаём базе через 30 сек
   connectionTimeoutMillis: 180000, // Таймаут подключения (180 сек, было 120)
   maxUses: 7500, // Максимальное количество использований клиента
   allowExitOnIdle: true, // Разрешить выход при отсутствии активных клиентов
@@ -57,6 +57,19 @@ let pool = new Pool({
 
 // Увеличиваем лимит обработчиков событий для предотвращения предупреждений
 pool.setMaxListeners(100);
+
+/**
+ * pg-pool снимает свой обработчик error с выданного клиента (pool.connect()):
+ * обрыв соединения в этот момент без своего обработчика роняет процесс через uncaughtException.
+ */
+function handleClientErrors(targetPool) {
+  targetPool.on('connect', (client) => {
+    client.on('error', (err) => {
+      console.error('[db] Обрыв соединения клиента:', err.message);
+    });
+  });
+}
+handleClientErrors(pool);
 
 // Добавляем обработчики для правильного закрытия пула
 // НЕ завершаем процесс при ошибках на idle клиентах - это может быть временная проблема
@@ -134,9 +147,9 @@ async function reinitPoolFromDbSettings() {
       password: dbSettings.db_password_encrypted ? await decryptValue(dbSettings.db_password_encrypted) : process.env.DB_PASSWORD,
       ssl: false,
       // Те же настройки для предотвращения утечек и таймаутов
-      max: 100, // Увеличиваем максимальное количество клиентов (было 50)
+      max: 60, // Ниже max_connections Postgres (200): запас для миграций, psql
       min: 10, // Минимальное количество клиентов для лучшей производительности (было 5)
-      idleTimeoutMillis: 180000, // Увеличиваем до 180 сек (было 120)
+      idleTimeoutMillis: 30000, // Простаивающие соединения отдаём базе через 30 сек
       connectionTimeoutMillis: 180000, // Увеличиваем таймаут подключения до 180 сек (было 120)
       maxUses: 7500,
       allowExitOnIdle: true,
@@ -144,6 +157,7 @@ async function reinitPoolFromDbSettings() {
     
     // Устанавливаем лимит обработчиков для нового пула
     pool.setMaxListeners(100);
+    handleClientErrors(pool);
     
     // Добавляем обработчик ошибок для нового пула (не завершаем процесс)
     pool.on('error', (err) => {

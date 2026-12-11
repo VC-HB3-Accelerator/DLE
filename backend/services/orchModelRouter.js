@@ -17,6 +17,7 @@ const {
   getProviderSettings,
   getProviderModels,
   discoverProviderCapabilities,
+  parseModelList,
 } = require('./aiProviderSettingsService');
 const { applyLiveProvidersToEnv, resolveQwenBase, resolveDeepseekBase } = require('./orchProviderBridge');
 const orchQuota = require('./orchQuota');
@@ -147,12 +148,53 @@ function recordRouteFailure(failure = {}) {
   return decision;
 }
 
+const QUOTA_BLOCK_MS = 6 * 60 * 60 * 1000;
+const QUOTA_BLOCK = new Map();
+
+/** 429 «квота тарифа исчерпана» — не разовый rate limit: повтор на том же ключе бесполезен. */
+function isQuotaExhausted(error) {
+  return Number(error?.status) === 429 && /quota/i.test(String(error?.message || '')) && /exhaust/i.test(String(error?.message || ''));
+}
+
+function blockConnectionForQuota(connectionId, now = Date.now()) {
+  if (connectionId) QUOTA_BLOCK.set(String(connectionId), now + QUOTA_BLOCK_MS);
+}
+
+function isQuotaBlocked(connectionId, now = Date.now()) {
+  const until = QUOTA_BLOCK.get(String(connectionId || ''));
+  if (!until) return false;
+  if (until > now) return true;
+  QUOTA_BLOCK.delete(String(connectionId));
+  return false;
+}
+
+const MAX_CHAT_ATTEMPTS = 8;
+
+function errorCode(error) {
+  return String(error?.code || error?.data?.error?.code || error?.data?.code || '');
+}
+
+/** Ошибка одной модели ключа (кончилась её бесплатная квота / модели нет) — не всего подключения. */
+function modelFailure(error) {
+  const status = Number(error?.status);
+  const code = errorCode(error);
+  const message = String(error?.message || '');
+  if ((status === 403 || status === 429) && (/freetieronly/i.test(code) || /free tier/i.test(message))) {
+    return { status: 403, code: 'AllocationQuota.FreeTierOnly' };
+  }
+  if (status === 404 && /model.?not.?(exist|found)/i.test(`${code} ${message}`)) {
+    return { status: 404, code: 'ModelNotExist' };
+  }
+  return null;
+}
+
 function getRouteHealthSnapshot() {
   return Object.fromEntries(ROUTE_HEALTH);
 }
 
 function clearRouteHealth() {
   ROUTE_HEALTH.clear();
+  QUOTA_BLOCK.clear();
 }
 
 async function persistRouteFailure(failure = {}, options = {}) {
@@ -262,7 +304,7 @@ function scoreForCapability(id, capability) {
   return 30;
 }
 
-function candidatesFromLive(liveIds, roleCfg, { envModel, selected } = {}) {
+function candidatesFromLive(liveIds, roleCfg, { envModel, selected, preferred } = {}) {
   const cap = roleCfg.capability || 'chat';
   const live = [...new Set((liveIds || []).map((x) => String(x).trim()).filter(Boolean))];
   const scored = live
@@ -282,6 +324,10 @@ function candidatesFromLive(liveIds, roleCfg, { envModel, selected } = {}) {
     ordered.push(s);
   };
 
+  // Порядок редактора (бесплатные модели) — раньше env: resolveRole пишет выбор в env.
+  if (cap === 'chat') {
+    for (const id of preferred || []) push(id);
+  }
   push(envModel);
   // selected в Settings — обычно chat; для image/video только если сам image/video
   if (selected && (cap === 'chat' || cap === 'vision' || scoreForCapability(selected, cap) >= 0)) {
@@ -383,6 +429,7 @@ async function loadCreds(providerKey, { needModelList = false, liveOnly = false 
       apiKey: s.api_key,
       baseUrl: resolveQwenBase(s.base_url),
       selected_model: s.selected_model || null,
+      freeModels: parseModelList(s.free_models),
       availableIds: needModelList ? cache.qwenIds || new Set() : new Set(),
       liveIds,
       orchProviderName: 'qwen_token',
@@ -489,6 +536,10 @@ async function resolveRole(role, options = {}) {
       liveOnly,
     });
     if (!creds) continue;
+    if (isQuotaBlocked(creds.connectionId)) {
+      chain.push({ provider: creds.provider, skipped: true, reason: 'quota_exhausted' });
+      continue;
+    }
     let model;
     try {
       model = pickModel(
@@ -501,10 +552,18 @@ async function resolveRole(role, options = {}) {
       chain.push({ provider: creds.provider, skipped: true, reason: e.code || e.message });
       continue;
     }
-    const candidates = candidatesFromLive(creds.liveIds || [], roleCfg, {
+    let candidates = candidatesFromLive(creds.liveIds || [], roleCfg, {
       envModel: roleCfg.modelEnv ? process.env[roleCfg.modelEnv] : null,
       selected: creds.selected_model,
+      preferred: creds.freeModels,
     });
+    if (creds.provider === 'deepseek') {
+      candidates = candidates.filter((id) => /^deepseek/i.test(id));
+      if (!candidates.length) {
+        candidates.push(/^deepseek/i.test(String(creds.selected_model || '')) ? creds.selected_model : 'deepseek-chat');
+      }
+      model = candidates[0];
+    }
     if (!candidates.length && model) candidates.push(model);
     const observations = await loadPersistedObservations(creds, options);
     let adapter;
@@ -562,7 +621,7 @@ async function resolveRole(role, options = {}) {
       chain.push({ ...route, skipped: true, reason: q.reason });
       continue;
     }
-    if (roleCfg.modelEnv && model) {
+    if (roleCfg.modelEnv && model && creds.provider !== 'deepseek') {
       process.env[roleCfg.modelEnv] = model;
     }
     return route;
@@ -585,6 +644,7 @@ async function resolveRole(role, options = {}) {
         const err = new Error(e.message);
         err.code = e.code || 'ROUTE_UNAVAILABLE';
         err.status = 400;
+        err.expose = true;
         err.role = role;
         throw err;
       }
@@ -597,6 +657,7 @@ async function resolveRole(role, options = {}) {
       );
       err.code = 'ROUTE_UNAVAILABLE';
       err.status = 400;
+      err.expose = true;
       err.role = role;
       throw err;
     }
@@ -627,6 +688,7 @@ async function resolveRole(role, options = {}) {
   );
   err.code = 'ROUTE_UNAVAILABLE';
   err.status = 400;
+  err.expose = true;
   err.role = role;
   err.tried = chain;
   throw err;
@@ -697,6 +759,7 @@ async function listModelsForRole(role, options = {}) {
     const listed = candidatesFromLive(live, roleCfg, {
       envModel: roleCfg.modelEnv ? process.env[roleCfg.modelEnv] : null,
       selected: creds.selected_model,
+      preferred: creds.freeModels,
     }).map((id) => ({ id, capability: roleCfg.capability }));
     const limit = Number(options.limit);
     return Number.isInteger(limit) && limit > 0 ? listed.slice(0, limit) : listed;
@@ -704,8 +767,79 @@ async function listModelsForRole(role, options = {}) {
   return [];
 }
 
+const NOT_TEXT_MODEL = /(audio|asr|tts|realtime|image|wan\d|i2v|t2v|r2v|video|happyhorse|[-.]vl\b|vl-|embed|rerank|ocr|omni)/i;
+const LEAD_PROVIDERS = { qwencloud: 'Qwen', deepseek: 'DeepSeek' };
+let DEEPSEEK_MODELS = { at: 0, ids: [] };
+
+async function deepseekModelIds(settings) {
+  if (Date.now() - DEEPSEEK_MODELS.at < CREDS_TTL_MS) return DEEPSEEK_MODELS.ids;
+  let ids = [];
+  try {
+    const models = await Promise.race([
+      getProviderModels('deepseek', settings, { liveOnly: true }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('models_list_timeout')), 8000)),
+    ]);
+    ids = (models || []).map((m) => String(m.id || m)).filter(Boolean);
+  } catch { /* ниже — выбранная в настройках */ }
+  if (!ids.length && settings?.selected_model) ids = [String(settings.selected_model)];
+  DEEPSEEK_MODELS = { at: Date.now(), ids };
+  return ids;
+}
+
+/** Текстовые модели подключённых ключей для выбора в окне: id «провайдер:модель». */
+async function listLeadModels() {
+  await applyLiveProvidersToEnv({ force: false });
+  const out = [];
+  const qwen = await loadCreds('qwencloud', { needModelList: true, liveOnly: true });
+  if (qwen) {
+    for (const model of qwen.liveIds || []) out.push({ provider: 'qwencloud', model });
+  }
+  const cache = await loadCachedSettings();
+  if (cache.deepseek?.api_key) {
+    for (const model of await deepseekModelIds(cache.deepseek)) out.push({ provider: 'deepseek', model });
+  }
+  return out
+    .filter((row) => !NOT_TEXT_MODEL.test(row.model))
+    .map((row) => ({
+      id: `${row.provider}:${row.model}`,
+      provider: row.provider,
+      provider_title: LEAD_PROVIDERS[row.provider],
+      model: row.model,
+    }));
+}
+
+function modelUnavailable(choice) {
+  const err = new Error(`Модель «${choice}» сейчас недоступна у подключённых ключей. Выберите другую или «Авто».`);
+  err.code = 'MODEL_UNAVAILABLE';
+  err.status = 400;
+  err.expose = true;
+  return err;
+}
+
+/** Маршрут к выбранной модели — без подмены: нет модели у ключа — ошибка. */
+async function routeForModel(choice, options = {}) {
+  const raw = String(choice || '').trim();
+  const at = raw.indexOf(':');
+  const provider = at > 0 ? raw.slice(0, at) : '';
+  const model = at > 0 ? raw.slice(at + 1) : '';
+  if (!LEAD_PROVIDERS[provider] || !model) throw modelUnavailable(raw);
+  const list = options.models || await listLeadModels();
+  if (!list.some((row) => row.id === raw)) throw modelUnavailable(raw);
+  const creds = await loadCreds(provider, {});
+  if (!creds) throw modelUnavailable(raw);
+  return {
+    role: 'brief_chat',
+    provider,
+    model,
+    candidates: [model],
+    apiKey: creds.apiKey,
+    baseUrl: creds.baseUrl,
+    connectionId: creds.connectionId || null,
+    source: 'chosen',
+  };
+}
+
 async function chatForRole(role, messages, opts = {}) {
-  const route = await resolveRole(role || 'brief_chat');
   const path = require('path');
   const fs = require('fs');
   const llmPath = [
@@ -713,8 +847,13 @@ async function chatForRole(role, messages, opts = {}) {
     path.join(__dirname, '../../orchestrator/runtime/llm.js'),
   ].find((p) => fs.existsSync(p));
   if (!llmPath) throw new Error('orch llm.js missing');
-  const llm = require(llmPath);
-  const res = await llm.chatCompletion({
+  const llm = opts.llm || require(llmPath);
+  const resolve = opts.resolveRole || resolveRole;
+  let streamed = false;
+  const onDelta = typeof opts.onDelta === 'function'
+    ? (text) => { streamed = true; opts.onDelta(text); }
+    : null;
+  const call = (route) => llm.chatCompletion({
     baseUrl: route.baseUrl,
     apiKey: route.apiKey,
     model: opts.model || route.model,
@@ -722,7 +861,36 @@ async function chatForRole(role, messages, opts = {}) {
     temperature: opts.temperature,
     maxTokens: opts.maxTokens,
     json: opts.json,
+    tools: opts.tools,
+    toolChoice: opts.toolChoice,
+    onDelta,
+    signal: opts.signal,
   });
+  let route = opts.route || await resolve(role || 'brief_chat');
+  let res;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      res = await call(route);
+      break;
+    } catch (e) {
+      if (streamed || opts.signal?.aborted) throw e;
+      if (opts.route || opts.model || !route.connectionId || attempt >= MAX_CHAT_ATTEMPTS) throw e;
+      const failed = modelFailure(e);
+      if (failed) {
+        recordRouteFailure({
+          ...failed,
+          connectionId: route.connectionId,
+          model: route.model,
+          endpoint: route.endpoint,
+        });
+      } else if (isQuotaExhausted(e)) {
+        blockConnectionForQuota(route.connectionId);
+      } else {
+        throw e;
+      }
+      route = await resolve(role || 'brief_chat');
+    }
+  }
   orchQuota.record(role || 'brief_chat', route.provider, { model: route.model, kind: 'chat' });
   return { ...res, route, parseJsonLoose: llm.parseJsonLoose };
 }
@@ -732,6 +900,8 @@ module.exports = {
   resolveRole,
   getRoutingTable,
   listModelsForRole,
+  listLeadModels,
+  routeForModel,
   chatForRole,
   classifyModelId,
   candidatesFromLive,
@@ -739,6 +909,9 @@ module.exports = {
   recordRouteFailure,
   getRouteHealthSnapshot,
   clearRouteHealth,
+  isQuotaExhausted,
+  isQuotaBlocked,
+  modelFailure,
   persistRouteFailure,
   persistRouteSuccess,
   memoryBlocks,

@@ -11,34 +11,46 @@
 -->
 
 <template>
-  <AdminPageShell :show-close="true" fallback="/settings">
+  <AdminPageShell :show-close="true" :fallback="demoMode ? '/management' : '/settings'">
     <HubGrid>
       <HubCard
-        v-if="canAccessPath('/settings/security/rpc')"
+        v-if="demoGuest || canAccessPath('/settings/security/rpc')"
+        :disabled="demoGuest"
         :title="$t('settings.rpc.title')"
         :description="rpcDesc"
         @open="handleRpcDetailsClick"
       />
       <HubCard
-        v-if="canAccessPath('/settings/dle-v2-deploy')"
+        v-if="demoGuest || canAccessPath('/settings/dle-v2-deploy')"
+        :disabled="demoGuest"
         :title="$t('settings.index.blockchain.title')"
         :description="$t('settings.index.blockchain.description')"
         @open="goDeploy"
       />
       <HubCard
-        v-if="canAccessPath('/settings/security/auth')"
+        v-if="demoGuest || canAccessPath('/settings/security/auth')"
+        :disabled="demoGuest"
         :title="$t('settings.security.authentication')"
         :description="authDesc"
         @open="goAuthDetails"
       />
       <HubCard
-        v-if="canAccessPath('/settings/security/database')"
+        v-if="demoGuest || canAccessPath('/settings/security/database')"
+        :disabled="demoGuest"
         :title="$t('settings.ai.database.title')"
         :description="$t('settings.ai.database.description')"
         @open="goDatabaseDetails"
       />
       <HubCard
-        v-if="canAccessPath('/settings/security/roles')"
+        v-if="demoGuest || canAccessPath('/settings/security/integrations')"
+        :disabled="demoGuest"
+        :title="$t('settings.security.integrations.title')"
+        :description="integrationsDesc"
+        @open="goIntegrations"
+      />
+      <HubCard
+        v-if="demoGuest || canAccessPath('/settings/security/roles')"
+        :disabled="demoGuest"
         :title="$t('settings.security.roles.hubCard')"
         :description="$t('settings.security.roles.hubCardText')"
         @open="handleRolesDetailsClick"
@@ -65,10 +77,18 @@ import AdminPageShell from '@/components/admin/AdminPageShell.vue';
 import HubGrid from '@/components/admin/HubGrid.vue';
 import HubCard from '@/components/admin/HubCard.vue';
 import { canAccessPath, ensureScreenAccessLoaded } from '@/composables/useScreenAccess.js';
+import apiIntegrationsService from '@/services/apiIntegrationsService';
+import { useAuthContext } from '@/composables/useAuth';
 
+const props = defineProps({
+  demoMode: { type: Boolean, default: false }
+});
 const { t } = useI18n();
 const router = useRouter();
 const { canManageSettings } = usePermissions();
+const { isAuthenticated } = useAuthContext();
+const isGuest = computed(() => !isAuthenticated.value);
+const demoGuest = computed(() => props.demoMode || isGuest.value);
 
 const showNoAccessModal = ref(false);
 const securitySettings = reactive({
@@ -82,6 +102,13 @@ const rpcDesc = computed(() =>
     : t('settings.security.providersNotConfigured')
 );
 
+const integrationsCount = ref(null);
+const integrationsDesc = computed(() =>
+  integrationsCount.value
+    ? t('settings.security.integrations.configured', { count: integrationsCount.value })
+    : t('settings.security.integrations.description')
+);
+
 const authDesc = computed(() =>
   securitySettings.authTokens.length > 0
     ? t('settings.security.tokensConfigured', { count: securitySettings.authTokens.length })
@@ -89,7 +116,9 @@ const authDesc = computed(() =>
 );
 
 async function loadSettings() {
+  if (props.demoMode) return;
   await ensureScreenAccessLoaded();
+  if (isGuest.value) return;
   try {
     const rpcResponse = await api.get('/settings/rpc');
     if (rpcResponse.data?.success) {
@@ -108,9 +137,26 @@ async function loadSettings() {
   } catch (_) {
     /* ignore */
   }
+  if (canManageSettings.value) {
+    try {
+      integrationsCount.value = (await apiIntegrationsService.list()).items.length;
+    } catch (_) {
+      /* ignore */
+    }
+  }
+}
+
+function goIntegrations() {
+  if (props.demoMode) return;
+  if (!canManageSettings.value) {
+    showNoAccessModal.value = true;
+    return;
+  }
+  router.push({ name: 'settings-security-integrations' });
 }
 
 function handleRpcDetailsClick() {
+  if (props.demoMode) return;
   if (!canManageSettings.value) {
     showNoAccessModal.value = true;
     return;
@@ -119,6 +165,7 @@ function handleRpcDetailsClick() {
 }
 
 function goAuthDetails() {
+  if (props.demoMode) return;
   if (!canManageSettings.value) {
     showNoAccessModal.value = true;
     return;
@@ -127,6 +174,7 @@ function goAuthDetails() {
 }
 
 function goDatabaseDetails() {
+  if (props.demoMode) return;
   if (!canManageSettings.value) {
     showNoAccessModal.value = true;
     return;
@@ -135,6 +183,7 @@ function goDatabaseDetails() {
 }
 
 function goDeploy() {
+  if (props.demoMode) return;
   if (!canManageSettings.value) {
     showNoAccessModal.value = true;
     return;
@@ -143,6 +192,7 @@ function goDeploy() {
 }
 
 function handleRolesDetailsClick() {
+  if (props.demoMode) return;
   if (!canManageSettings.value) {
     showNoAccessModal.value = true;
     return;

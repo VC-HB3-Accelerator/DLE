@@ -5,16 +5,18 @@
 <template>
   <div class="media-grid">
     <div class="media-grid__toolbar">
-      <BlogFeedToolbar
-        v-if="!forcedType"
-        v-model="activeFilter"
-        :filters="typeFilters"
-      />
-      <BlogFeedToolbar
-        v-if="mode === 'manage'"
-        v-model="sourceFilter"
-        :filters="sourceFilters"
-      />
+      <div class="media-grid__filters">
+        <BlogFeedToolbar
+          v-if="!forcedType"
+          v-model="activeFilter"
+          :filters="typeFilters"
+        />
+        <BlogFeedToolbar
+          v-if="mode === 'manage'"
+          v-model="sourceFilter"
+          :filters="sourceFilters"
+        />
+      </div>
       <div class="media-grid__search">
         <input
           v-model="searchInput"
@@ -45,7 +47,10 @@
         v-for="item in group.items"
         :key="itemKey(item)"
         class="media-card"
-        :class="{ 'media-card--pick': mode === 'pick' }"
+        :class="{
+          'media-card--pick': mode === 'pick',
+          'media-card--deleting': deletingKey === itemKey(item),
+        }"
         @click="onCardClick(item)"
       >
         <div class="media-card__preview">
@@ -63,6 +68,14 @@
             <UiGlyph name="file" :size="28" />
           </div>
           <span v-if="mode === 'manage'" class="media-card__badge">{{ sourceBadge(item) }}</span>
+          <div
+            v-if="deletingKey === itemKey(item)"
+            class="media-card__deleting"
+            role="status"
+          >
+            <div class="media-grid__spinner media-grid__spinner--sm" />
+            <span>{{ t('content.media.deleting') }}</span>
+          </div>
         </div>
         <p class="media-card__name" :title="item.file_name">{{ item.file_name }}</p>
         <div class="media-card__actions" @click.stop>
@@ -70,6 +83,7 @@
             type="button"
             class="media-card__btn"
             :title="t('content.media.preview')"
+            :disabled="deletingKey === itemKey(item)"
             @click="openPreview(item)"
           >
             <UiGlyph name="eye" :size="16" />
@@ -79,6 +93,7 @@
             type="button"
             class="media-card__btn media-card__btn--danger"
             :title="t('common.delete')"
+            :disabled="!!deletingKey"
             @click="onDelete(item)"
           >
             <UiGlyph name="trash" :size="16" />
@@ -163,7 +178,7 @@ const activeFilter = ref(props.forcedType || 'all');
 const sourceFilter = ref('all');
 const previewItem = ref(null);
 const loadSentinel = ref(null);
-const deletingKeys = new Set();
+const deletingKey = ref('');
 let searchTimer = null;
 
 const typeFilters = computed(() => ([
@@ -302,27 +317,33 @@ function openPreview(item) {
 
 async function onDelete(item) {
   const key = itemKey(item);
-  if (deletingKeys.has(key)) return;
-  deletingKeys.add(key);
+  if (deletingKey.value) return;
+  deletingKey.value = key;
   const src = item.source || 'cms';
   try {
-    await contentMediaService.remove(item.id, src);
-    items.value = items.value.filter((row) => itemKey(row) !== key);
-    total.value = Math.max(0, total.value - 1);
-    if (previewItem.value && itemKey(previewItem.value) === key) {
+    const res = await contentMediaService.remove(item.id, src);
+    const removedIds = new Set(
+      Array.isArray(res?.deletedIds) && res.deletedIds.length
+        ? res.deletedIds.map((id) => String(id))
+        : [String(item.id)],
+    );
+    const before = items.value.length;
+    items.value = items.value.filter((row) => {
+      if ((row.source || 'cms') !== src) return true;
+      return !removedIds.has(String(row.id));
+    });
+    total.value = Math.max(0, total.value - (before - items.value.length));
+    if (previewItem.value && removedIds.has(String(previewItem.value.id))) {
       previewItem.value = null;
     }
-    if (hasMore.value) {
-      if (!items.value.length) {
-        await fetchPage({ append: false });
-      } else if (items.value.length < LIMIT) {
-        await fetchPage({ append: true });
-      }
-    }
   } catch (err) {
-    alert(t('content.media.deleteFailed'));
+    const message = err?.response?.data?.message
+      || err?.response?.data?.error
+      || err?.message
+      || t('content.media.deleteFailed');
+    alert(message);
   } finally {
-    deletingKeys.delete(key);
+    deletingKey.value = '';
   }
 }
 
@@ -371,25 +392,59 @@ onUnmounted(() => {
 <style scoped>
 .media-grid__toolbar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 12px;
   margin-bottom: 16px;
 }
 
+.media-grid__filters {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.media-grid__filters :deep(.blog-feed-toolbar) {
+  margin-bottom: 0;
+  flex: 0 0 auto;
+}
+
+.media-grid__filters :deep(.blog-feed-toolbar__filter) {
+  flex: 0 1 auto;
+  min-width: 7.5rem;
+}
+
+.media-grid__filters :deep(.blog-feed-toolbar__btn) {
+  width: auto;
+  min-width: 7.5rem;
+}
+
 .media-grid__search {
   position: relative;
-  flex: 1;
-  min-width: 180px;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .media-grid__search-input {
   width: 100%;
   box-sizing: border-box;
-  padding: 8px 32px 8px 12px;
+  height: 42px;
+  padding: 0 32px 0 12px;
   border: 1px solid #e9ecef;
   border-radius: 8px;
   font: inherit;
+}
+
+@media (max-width: 640px) {
+  .media-grid__toolbar {
+    flex-wrap: wrap;
+  }
+
+  .media-grid__search {
+    flex: 1 1 100%;
+  }
 }
 
 .media-grid__search-icon {
@@ -448,6 +503,24 @@ onUnmounted(() => {
 .media-card--pick:hover {
   border-color: rgba(45, 114, 217, 0.35);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.06);
+}
+
+.media-card--deleting {
+  pointer-events: none;
+}
+
+.media-card__deleting {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.82);
+  color: var(--color-dark, #1f2a37);
+  font-size: 0.8rem;
+  font-weight: 600;
 }
 
 .media-card__preview {

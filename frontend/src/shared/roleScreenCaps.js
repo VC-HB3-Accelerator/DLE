@@ -14,12 +14,28 @@ export const SCREEN_GROUPS = Object.freeze([
     id: 'nav',
     keys: Object.freeze([
       '/',
-      '/blog',
-      '/blog/feed-settings',
-      '/blog/my-subscriptions',
-      '/blog/drafts',
+      '/obyavleniya',
+      '/obyavleniya/feed-settings',
+      '/obyavleniya/my-subscriptions',
+      '/obyavleniya/drafts',
       '/management',
       '/store',
+    ]),
+  },
+  {
+    id: 'guest_demo',
+    keys: Object.freeze([
+      '/demo/contacts',
+      '/demo/tables',
+      '/demo/vds',
+      '/demo/ai',
+      '/demo/security',
+      '/demo/sidebar',
+      '/demo/sidebar/text',
+      '/demo/sidebar/languages',
+      '/demo/sidebar/auth',
+      '/demo/sidebar/buttons',
+      '/demo/updates',
     ]),
   },
   {
@@ -58,6 +74,7 @@ export const SCREEN_GROUPS = Object.freeze([
       '/contacts/:id/orders',
       '/contacts/:id/cart',
       '/contacts/:id/conference',
+      '/contacts/:id/conference/schedule',
       '/contacts/:id/conference/create',
       '/contacts/:id/conference/agent',
       '/contacts/:id/conference/live/:sessionId',
@@ -70,6 +87,7 @@ export const SCREEN_GROUPS = Object.freeze([
       '/admin-chat/:adminId',
       '/personal-messages',
       '/personal-calls',
+      '/inbound-calls',
       '/contacts-list/calls/calendar',
       '/book-call',
       '/conference/join',
@@ -81,6 +99,7 @@ export const SCREEN_GROUPS = Object.freeze([
     keys: Object.freeze([
       '/content/create',
       '/content/moderation',
+      '/content/traffic',
       '/content/published',
       '/content/published/:slug',
       '/content/internal',
@@ -124,6 +143,11 @@ export const SCREEN_GROUPS = Object.freeze([
       '/settings/dle-v2-deploy',
       '/settings/security/auth',
       '/settings/security/database',
+      '/settings/security/integrations',
+      '/settings/security/integrations/api',
+      '/settings/security/integrations/email',
+      '/settings/security/integrations/telegram',
+      '/settings/security/integrations/vpn',
       '/settings/security/roles',
     ]),
   },
@@ -144,14 +168,15 @@ export const SCREEN_GROUPS = Object.freeze([
       '/settings/ai/deepseek',
       '/settings/ai/qwencloud',
       '/settings/ai/translation',
-      '/settings/ai/vpn',
       '/settings/ai/ollama',
-      '/settings/ai/telegram',
-      '/settings/ai/email',
       '/settings/ai/rag',
       '/settings/ai/agent-access',
       '/settings/ai/voice-call',
       '/settings/ai/assistant',
+      '/settings/ai/orchestrator',
+      '/settings/ai/broadcast-agent',
+      '/settings/ai/conference-agent',
+      '/settings/ai/site-parser',
     ]),
   },
   {
@@ -164,7 +189,7 @@ export const SCREEN_GROUPS = Object.freeze([
   },
   {
     id: 'other',
-    keys: Object.freeze(['/blog/:slug', '/connect-wallet']),
+    keys: Object.freeze(['/obyavleniya/:slug', '/connect-wallet']),
   },
 ]);
 
@@ -227,8 +252,8 @@ function defaultGuestScreens() {
 
   const allowExactOrUnder = [
     '/',
-    '/blog',
-    '/blog/:slug',
+    '/obyavleniya',
+    '/obyavleniya/:slug',
     '/book-call',
     '/conference/join',
     '/connect-wallet',
@@ -241,6 +266,17 @@ function defaultGuestScreens() {
     '/store/s/:slug',
     '/store/:id',
     '/management',
+    '/demo/contacts',
+    '/demo/tables',
+    '/demo/vds',
+    '/demo/ai',
+    '/demo/security',
+    '/demo/sidebar',
+    '/demo/sidebar/text',
+    '/demo/sidebar/languages',
+    '/demo/sidebar/auth',
+    '/demo/sidebar/buttons',
+    '/demo/updates',
     '/management/dle',
     '/management/dle-blocks',
     '/management/create-proposal',
@@ -255,8 +291,12 @@ function defaultGuestScreens() {
     '/management/module-bridge-op',
     '/management/treasury-bridge-op',
     '/management/dle-core-op',
-    '/settings/security',
-    '/settings/ai',
+    '/settings/sidebar',
+    '/settings/sidebar/text',
+    '/settings/sidebar/languages',
+    '/settings/sidebar/auth',
+    '/settings/sidebar/buttons',
+    '/settings/updates',
     '/content',
   ];
   for (const key of allowExactOrUnder) {
@@ -298,7 +338,8 @@ function defaultUserScreens() {
     '/content/create',
     '/content/store/product/new',
     '/content/store/product/:id',
-    '/blog/drafts',
+    '/obyavleniya/drafts',
+    '/obyavleniya/my-subscriptions',
   ];
   for (const key of extra) {
     if (Object.prototype.hasOwnProperty.call(out, key)) out[key] = true;
@@ -317,11 +358,23 @@ export function normalizeScreensMap(rowScreens, role) {
   const base = cloneDefaultScreens(role);
   if (!rowScreens || typeof rowScreens !== 'object') return base;
   const migrated = { ...rowScreens };
-  if (
-    Object.prototype.hasOwnProperty.call(migrated, '/settings/ai/database') &&
-    !Object.prototype.hasOwnProperty.call(migrated, '/settings/security/database')
-  ) {
-    migrated['/settings/security/database'] = migrated['/settings/ai/database'];
+  const pathAliases = [
+    ['/settings/ai/database', '/settings/security/database'],
+    ['/settings/ai/email', '/settings/security/integrations/email'],
+    ['/settings/ai/telegram', '/settings/security/integrations/telegram'],
+    ['/settings/ai/vpn', '/settings/security/integrations/vpn'],
+    ['/contacts-list/broadcast/agent', '/settings/ai/broadcast-agent'],
+    ['/conferences/:sessionId/agent', '/settings/ai/conference-agent'],
+    ['/contacts/:id/conference/agent', '/settings/ai/conference-agent'],
+    ['/contacts-list/parser', '/settings/ai/site-parser'],
+  ];
+  for (const [from, to] of pathAliases) {
+    if (
+      Object.prototype.hasOwnProperty.call(migrated, from) &&
+      !Object.prototype.hasOwnProperty.call(migrated, to)
+    ) {
+      migrated[to] = migrated[from];
+    }
   }
   for (const key of SCREEN_KEYS) {
     if (migrated[key] === false) base[key] = false;

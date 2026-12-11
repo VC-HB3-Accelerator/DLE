@@ -25,6 +25,34 @@ CREATE TABLE IF NOT EXISTS ai_call_sessions (
 CREATE INDEX IF NOT EXISTS ai_call_sessions_owner_idx
   ON ai_call_sessions (owner_type, owner_user_id, owner_guest_id, status);
 
+CREATE TABLE IF NOT EXISTS voice_call_settings (
+  id INTEGER PRIMARY KEY DEFAULT 1,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  paid_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  model_call TEXT,
+  booking_editor_user_id INTEGER,
+  pay_mode TEXT NOT NULL DEFAULT 'wallet',
+  pay_to_address TEXT,
+  chain_id INTEGER,
+  token_symbol TEXT NOT NULL DEFAULT 'USDT',
+  token_address TEXT,
+  token_decimals INTEGER NOT NULL DEFAULT 6,
+  packages_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  hard_stop BOOLEAN NOT NULL DEFAULT TRUE,
+  write_call_stub_to_chat BOOLEAN NOT NULL DEFAULT FALSE,
+  confirmations INTEGER NOT NULL DEFAULT 3,
+  invoice_ttl_minutes INTEGER NOT NULL DEFAULT 20,
+  booking_slot_minutes INTEGER NOT NULL DEFAULT 30,
+  booking_hours_json JSONB NOT NULL DEFAULT '{"startUtc":9,"endUtc":18}'::jsonb,
+  system_prompt TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_by INTEGER
+);
+
+INSERT INTO voice_call_settings (id)
+VALUES (1)
+ON CONFLICT (id) DO NOTHING;
+
 ALTER TABLE ai_call_sessions
   ADD COLUMN IF NOT EXISTS recording_media_id INTEGER REFERENCES content_media(id) ON DELETE SET NULL,
   ADD COLUMN IF NOT EXISTS transcript_text TEXT;

@@ -79,6 +79,17 @@
           autocomplete="off"
         />
       </div>
+      <div v-if="provider === 'qwencloud'" class="form-group">
+        <label class="form-label">{{ $t('settings.ai.providerSettings.freeModels') }}</label>
+        <textarea
+          v-model="freeModels"
+          class="form-control free-models"
+          rows="5"
+          :placeholder="$t('settings.ai.providerSettings.freeModelsPlaceholder')"
+          spellcheck="false"
+        />
+        <p class="form-hint">{{ $t('settings.ai.providerSettings.freeModelsHint') }}</p>
+      </div>
       <div v-if="embeddingModels.length" class="form-group">
         <label class="form-label">{{ $t('settings.ai.providerSettings.embeddingModel') }}</label>
         <select v-model="selectedEmbeddingModel" class="form-control">
@@ -134,6 +145,7 @@ const blancMeta = ref(null);
 const proxyEnabled = ref(false);
 const selectedModel = ref('');
 const selectedEmbeddingModel = ref('');
+const freeModels = ref('');
 const models = ref([]);
 const embeddingModels = ref([]);
 const hasSettings = ref(false);
@@ -167,6 +179,7 @@ async function loadSettings() {
       proxyEnabled.value = Boolean(data.settings.proxy_enabled);
       selectedModel.value = data.settings.selected_model || '';
       selectedEmbeddingModel.value = data.settings.embedding_model || '';
+      freeModels.value = String(data.settings.free_models || '').split(/\s*,\s*/).filter(Boolean).join('\n');
       hasSettings.value = true;
       blancMeta.value = data.blanc || null;
       if (apiKey.value || props.provider === 'ollama') {
@@ -288,6 +301,7 @@ async function onSave() {
       selected_model: selectedModel.value,
       embedding_model: selectedEmbeddingModel.value,
     };
+    if (props.provider === 'qwencloud') body.free_models = freeModels.value;
     // Не затирать VPN-поля, если блок прокси на этой странице скрыт
     if (props.showProxy) {
       body.proxy_url = proxyUrl.value;
@@ -372,6 +386,11 @@ watch([apiKey, baseUrl, proxyUrl, proxyEnabled, blancSubscriptionUrl], () => {
 
 .verify-btn {
   flex-shrink: 0;
+}
+
+.free-models {
+  font-family: var(--font-family-mono, monospace);
+  resize: vertical;
 }
 
 .verify-status {

@@ -61,6 +61,12 @@ class TelegramBot {
   async initialize() {
     try {
       logger.info('[TelegramBot] 🚀 Инициализация Telegram Bot...');
+      this.stopped = false;
+      this.restartDelayMs = 0;
+      if (this.restartTimer) {
+        clearTimeout(this.restartTimer);
+        this.restartTimer = null;
+      }
       
       // Загружаем настройки из БД
       this.settings = await this.loadSettings();
@@ -164,6 +170,16 @@ class TelegramBot {
    * Настройка обработчиков команд и сообщений
    */
   setupHandlers() {
+    // Без catch Telegraf пробрасывает ошибку обработчика в цикл polling — бот молча перестаёт получать сообщения
+    this.bot.catch((error, ctx) => {
+      logger.error('[TelegramBot] Ошибка обработчика:', {
+        message: error?.message,
+        updateType: ctx?.updateType,
+        chatId: ctx?.chat?.id,
+        stack: error?.stack,
+      });
+    });
+
     // Обработчик команды /start — deep-link login (TZ_TELEGRAM_DEEPLINK_AUTH)
     this.bot.command('start', async (ctx) => {
       try {
@@ -518,6 +534,16 @@ class TelegramBot {
         return;
       }
 
+      if (ctx.message?.reply_to_message) {
+        try {
+          if (await require('./broadcastChatRelayService').handleTelegramReply(ctx, messageData)) return;
+        } catch (broadcastErr) {
+          logger.error('[TelegramBot] Ответ на рассылку:', broadcastErr);
+          await ctx.reply('Не удалось сохранить ответ в беседу. Откройте карточку на сайте.');
+          return;
+        }
+      }
+
       try {
         const chatRoleCapabilitiesService = require('./chatRoleCapabilitiesService');
         const identityService = require('./identity-service');
@@ -661,6 +687,7 @@ class TelegramBot {
    * реджектит при быстрой ошибке (в т.ч. 409).
    */
   startPollingOrThrow({ warmupMs = 4000 } = {}) {
+    const bot = this.bot;
     return new Promise((resolve, reject) => {
       let settled = false;
       logger.warn('[TelegramBot] Запуск polling...');
@@ -672,7 +699,7 @@ class TelegramBot {
         resolve();
       }, warmupMs);
 
-      this.bot
+      bot
         .launch({
           dropPendingUpdates: true,
           allowedUpdates: ['message', 'callback_query']
@@ -694,6 +721,7 @@ class TelegramBot {
               code: error.code
             });
             this.status = 'error';
+            if (this.bot === bot) this.schedulePollingRestart(error);
             return;
           }
           settled = true;
@@ -707,6 +735,40 @@ class TelegramBot {
           reject(error);
         });
     });
+  }
+
+  /**
+   * Перезапуск polling после падения: 30 с, удвоение до 5 мин, сброс после успешного старта.
+   * Не перезапускаем после stop() и при 401 (токен отозван — повтор бесполезен).
+   */
+  schedulePollingRestart(error) {
+    if (this.stopped || this.restartTimer) return;
+    if (error?.code === 401) {
+      this.status = 'invalid_token';
+      logger.error('[TelegramBot] Токен отклонён Telegram (401) — polling не перезапускаем');
+      return;
+    }
+    const delayMs = this.restartDelayMs || 30000;
+    this.restartDelayMs = Math.min(delayMs * 2, 5 * 60 * 1000);
+    logger.warn(`[TelegramBot] Перезапуск polling через ${Math.round(delayMs / 1000)} с`);
+    this.restartTimer = setTimeout(async () => {
+      this.restartTimer = null;
+      if (this.stopped) return;
+      // Старый экземпляр уже остановлен падением; Telegraf.stop() на нём бросает «Bot is not running!»
+      this.bot = null;
+      try {
+        await this.launchWithRetry();
+        if (!this.stopped) this.restartDelayMs = 0;
+      } catch (restartError) {
+        logger.error('[TelegramBot] Перезапуск polling не удался:', {
+          message: restartError.message,
+          code: restartError.code,
+        });
+        this.status = 'error';
+        this.schedulePollingRestart(restartError);
+      }
+    }, delayMs);
+    this.restartTimer.unref?.();
   }
 
   /**
@@ -754,6 +816,11 @@ class TelegramBot {
   async stop() {
     try {
       logger.info('[TelegramBot] 🛑 Остановка Telegram Bot...');
+      this.stopped = true;
+      if (this.restartTimer) {
+        clearTimeout(this.restartTimer);
+        this.restartTimer = null;
+      }
       
       if (this.bot) {
         await this.bot.stop();

@@ -1,12 +1,15 @@
 <!--
   Copyright (c) 2024-2026 Тарабанов Александр Викторович
   All rights reserved.
+
+  Личная доступность для записи на звонок (TZ_CALL_SYSTEM).
+  Системные часы /book-call — в /settings/ai/voice-call.
 -->
 
 <template>
   <div v-loading="loading" class="schedule">
     <p class="hint">{{ t('contacts.conference.schedule.hint') }}</p>
-    <p v-if="!form.editor_user_id" class="hint">{{ t('contacts.conference.schedule.noEditor') }}</p>
+    <p v-if="source === 'system'" class="hint">{{ t('contacts.conference.schedule.usingSystemFallback') }}</p>
     <p v-if="errorText" class="error">{{ errorText }}</p>
 
     <form class="panel form" @submit.prevent="save">
@@ -67,15 +70,15 @@
   import { computed, onMounted, ref } from 'vue';
   import { useI18n } from 'vue-i18n';
   import { ElMessage } from 'element-plus';
-  import api from '@/api/axios';
+  import conferenceService from '@/services/conferenceService';
 
   const { t, locale } = useI18n();
   const loading = ref(false);
   const saving = ref(false);
   const errorText = ref('');
+  const source = ref('system');
   const timeZones = ref(['Europe/Moscow', 'UTC']);
   const form = ref({
-    editor_user_id: null,
     slot_minutes: 30,
     booking_hours: {
       startHour: 9,
@@ -95,24 +98,27 @@
     });
   });
 
+  function applyPack(pack) {
+    source.value = pack.source || 'system';
+    form.value.slot_minutes = pack.slot_minutes || 30;
+    form.value.booking_hours = {
+      startHour: pack.booking_hours?.startHour ?? 9,
+      endHour: pack.booking_hours?.endHour ?? 18,
+      timeZone: pack.booking_hours?.timeZone || 'Europe/Moscow',
+      weekdays: [...(pack.booking_hours?.weekdays || [1, 2, 3, 4, 5])],
+    };
+    timeZones.value = pack.time_zones?.length ? pack.time_zones : timeZones.value;
+    if (!timeZones.value.includes(form.value.booking_hours.timeZone)) {
+      timeZones.value = [form.value.booking_hours.timeZone, ...timeZones.value];
+    }
+  }
+
   async function load() {
     loading.value = true;
     errorText.value = '';
     try {
-      const { data } = await api.get('/ai-calls/booking/schedule');
-      const pack = data.data || {};
-      form.value.editor_user_id = pack.editor_user_id;
-      form.value.slot_minutes = pack.slot_minutes || 30;
-      form.value.booking_hours = {
-        startHour: pack.booking_hours?.startHour ?? 9,
-        endHour: pack.booking_hours?.endHour ?? 18,
-        timeZone: pack.booking_hours?.timeZone || 'Europe/Moscow',
-        weekdays: [...(pack.booking_hours?.weekdays || [1, 2, 3, 4, 5])],
-      };
-      timeZones.value = pack.time_zones?.length ? pack.time_zones : timeZones.value;
-      if (!timeZones.value.includes(form.value.booking_hours.timeZone)) {
-        timeZones.value = [form.value.booking_hours.timeZone, ...timeZones.value];
-      }
+      const pack = await conferenceService.getMyAvailability();
+      applyPack(pack || {});
     } catch (error) {
       errorText.value = error.response?.data?.error || t('contacts.conference.schedule.loadFailed');
     } finally {
@@ -124,16 +130,11 @@
     saving.value = true;
     errorText.value = '';
     try {
-      const { data } = await api.put('/ai-calls/booking/schedule', {
+      const pack = await conferenceService.saveMyAvailability({
         booking_slot_minutes: form.value.slot_minutes,
         booking_hours: form.value.booking_hours,
       });
-      form.value.booking_hours = {
-        startHour: data.data?.booking_hours?.startHour ?? form.value.booking_hours.startHour,
-        endHour: data.data?.booking_hours?.endHour ?? form.value.booking_hours.endHour,
-        timeZone: data.data?.booking_hours?.timeZone || form.value.booking_hours.timeZone,
-        weekdays: [...(data.data?.booking_hours?.weekdays || form.value.booking_hours.weekdays)],
-      };
+      applyPack(pack || {});
       ElMessage.success(t('contacts.conference.schedule.saved'));
     } catch (error) {
       errorText.value = error.response?.data?.error || t('contacts.conference.schedule.saveFailed');

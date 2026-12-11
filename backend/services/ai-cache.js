@@ -27,6 +27,8 @@ class AICache {
     this.ttl = 86400000;
     this.ragTtl = 300000;
     this.enabled = true;
+    this.inflight = new Map();
+    this.generation = 0;
     if (!require('../db').isMochaProcess()) {
       this._loadSettings();
     }
@@ -179,11 +181,52 @@ class AICache {
   }
 
   /**
+   * Один расчёт на ключ для параллельных cache miss.
+   * Возвращает метаданные, чтобы вызывающий код сохранял прежнюю семантику cache hit.
+   */
+  async getOrCompute(key, compute, type = 'llm', options = {}) {
+    const cached = this.getWithTTL(key, type);
+    if (cached !== null && cached !== undefined) {
+      return { value: cached, cacheHit: true };
+    }
+    if (this.inflight.has(key)) {
+      const shared = await this.inflight.get(key);
+      const cachedAfterCompute = this.getWithTTL(key, type);
+      return cachedAfterCompute !== null && cachedAfterCompute !== undefined
+        ? { value: cachedAfterCompute, cacheHit: true }
+        : shared;
+    }
+
+    const generation = this.generation;
+    const pending = Promise.resolve()
+      .then(compute)
+      .then((value) => {
+        const cacheValue = typeof options.cacheValue === 'function'
+          ? options.cacheValue(value)
+          : value;
+        const shouldCache = typeof options.shouldCache === 'function'
+          ? options.shouldCache(cacheValue, value)
+          : true;
+        if (generation === this.generation && shouldCache) {
+          this.set(key, cacheValue, type);
+        }
+        return { value, cacheHit: false };
+      })
+      .finally(() => {
+        if (this.inflight.get(key) === pending) this.inflight.delete(key);
+      });
+    this.inflight.set(key, pending);
+    return pending;
+  }
+
+  /**
    * Очистка кэша
    */
   clear() {
     const size = this.cache.size;
+    this.generation += 1;
     this.cache.clear();
+    this.inflight.clear();
     logger.info(`[AICache] Кэш очищен. Удалено записей: ${size}`);
     return size;
   }
@@ -239,12 +282,20 @@ class AICache {
    */
   invalidateByPrefix(prefix) {
     let count = 0;
+    let invalidatedInflight = false;
     for (const key of this.cache.keys()) {
       if (key.startsWith(prefix)) {
         this.cache.delete(key);
         count++;
       }
     }
+    for (const key of this.inflight.keys()) {
+      if (key.startsWith(prefix)) {
+        this.inflight.delete(key);
+        invalidatedInflight = true;
+      }
+    }
+    if (count > 0 || invalidatedInflight) this.generation += 1;
     if (count > 0) {
       logger.info(`[AICache] Инвалидировано записей с префиксом ${prefix}: ${count}`);
     }

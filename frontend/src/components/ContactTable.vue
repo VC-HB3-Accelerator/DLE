@@ -11,73 +11,8 @@
 -->
 
 <template>
-  <div class="contacts-section">
-    <div class="contacts-toolbar contacts-toolbar--primary">
-      <div class="toolbar-group-actions">
-        <el-button v-if="canChatWithAdmins" @click="goToPersonalMessages">
-          {{ t('contacts.personalMessages') }}
-          <el-badge v-if="privateUnreadCount > 0" :value="privateUnreadCount" class="notification-badge" />
-        </el-button>
-        <el-button v-if="showPersonalCallsButton" @click="goToPersonalCalls">
-          {{ t('contacts.personalCalls') }}
-          <el-badge v-if="upcomingCallsCount > 0" :value="upcomingCallsCount" class="notification-badge" />
-        </el-button>
-        <el-button
-          v-if="canBroadcast"
-          :disabled="!canStartPublicBroadcast"
-          @click="sendPublicMessage"
-        >
-          {{ t('contacts.publicMessage') }}
-        </el-button>
-        <el-button
-          v-if="canChatWithAdmins"
-          :disabled="!canStartPrivateMessage"
-          @click="sendPrivateMessage"
-        >
-          {{ t('contacts.privateMessage') }}
-        </el-button>
-        <el-button
-          v-if="showScheduleCallButton"
-          :disabled="!canStartCall"
-          @click="goToCallCalendar"
-        >
-          {{ t('contacts.callAction') }}
-        </el-button>
-        <el-button v-if="canEditContacts" @click="goToCreateContact">{{ t('contacts.addContact') }}</el-button>
-        <el-button v-if="canEditContacts" :disabled="!hasSingleSelection" @click="editSelectedContact">
-          {{ t('contacts.editContact') }}
-        </el-button>
-        <el-button v-if="canImportContacts" @click="goToImportContacts">{{ t('contacts.import') }}</el-button>
-      </div>
-    </div>
-
-    <div v-if="selectedCount > 0 && hasBulkActions" class="contacts-toolbar contacts-toolbar--context">
-      <span class="selection-info">{{ t('common.selected', { count: selectedCount }) }}</span>
-      <div class="toolbar-group-actions">
-        <el-button v-if="canManageTags || usePersonalTags" type="primary" @click="openBulkTagsDialog">
-          {{ t('contacts.manageTags') }}
-        </el-button>
-        <el-button
-          v-if="canBroadcast"
-          :disabled="!canStartPublicBroadcast"
-          @click="goToBroadcastPage"
-        >
-          {{ t('contacts.broadcast.button') }}
-        </el-button>
-        <el-button v-if="canEditContacts" @click="goToSiteParserPage">
-          {{ t('contacts.parser.button') }}
-        </el-button>
-        <el-button v-if="canDeleteMessages" type="danger" plain @click="deleteMessagesSelected">
-          {{ t('contacts.deleteMessages') }}
-        </el-button>
-        <el-button v-if="canDeleteData" type="danger" @click="deleteSelected">
-          {{ t('contacts.delete') }}
-        </el-button>
-        <el-button link type="button" @click.prevent="clearSelection">{{ t('contacts.clearSelection') }}</el-button>
-      </div>
-    </div>
-
-    <el-form v-if="isEditorRole || usePersonalTags" class="filters-form" label-position="top" @submit.prevent>
+  <div ref="sectionRef" class="contacts-section">
+    <el-form v-if="isEditorRole || usePersonalTags || demoMode" class="filters-form" label-position="top" @submit.prevent>
       <div class="filters-row filters-row--primary">
         <el-form-item :label="t('contacts.search')" class="filter-search">
           <el-input v-model="filterSearch" :placeholder="t('contacts.searchPlaceholder')" clearable @input="onSearchInput" />
@@ -138,7 +73,7 @@
             />
           </div>
         </el-form-item>
-        <el-form-item v-if="isEditorRole" :label="t('contacts.blocked')">
+        <el-form-item v-if="isEditorRole || demoMode" :label="t('contacts.blocked')">
           <el-select v-model="filterBlocked" :placeholder="t('common.all')" class="filter-field" @change="() => applyFilters(true)">
             <el-option :label="t('common.all')" value="all" />
             <el-option :label="t('contacts.blockedOnly')" value="blocked" />
@@ -165,8 +100,158 @@
             />
           </el-select>
         </el-form-item>
+        <el-form-item :label="usePersonalTags ? t('contacts.excludeMyTags') : t('contacts.excludeTags')" class="filter-tags">
+          <el-select
+            v-model="excludedTagIds"
+            multiple
+            filterable
+            collapse-tags
+            collapse-tags-tooltip
+            :placeholder="availableTags.length ? t('contacts.selectTags') : t('contacts.noTagsAvailable')"
+            :disabled="!availableTags.length"
+            class="filter-field"
+            @change="() => applyFilters(true)"
+          >
+            <el-option
+              v-for="tag in availableTags"
+              :key="`exclude-${tag.id}`"
+              :label="tag.description ? `${tag.name} (${tag.description})` : tag.name"
+              :value="tag.id"
+            />
+          </el-select>
+        </el-form-item>
       </div>
     </el-form>
+
+    <div class="contacts-toolbar contacts-toolbar--primary">
+      <div class="toolbar-group-actions">
+        <el-dropdown
+          v-if="canViewContacts || demoMode"
+          :disabled="demoMode"
+          trigger="click"
+          @command="onCalendarFilterCommand"
+        >
+          <el-button :type="calendarPreset ? 'primary' : 'default'" :disabled="demoMode">
+            {{ calendarFilterLabel }}
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="today">{{ t('contacts.crmCalendar.today') }}</el-dropdown-item>
+              <el-dropdown-item command="week">{{ t('contacts.crmCalendar.week') }}</el-dropdown-item>
+              <el-dropdown-item command="month">{{ t('contacts.crmCalendar.month') }}</el-dropdown-item>
+              <el-dropdown-item command="date">{{ t('contacts.crmCalendar.onDate') }}</el-dropdown-item>
+              <el-dropdown-item command="reset" :disabled="!calendarPreset">
+                {{ t('contacts.crmCalendar.reset') }}
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+        <el-date-picker
+          v-if="(canViewContacts || demoMode) && calendarPreset === 'date'"
+          v-model="calendarFilterDate"
+          type="date"
+          :placeholder="t('contacts.crmCalendar.datePlaceholder')"
+          clearable
+          :disabled="demoMode"
+          class="contacts-calendar-date"
+          @change="onCalendarDateChange"
+        />
+        <el-button v-if="canChatWithAdmins || demoMode" :disabled="demoMode" @click="goToPersonalMessages">
+          {{ t('contacts.personalMessages') }}
+          <el-badge v-if="privateUnreadCount > 0" :value="privateUnreadCount" class="notification-badge" />
+        </el-button>
+        <el-button v-if="showInboundCallsButton" :disabled="demoMode" @click="goToInboundCalls">
+          {{ t('inboundCalls.journal.button') }}
+          <el-badge v-if="inboundUnseenCount > 0" :value="inboundUnseenCount" class="notification-badge" />
+        </el-button>
+        <el-button
+          v-if="canBroadcast || demoMode"
+          :disabled="demoMode || !canStartPublicBroadcast"
+          @click="sendPublicMessage"
+        >
+          {{ t('contacts.publicMessage') }}
+        </el-button>
+        <el-button
+          v-if="canChatWithAdmins || demoMode"
+          :disabled="demoMode || !canStartPrivateMessage"
+          @click="sendPrivateMessage"
+        >
+          {{ t('contacts.privateMessage') }}
+        </el-button>
+        <el-button
+          v-if="showScheduleCallButton || demoMode"
+          :disabled="demoMode || !canStartCall"
+          @click="goToCallCalendar"
+        >
+          {{ t('contacts.callAction') }}
+        </el-button>
+        <el-button
+          v-if="canEditContacts || demoMode"
+          :disabled="demoMode"
+          @click="goToCreateContact"
+        >
+          {{ t('contacts.addContact') }}
+        </el-button>
+        <el-button v-if="canImportContacts || demoMode" :disabled="demoMode" @click="goToImportContacts">
+          {{ t('contacts.import') }}
+        </el-button>
+        <el-button
+          v-if="demoMode || canDeleteData"
+          type="danger"
+          :disabled="demoMode || selectedCount < 1"
+          @click="deleteSelected"
+        >
+          {{ t('contacts.delete') }}
+        </el-button>
+      </div>
+    </div>
+
+    <div
+      v-if="demoMode || (selectedCount > 0 && hasBulkActions) || canCreateCrmEvent"
+      class="contacts-toolbar contacts-toolbar--context"
+    >
+      <span class="selection-info">{{ t('common.selected', { count: selectedCount }) }}</span>
+      <div class="toolbar-group-actions">
+        <el-button
+          v-if="demoMode || canCreateCrmEvent"
+          :disabled="demoMode"
+          @click="openCreateCrmEvent"
+        >
+          {{ t('contacts.crmCalendar.create') }}
+        </el-button>
+        <el-button
+          v-if="demoMode || canManageTags || usePersonalTags"
+          type="primary"
+          :disabled="demoMode"
+          @click="openBulkTagsDialog"
+        >
+          {{ t('contacts.manageTags') }}
+        </el-button>
+        <el-button
+          v-if="demoMode || canBroadcast"
+          :disabled="demoMode || !canStartPublicBroadcast"
+          @click="goToBroadcastPage"
+        >
+          {{ t('contacts.broadcast.button') }}
+        </el-button>
+        <el-button
+          v-if="demoMode || canBroadcast"
+          :disabled="demoMode"
+          @click="goToBroadcastHistoryPage"
+        >
+          {{ t('contacts.broadcast.nav.history') }}
+        </el-button>
+        <el-button v-if="demoMode || canEditContacts" :disabled="demoMode" @click="goToSiteParserPage">
+          {{ t('contacts.parser.button') }}
+        </el-button>
+        <el-button v-if="demoMode || canEditContacts" :disabled="demoMode" @click="goToParserRunsPage">
+          {{ t('contacts.parser.reportButton') }}
+        </el-button>
+        <el-button v-if="demoMode || canDeleteMessages" type="danger" plain :disabled="demoMode" @click="deleteMessagesSelected">
+          {{ t('contacts.deleteMessages') }}
+        </el-button>
+      </div>
+    </div>
 
     <div class="contacts-pagination">
       <div class="contacts-pagination__size">
@@ -208,7 +293,7 @@
       <div class="table-scroll-wrapper">
         <table class="contact-table" :class="{ 'is-resizing': isResizing }">
           <colgroup>
-            <col v-if="canViewContacts" :style="columnWidthStyle('checkbox')" />
+            <col v-if="canViewContacts || demoMode" :style="columnWidthStyle('checkbox')" />
             <col v-if="isColumnVisible('id')" :style="columnWidthStyle('id')" />
             <col v-if="isColumnVisible('type')" :style="columnWidthStyle('type')" />
             <col v-if="isColumnVisible('name')" :style="columnWidthStyle('name')" />
@@ -217,6 +302,7 @@
             <col v-if="isColumnVisible('telegram')" :style="columnWidthStyle('telegram')" />
             <col v-if="isColumnVisible('wallet')" :style="columnWidthStyle('wallet')" />
             <col v-if="isColumnVisible('date')" :style="columnWidthStyle('date')" />
+            <col v-if="isColumnVisible('eventAt')" :style="columnWidthStyle('eventAt')" />
             <col v-if="isColumnVisible('tags')" :style="columnWidthStyle('tags')" />
             <col v-if="isColumnVisible('blocked')" :style="columnWidthStyle('blocked')" />
             <col v-if="isColumnVisible('languages')" :style="columnWidthStyle('languages')" />
@@ -227,17 +313,18 @@
             <col v-if="isColumnVisible('importedBy')" :style="columnWidthStyle('importedBy')" />
             <col v-if="isColumnVisible('importedByRole')" :style="columnWidthStyle('importedByRole')" />
             <col v-if="isColumnVisible('ownerDomain')" :style="columnWidthStyle('ownerDomain')" />
-            <col v-if="isEditorRole" :style="columnWidthStyle('settings')" />
+            <col v-if="isEditorRole || demoMode" :style="columnWidthStyle('settings')" />
           </colgroup>
           <thead>
             <tr>
-              <th v-if="canViewContacts" class="col-checkbox resizable-th">
+              <th v-if="canViewContacts || demoMode" class="col-checkbox resizable-th">
                 <span class="th-label">
                   <input
                     ref="selectAllCheckboxRef"
                     type="checkbox"
                     class="contact-checkbox"
                     :checked="selectAll"
+                    :disabled="demoMode"
                     @change="onSelectAllChange"
                   />
                 </span>
@@ -309,6 +396,14 @@
                   class="col-resize-handle"
                   :title="t('contacts.resizeColumn')"
                   @mousedown="startResize('date', $event)"
+                />
+              </th>
+              <th v-if="isColumnVisible('eventAt')" class="col-event-at resizable-th">
+                <span class="th-label">{{ t('contacts.crmCalendar.timeColumn') }}</span>
+                <span
+                  class="col-resize-handle"
+                  :title="t('contacts.resizeColumn')"
+                  @mousedown="startResize('eventAt', $event)"
                 />
               </th>
               <th v-if="isColumnVisible('tags')" class="col-tags resizable-th">
@@ -391,8 +486,17 @@
                   @mousedown="startResize('ownerDomain', $event)"
                 />
               </th>
-              <th v-if="isEditorRole" class="col-settings">
-                <el-popover placement="bottom-end" :width="240" trigger="click">
+              <th v-if="isEditorRole || demoMode" class="col-settings">
+                <button
+                  v-if="demoMode"
+                  type="button"
+                  class="btn btn-outline btn-sm columns-menu-btn"
+                  :title="t('contacts.columnsSettings')"
+                  disabled
+                >
+                  {{ t('contacts.columnsSettings') }}
+                </button>
+                <el-popover v-else placement="bottom-end" :width="240" trigger="click">
                   <template #reference>
                     <button type="button" class="btn btn-outline btn-sm columns-menu-btn" :title="t('contacts.columnsSettings')">
                       {{ t('contacts.columnsSettings') }}
@@ -400,11 +504,16 @@
                   </template>
                   <div class="columns-menu">
                     <p class="columns-menu__title">{{ t('contacts.columnsSettings') }}</p>
-                    <el-checkbox-group v-model="visibleColumnKeys" class="columns-menu__list" @change="saveVisibleColumns">
+                    <el-checkbox-group
+                      v-model="visibleColumnKeys"
+                      class="columns-menu__list"
+                      @change="saveVisibleColumns"
+                    >
                       <el-checkbox
                         v-for="column in toggleableColumns"
                         :key="column.key"
                         :value="column.key"
+                        :label="column.key"
                       >
                         {{ t(column.labelKey) }}
                       </el-checkbox>
@@ -428,14 +537,18 @@
               v-for="contact in pageContacts"
               :key="contact.id"
               class="contact-row"
-              :class="{ 'new-contact-row': newIds.includes(contact.id) }"
+              :class="{
+                'new-contact-row': newIds.includes(contact.id),
+                'contact-row--editor': contact.role === 'editor',
+              }"
               @click="goToContactDetails(contact.id)"
             >
-              <td v-if="canViewContacts" class="col-checkbox" @click.stop>
+              <td v-if="canViewContacts || demoMode" class="col-checkbox" @click.stop>
                 <input
                   type="checkbox"
                   class="contact-checkbox"
                   :checked="isContactSelected(contact.id)"
+                  :disabled="demoMode"
                   @change="onContactCheckboxChange(contact, $event)"
                 />
               </td>
@@ -445,24 +558,31 @@
                   v-if="getRoleDisplayName(contact.role)"
                   :class="getRoleClass(contact.role)"
                 >
-                  {{ getRoleDisplayName(contact.role) }}
+                  {{ contact.role === 'editor' ? t('contacts.roleManager') : getRoleDisplayName(contact.role) }}
                 </span>
                 <span v-else class="user-badge">{{ t('common.unknown') }}</span>
               </td>
-              <td v-if="isColumnVisible('name')" class="col-name">{{ contact.name || '-' }}</td>
+              <td
+                v-if="isColumnVisible('name')"
+                class="col-name copyable-cell"
+                :title="contact.name ? t('contacts.clickToCopy') : ''"
+                @click.stop="copyContactCell(contact.name)"
+              >
+                {{ contact.name || '-' }}
+              </td>
               <td
                 v-if="isColumnVisible('email')"
                 class="col-email personal-field"
                 :class="{ 'personal-field--revealed': isFieldRevealed(contact.id, 'email') }"
                 :title="getFieldTitle(contact.id, 'email', contact.email)"
-                @click.stop="toggleFieldReveal(contact.id, 'email')"
+                @click.stop="onPersonalFieldClick(contact.id, 'email', contact.email)"
               >{{ getPersonalFieldDisplay(contact.id, 'email', contact.email) }}</td>
               <td
                 v-if="isColumnVisible('phone')"
                 class="col-phone personal-field"
                 :class="{ 'personal-field--revealed': isFieldRevealed(contact.id, 'phone') }"
                 :title="getFieldTitle(contact.id, 'phone', contact.phone)"
-                @click.stop="toggleFieldReveal(contact.id, 'phone')"
+                @click.stop="onPersonalFieldClick(contact.id, 'phone', contact.phone)"
               >{{ getPersonalFieldDisplay(contact.id, 'phone', contact.phone) }}</td>
               <td
                 v-if="isColumnVisible('telegram')"
@@ -479,6 +599,7 @@
                 @click.stop="toggleFieldReveal(contact.id, 'wallet')"
               >{{ getPersonalFieldDisplay(contact.id, 'wallet', contact.wallet) }}</td>
               <td v-if="isColumnVisible('date')" class="col-date">{{ formatContactDate(contact.created_at) }}</td>
+              <td v-if="isColumnVisible('eventAt')" class="col-event-at">{{ formatContactEventAt(contact) }}</td>
               <td v-if="isColumnVisible('tags')" class="col-tags">{{ formatContactTags(contact) }}</td>
               <td v-if="isColumnVisible('blocked')" class="col-blocked">{{ formatContactBlocked(contact) }}</td>
               <td v-if="isColumnVisible('languages')" class="col-languages">{{ formatContactLanguages(contact) }}</td>
@@ -493,6 +614,8 @@
                   target="_blank"
                   rel="noopener noreferrer"
                   class="contact-link"
+                  :title="t('contacts.clickToCopyOrOpen')"
+                  @click="onCrmLinkClick($event, contact.crm_link)"
                 >{{ formatContactLink(contact.crm_link) }}</a>
                 <span v-else>-</span>
               </td>
@@ -575,17 +698,26 @@
         </el-button>
       </template>
     </el-dialog>
+
+    <CrmEventFormDialog
+      v-model="crmEventDialogVisible"
+      :contact-id="crmEventContactId"
+      @saved="onCrmEventSaved"
+    />
   </div>
 </template>
 
 <script setup>
 import { defineProps, computed, ref, onMounted, watch, onUnmounted, nextTick } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRouter, useRoute } from 'vue-router';
+import { useRouter, useRoute, onBeforeRouteLeave } from 'vue-router';
 import { ElSelect, ElOption, ElForm, ElFormItem, ElInput, ElDatePicker, ElButton, ElMessageBox, ElMessage, ElPagination, ElPopover, ElCheckbox, ElCheckboxGroup } from 'element-plus';
 import messagesService from '../services/messagesService';
 import { getContacts, getContactIds } from '../services/contactsService';
 import contactsService from '../services/contactsService';
+import crmCalendarService from '@/services/crmCalendarService';
+import CrmEventFormDialog from '@/components/contacts/CrmEventFormDialog.vue';
+import { calendarFilterBounds } from '@/utils/crmCalendarRange';
 import {
   CONTACTS_FILTERS_PREFERENCE_KEY,
   getPreference,
@@ -594,15 +726,20 @@ import {
 import { usePermissions } from '@/composables/usePermissions';
 import { canAccessPath, ensureScreenAccessLoaded } from '@/composables/useScreenAccess.js';
 import { useAuthContext } from '@/composables/useAuth';
-import { getPrivateUnreadCount } from '../services/messagesService';
-import conferenceService from '@/services/conferenceService';
+import { useInboxUnread } from '@/composables/useInboxUnread';
+import inboundCallService from '@/services/inboundCallService';
 import { useRoles } from '@/composables/useRoles';
 import { loadClientTagsList, resolveClientTagsTableId } from '../utils/clientTagsTable';
 import websocketServiceModule from '../services/websocketService';
 import { useTagsWebSocket } from '../composables/useTagsWebSocket';
 import { useResizableColumns } from '@/composables/useResizableColumns';
-import { useContactTableColumns, CONTACT_TABLE_COLUMNS } from '@/composables/useContactTableColumns';
+import {
+  useContactTableColumns,
+  hydrateContactTableColumns,
+  CONTACT_TABLE_COLUMNS
+} from '@/composables/useContactTableColumns';
 import { stripAutoEnrichMarkers } from '@/utils/helpers';
+import { copyTextToClipboard } from '@/utils/browserBookmark';
 
 ensureScreenAccessLoaded();
 const route = useRoute();
@@ -616,6 +753,7 @@ const CONTACT_TABLE_COLUMN_WIDTHS = {
   telegram: 130,
   wallet: 150,
   date: 168,
+  eventAt: 200,
   tags: 180,
   blocked: 120,
   languages: 140,
@@ -634,7 +772,14 @@ const {
   resetVisibleColumns
 } = useContactTableColumns();
 
+const calendarPreset = ref('');
+const calendarFilterDate = ref('');
+const agendaByContactId = ref({});
+const crmEventDialogVisible = ref(false);
+const crmEventContactId = ref(null);
+
 function isColumnVisible(key) {
+  if (key === 'eventAt' && calendarPreset.value) return true;
   if (!isEditorRole.value) {
     if (key === 'tags' && usePersonalTags.value) return true;
     if (key === 'file' && usePersonalTags.value) return true;
@@ -655,7 +800,8 @@ const props = defineProps({
   newContacts: { type: Array, default: () => [] },
   newMessages: { type: Array, default: () => [] },
   markMessagesAsReadForUser: { type: Function, default: null },
-  markContactAsRead: { type: Function, default: null }
+  markContactAsRead: { type: Function, default: null },
+  demoMode: { type: Boolean, default: false }
 });
 
 const PAGE_SIZE_OPTIONS = [100, 500, 1000, 0];
@@ -664,17 +810,38 @@ const PAGE_SIZE_ALL = 0;
 const ALL_MODE_CHUNK = 100;
 const newIds = computed(() => props.newContacts.map(c => c.id));
 const router = useRouter();
-const { canViewContacts, canSendToUsers, canDeleteData, canDeleteMessages, canBroadcast, canChatWithAdmins, canPersonalCalls, canScheduleCalls, canEditData, canEditContacts, canEditPersonalContactFields, canImportContacts, canManageTags } = usePermissions();
+const { canViewContacts, canSendToUsers, canDeleteData, canDeleteMessages, canBroadcast, canChatWithAdmins, canScheduleCalls, canEditData, canEditContacts, canEditPersonalContactFields, canImportContacts, canManageTags, isEditor } = usePermissions();
 const { userAccessLevel, userId, isAuthenticated } = useAuthContext();
 const usePersonalTags = computed(() => canEditPersonalContactFields.value && !canManageTags.value);
-const showPersonalCallsButton = computed(() =>
-  canPersonalCalls.value
-  && Boolean(userId.value)
-  && (
-    canAccessPath('/personal-calls')
-    || canAccessPath(`/contacts/${userId.value}/conference`)
-  )
+
+const calendarFilterLabel = computed(() => {
+  if (calendarPreset.value === 'today') return t('contacts.crmCalendar.today');
+  if (calendarPreset.value === 'week') return t('contacts.crmCalendar.week');
+  if (calendarPreset.value === 'month') return t('contacts.crmCalendar.month');
+  if (calendarPreset.value === 'date') return t('contacts.crmCalendar.onDate');
+  return t('contacts.crmCalendar.button');
+});
+const showInboundCallsButton = computed(() =>
+  !props.demoMode && isEditor.value && canAccessPath('/inbound-calls')
 );
+const inboundUnseenCount = ref(0);
+let inboundUnseenTimer = null;
+let unsubscribeInboundJournal = null;
+
+async function loadInboundUnseen() {
+  if (!showInboundCallsButton.value) return;
+  try {
+    inboundUnseenCount.value = await inboundCallService.unseenCount();
+  } catch {
+    /* бейдж необязателен */
+  }
+}
+
+function scheduleInboundUnseen() {
+  if (inboundUnseenTimer) clearTimeout(inboundUnseenTimer);
+  inboundUnseenTimer = setTimeout(loadInboundUnseen, 500);
+}
+
 const showScheduleCallButton = computed(() =>
   canScheduleCalls.value
   && (
@@ -750,38 +917,12 @@ const filterNewMessages = ref('');
 const filterNewMessagesDate = ref('');
 const filterBlocked = ref('all');
 
-// Уведомления для приватных сообщений / звонков
-const privateUnreadCount = ref(0);
-const upcomingCallsCount = ref(0);
-
-// Функция для загрузки количества непрочитанных приватных сообщений
-async function loadPrivateUnreadCount() {
-  try {
-    const response = await getPrivateUnreadCount();
-    if (response.success) {
-      privateUnreadCount.value = response.unreadCount || 0;
-    }
-  } catch (error) {
-    console.error('[ContactTable] Ошибка загрузки непрочитанных сообщений:', error);
-    privateUnreadCount.value = 0;
-  }
-}
-
-async function loadUpcomingCallsCount() {
-  if (!canPersonalCalls.value) {
-    upcomingCallsCount.value = 0;
-    return;
-  }
-  try {
-    const data = await conferenceService.getMyUpcomingCallsCount();
-    upcomingCallsCount.value = Number(data.count) || 0;
-  } catch {
-    upcomingCallsCount.value = 0;
-  }
-}
+// Уведомления для приватных сообщений — общий счётчик, обновляется по WS
+const { unreadPrivate: privateUnreadCount } = useInboxUnread();
 
 const availableTags = ref([]);
 const selectedTagIds = ref([]);
+const excludedTagIds = ref([]);
 const isLoadingTags = ref(false);
 
 async function loadAvailableTags() {
@@ -927,6 +1068,15 @@ function isFieldRevealed(contactId, field) {
   return Boolean(revealedFields.value[personalFieldKey(contactId, field)]);
 }
 
+function revealField(contactId, field) {
+  const key = personalFieldKey(contactId, field);
+  if (revealedFields.value[key]) return;
+  revealedFields.value = {
+    ...revealedFields.value,
+    [key]: true
+  };
+}
+
 function toggleFieldReveal(contactId, field) {
   const key = personalFieldKey(contactId, field);
   if (revealedFields.value[key]) {
@@ -945,6 +1095,31 @@ function clearRevealedFields() {
   revealedFields.value = {};
 }
 
+async function copyContactCell(value) {
+  const text = String(value || '').trim();
+  if (!text || text === '-') return;
+  const ok = await copyTextToClipboard(text);
+  if (ok) ElMessage.success(t('contacts.copied'));
+  else ElMessage.error(t('contacts.copyError'));
+}
+
+async function onPersonalFieldClick(contactId, field, value) {
+  const text = String(value || '').trim();
+  if (!text || text === '-') return;
+  revealField(contactId, field);
+  await copyContactCell(text);
+}
+
+function isOpenModifier(event) {
+  return Boolean(event?.metaKey || event?.ctrlKey || event?.button === 1);
+}
+
+async function onCrmLinkClick(event, url) {
+  if (isOpenModifier(event)) return;
+  event.preventDefault();
+  await copyContactCell(url);
+}
+
 function getCompactMask(field, value) {
   if (field === 'email') return '•••@•••';
   if (field === 'phone') return '•••';
@@ -961,6 +1136,7 @@ function getPersonalFieldDisplay(contactId, field, value) {
 
 function getFieldTitle(contactId, field, value) {
   if (!value || value === '-') return '';
+  if (field === 'email' || field === 'phone') return t('contacts.clickToCopy');
   return isFieldRevealed(contactId, field) ? t('contacts.clickToHide') : t('contacts.clickToReveal');
 }
 
@@ -994,7 +1170,11 @@ const canStartCall = computed(() => {
   return n >= 1 && n <= 3;
 });
 
-const hasBulkActions = computed(() => canManageTags.value || usePersonalTags.value || canBroadcast.value || canEditContacts.value || canDeleteMessages.value || canDeleteData.value);
+const hasBulkActions = computed(() => isEditorRole.value || canManageTags.value || usePersonalTags.value || canBroadcast.value || canEditContacts.value || canDeleteMessages.value || canDeleteData.value);
+
+const canCreateCrmEvent = computed(() => (
+  canViewContacts.value && selectedRegisteredUserIds.value.length === 1
+));
 
 const showAdvancedFilters = ref(false);
 
@@ -1007,6 +1187,7 @@ const hasAdvancedFilters = computed(() => Boolean(
   || filterNewMessagesDate.value
   || (filterBlocked.value && filterBlocked.value !== 'all')
   || selectedTagIds.value.length > 0
+  || excludedTagIds.value.length > 0
 ));
 
 function toggleAdvancedFilters() {
@@ -1035,6 +1216,7 @@ function buildFiltersSnapshot() {
     newMessagesDate: formatDateOnly(filterNewMessagesDate.value) || null,
     blocked: filterBlocked.value || 'all',
     tagIds: Array.isArray(selectedTagIds.value) ? [...selectedTagIds.value] : [],
+    excludeTagIds: Array.isArray(excludedTagIds.value) ? [...excludedTagIds.value] : [],
     pageSize: resolvePageLimit(),
     currentPage: Math.max(1, Number(currentPage.value) || 1),
     showAdvancedFilters: Boolean(showAdvancedFilters.value)
@@ -1063,6 +1245,12 @@ function restoreFiltersSnapshot(saved) {
       .filter((id) => Number.isInteger(id) && id > 0 && allowedTagIds.has(id))
     : [];
   selectedTagIds.value = restoredTagIds;
+  const restoredExcludeTagIds = Array.isArray(saved.excludeTagIds)
+    ? saved.excludeTagIds
+      .map((id) => Number(id))
+      .filter((id) => Number.isInteger(id) && id > 0 && allowedTagIds.has(id))
+    : [];
+  excludedTagIds.value = restoredExcludeTagIds;
 
   const nextPageSize = Number(saved.pageSize);
   pageSize.value = PAGE_SIZE_OPTIONS.includes(nextPageSize) ? nextPageSize : 100;
@@ -1081,6 +1269,7 @@ function restoreFiltersSnapshot(saved) {
     || filterNewMessagesDate.value
     || (filterBlocked.value && filterBlocked.value !== 'all')
     || selectedTagIds.value.length > 0
+    || excludedTagIds.value.length > 0
   ) {
     showAdvancedFilters.value = true;
   }
@@ -1130,8 +1319,8 @@ const tableColspan = computed(() => {
   let count = isEditorRole.value
     ? visibleColumnKeys.value.length
     : CONTACT_TABLE_COLUMNS.filter((column) => column.defaultVisible).length;
-  if (canViewContacts.value) count += 1;
-  if (isEditorRole.value) count += 1;
+  if (canViewContacts.value || props.demoMode) count += 1;
+  if (isEditorRole.value || props.demoMode) count += 1;
   return Math.max(count, 1);
 });
 
@@ -1188,6 +1377,18 @@ function formatContactLastMessageAt(contact) {
   return formatContactDate(value);
 }
 
+function formatContactEventAt(contact) {
+  const value = contact.event_at;
+  if (!value) return '-';
+  const time = formatContactDate(value);
+  const kind = contact.event_kind === 'conference'
+    ? t('contacts.crmCalendar.kindConference')
+    : contact.event_kind === 'crm'
+      ? t('contacts.crmCalendar.kindEvent')
+      : '';
+  return kind ? `${time} · ${kind}` : time;
+}
+
 function formatImportedBy(contact) {
   if (contact.imported_by_email) return contact.imported_by_email;
   if (contact.imported_by_user_id) return `#${contact.imported_by_user_id}`;
@@ -1198,14 +1399,6 @@ function formatImportedByRole(contact) {
   if (!contact.imported_by_role) return '-';
   return getRoleDisplayName(contact.imported_by_role) || contact.imported_by_role;
 }
-
-watch(visibleColumnKeys, (keys) => {
-  if (!isEditorRole.value) return;
-  if (!keys.length) {
-    visibleColumnKeys.value = ['id'];
-    saveVisibleColumns();
-  }
-}, { deep: true });
 
 watch(showAdvancedFilters, (isOpen) => {
   if (isOpen) {
@@ -1254,6 +1447,10 @@ function buildFilterParams(options = {}) {
     if (usePersonalTags.value) params.myTagIds = selectedTagIds.value.join(',');
     else params.tagIds = selectedTagIds.value.join(',');
   }
+  if (excludedTagIds.value.length > 0) {
+    if (usePersonalTags.value) params.excludeMyTagIds = excludedTagIds.value.join(',');
+    else params.excludeTagIds = excludedTagIds.value.join(',');
+  }
   if (filterCreatedDateFrom.value) params.createdDateFrom = formatDateOnly(filterCreatedDateFrom.value);
   if (filterCreatedDateTo.value) params.createdDateTo = formatDateOnly(filterCreatedDateTo.value);
   if (filterMessageDateFrom.value) params.messageDateFrom = formatDateOnly(filterMessageDateFrom.value);
@@ -1283,7 +1480,13 @@ async function selectAllMatchingIds() {
   const requestId = ++selectAllRequestId;
   const { ids } = await getContactIds(buildIdsFilterParams());
   if (requestId !== selectAllRequestId) return;
-  selectedIds.value = Array.isArray(ids) ? [...ids] : [];
+  let nextIds = Array.isArray(ids) ? [...ids] : [];
+  if (calendarPreset.value) {
+    const ordered = await loadAgendaContactIds();
+    const allowed = new Set(ordered.map((id) => Number(id)));
+    nextIds = nextIds.filter((id) => allowed.has(Number(id)));
+  }
+  selectedIds.value = nextIds;
   selectAll.value = selectedIds.value.length > 0;
   keepAllMatchingSelection.value = selectedIds.value.length > 0;
 }
@@ -1313,6 +1516,7 @@ async function setupInfiniteScroll() {
 }
 
 async function loadContactsPage(options = {}) {
+  if (props.demoMode) return;
   if (!isAuthenticated.value) return;
   const append = Boolean(options.append) && isPageSizeAll.value;
 
@@ -1332,7 +1536,13 @@ async function loadContactsPage(options = {}) {
       await selectAllMatchingIds();
     }
 
-    const result = await getContacts(buildFilterParams({ append }));
+    let result;
+    if (calendarPreset.value) {
+      result = await loadContactsForCalendarFilter({ append });
+    } else {
+      agendaByContactId.value = {};
+      result = await getContacts(buildFilterParams({ append }));
+    }
     const chunk = result.contacts || [];
     totalContacts.value = result.total || 0;
 
@@ -1507,6 +1717,7 @@ function scheduleContactsWsReconnect() {
 }
 
 function setupContactsWebSocket() {
+  if (props.demoMode) return;
   if (wsClosedByUs) return;
   if (wsReconnectTimer) {
     clearTimeout(wsReconnectTimer);
@@ -1563,36 +1774,150 @@ function setupContactsWebSocket() {
   };
 }
 
+/*
+ * «Назад» из карточки контакта — на то же место списка: страница прокручивается
+ * не окном, а контейнером макета, браузер эту позицию не запоминает.
+ */
+const SCROLL_STATE_KEY = 'contactsListScroll';
+const SCROLL_STATE_TTL_MS = 30 * 60 * 1000;
+/** Больше порций при возврате в режиме «Все» не догружаем — иначе долгое ожидание. */
+const SCROLL_RESTORE_MAX_CHUNKS = 30;
+const SCROLL_RESTORE_TIMEOUT_MS = 2500;
+const sectionRef = ref(null);
+
+function findScrollContainer() {
+  let node = sectionRef.value?.parentElement;
+  while (node && node !== document.body) {
+    const overflowY = getComputedStyle(node).overflowY;
+    if ((overflowY === 'auto' || overflowY === 'scroll') && node.scrollHeight > node.clientHeight) return node;
+    node = node.parentElement;
+  }
+  return document.scrollingElement || document.documentElement;
+}
+
+function scrollStateKey() {
+  return JSON.stringify({ filters: buildFiltersSnapshot(), owner: route.query.owner || '' });
+}
+
+function saveScrollState() {
+  try {
+    sessionStorage.setItem(SCROLL_STATE_KEY, JSON.stringify({
+      top: findScrollContainer().scrollTop,
+      loaded: pageContacts.value.length,
+      key: scrollStateKey(),
+      position: window.history.state?.position ?? null,
+      at: Date.now(),
+    }));
+  } catch {
+    /* sessionStorage недоступен — без восстановления */
+  }
+}
+
+function takeScrollState() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(SCROLL_STATE_KEY) || 'null');
+    sessionStorage.removeItem(SCROLL_STATE_KEY);
+    if (!saved || Date.now() - Number(saved.at) > SCROLL_STATE_TTL_MS) return null;
+    /* Только возврат на ту же запись истории; заход из меню открывает список сверху */
+    if (saved.position == null || saved.position !== window.history.state?.position) return null;
+    return saved;
+  } catch {
+    return null;
+  }
+}
+
+async function restoreScrollState() {
+  const saved = takeScrollState();
+  if (!saved || saved.key !== scrollStateKey()) return;
+  if (isPageSizeAll.value) {
+    let chunks = 0;
+    while (
+      pageContacts.value.length < saved.loaded
+      && scrollHasMore.value
+      && chunks < SCROLL_RESTORE_MAX_CHUNKS
+    ) {
+      chunks += 1;
+      await loadContactsPage({ append: true });
+    }
+  }
+  await nextTick();
+  const top = Number(saved.top) || 0;
+  const started = Date.now();
+  await new Promise((resolve) => {
+    const tick = () => {
+      const el = findScrollContainer();
+      if (el.scrollHeight - el.clientHeight >= top || Date.now() - started > SCROLL_RESTORE_TIMEOUT_MS) {
+        el.scrollTop = top;
+        resolve();
+      } else {
+        requestAnimationFrame(tick);
+      }
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+onBeforeRouteLeave(() => {
+  if (props.demoMode) return;
+  saveScrollState();
+});
+
+/**
+ * Этап A: сначала сохранённые фильтры → таблица (корректный первый /users).
+ * roles/теги/счётчики — параллельно в фоне, не блокируют выдачу.
+ * Контракт фильтров и API не меняем.
+ */
+async function bootstrapContactsTable({ restoreScroll = false } = {}) {
+  await Promise.all([
+    loadSavedFilters(),
+    hydrateContactTableColumns()
+  ]);
+
+  const sideLoads = Promise.all([
+    fetchRoles()
+      .then(() => loadAvailableTags())
+      .then(() => setupTagsTableWebSocket()),
+  ]).catch((error) => {
+    console.log('[ContactTable] Фоновая загрузка roles/tags/counts:', error?.message || error);
+  });
+
+  await loadContactsPage();
+  if (restoreScroll) await restoreScrollState();
+  if (!showAdvancedFilters.value && hasAdvancedFilters.value) {
+    showAdvancedFilters.value = true;
+  }
+  // Не ждём sideLoads: таблица уже на экране, теги/счётчики дорисуются
+  void sideLoads;
+}
+
 onMounted(async () => {
+  if (props.demoMode) return;
   if (isAuthenticated.value) {
     try {
-      await fetchRoles();
-      await loadPrivateUnreadCount();
-      await loadUpcomingCallsCount();
-      await loadAvailableTags();
-      await setupTagsTableWebSocket();
-      await loadSavedFilters();
-      await loadContactsPage();
-      if (!showAdvancedFilters.value && hasAdvancedFilters.value) {
-        showAdvancedFilters.value = true;
-      }
+      await bootstrapContactsTable({ restoreScroll: true });
     } catch (error) {
       console.log('[ContactTable] Ошибка загрузки в onMounted:', error.message);
     }
   }
   wsClosedByUs = false;
   setupContactsWebSocket();
+  unsubscribeInboundJournal = websocketServiceModule.websocketService.onPersistent(
+    'inbound-calls-journal-updated',
+    scheduleInboundUnseen
+  );
+  loadInboundUnseen();
+});
+
+watch(showInboundCallsButton, (visible) => {
+  if (visible) loadInboundUnseen();
 });
 
 watch(isAuthenticated, async (newValue) => {
+  if (props.demoMode) return;
   if (newValue) {
     try {
       filtersHydrated.value = false;
-      await fetchRoles();
-      await loadAvailableTags();
-      await setupTagsTableWebSocket();
-      await loadSavedFilters();
-      await loadContactsPage();
+      await bootstrapContactsTable({ restoreScroll: false });
       wsClosedByUs = false;
       setupContactsWebSocket();
     } catch (error) {
@@ -1626,6 +1951,9 @@ onUnmounted(() => {
     unsubscribeTagsTableUpdate();
     unsubscribeTagsTableUpdate = null;
   }
+  unsubscribeInboundJournal?.();
+  unsubscribeInboundJournal = null;
+  if (inboundUnseenTimer) clearTimeout(inboundUnseenTimer);
 });
 
 function resetFilters() {
@@ -1639,6 +1967,9 @@ function resetFilters() {
   filterNewMessagesDate.value = '';
   filterBlocked.value = 'all';
   selectedTagIds.value = [];
+  excludedTagIds.value = [];
+  calendarPreset.value = '';
+  calendarFilterDate.value = '';
   showAdvancedFilters.value = false;
   applyFilters(true);
 }
@@ -1754,16 +2085,8 @@ function goToPersonalMessages() {
   router.push({ name: 'personal-messages' });
 }
 
-function goToPersonalCalls() {
-  const id = userId?.value;
-  if (!id) {
-    ElMessage.warning(t('contacts.calls.needAuth'));
-    return;
-  }
-  router.push({
-    name: 'contact-conference',
-    params: { id: String(id) },
-  });
+function goToInboundCalls() {
+  router.push({ name: 'inbound-calls' });
 }
 
 function goToBroadcastPage() {
@@ -1784,7 +2107,123 @@ function goToBroadcastPage() {
   });
 }
 
-/** Чекбоксы → календарь звонков контакта (/contacts/:id/conference). */
+function goToBroadcastHistoryPage() {
+  router.push({ name: 'contacts-broadcast-history' });
+}
+
+async function loadAgendaContactIds() {
+  const range = calendarFilterBounds(
+    calendarPreset.value,
+    'Europe/Moscow',
+    new Date(),
+    calendarFilterDate.value
+  );
+  if (!range) {
+    agendaByContactId.value = {};
+    return [];
+  }
+  const data = await crmCalendarService.listAgendaContacts(range);
+  const items = Array.isArray(data.items) ? data.items : [];
+  const map = {};
+  for (const item of items) {
+    map[String(item.contact_user_id)] = item;
+  }
+  agendaByContactId.value = map;
+  return items.map((item) => item.contact_user_id);
+}
+
+function attachAgendaMeta(contacts) {
+  return (contacts || []).map((contact) => {
+    const item = agendaByContactId.value[String(contact.id)];
+    if (!item) return contact;
+    return {
+      ...contact,
+      event_at: item.starts_at,
+      event_kind: item.kind,
+    };
+  });
+}
+
+async function loadContactsForCalendarFilter({ append = false } = {}) {
+  const ordered = await loadAgendaContactIds();
+  const { ids: scopedIds } = await getContactIds(buildIdsFilterParams());
+  const allowed = new Set((scopedIds || []).map((id) => Number(id)));
+  const filtered = ordered.filter((id) => allowed.has(Number(id)));
+  const total = filtered.length;
+  let slice;
+  if (isPageSizeAll.value) {
+    const offset = append ? pageContacts.value.length : 0;
+    slice = filtered.slice(offset, offset + ALL_MODE_CHUNK);
+  } else {
+    const limit = resolvePageLimit();
+    const offset = Math.max(0, (currentPage.value - 1) * limit);
+    slice = filtered.slice(offset, offset + limit);
+  }
+  if (!slice.length) {
+    return { contacts: [], total, limit: slice.length, offset: 0, hasMore: false };
+  }
+  const packed = await getContacts({
+    ...buildFilterParams({ append: false }),
+    ids: slice.join(','),
+    limit: 0,
+    offset: 0,
+  });
+  const byId = new Map((packed.contacts || []).map((c) => [Number(c.id), c]));
+  const contacts = attachAgendaMeta(
+    slice.map((id) => byId.get(Number(id))).filter(Boolean)
+  );
+  return { contacts, total, limit: slice.length, offset: 0, hasMore: false };
+}
+
+function onCalendarFilterCommand(command) {
+  if (command === 'reset') {
+    calendarPreset.value = '';
+    calendarFilterDate.value = '';
+    applyFilters(true);
+    return;
+  }
+  if (command === 'date') {
+    calendarPreset.value = 'date';
+    if (calendarFilterDate.value) applyFilters(true);
+    return;
+  }
+  if (command === 'today' || command === 'week' || command === 'month') {
+    calendarPreset.value = command;
+    calendarFilterDate.value = '';
+    applyFilters(true);
+  }
+}
+
+function onCalendarDateChange() {
+  if (calendarPreset.value !== 'date') return;
+  if (!calendarFilterDate.value) {
+    agendaByContactId.value = {};
+    pageContacts.value = [];
+    totalContacts.value = 0;
+    return;
+  }
+  applyFilters(true);
+}
+
+function openCreateCrmEvent() {
+  if (selectedCount.value !== 1) {
+    ElMessage.warning(t('contacts.crmCalendar.needOneContact'));
+    return;
+  }
+  const id = selectedIdsForActions.value[0];
+  if (!id || String(id).startsWith('guest_')) {
+    ElMessage.warning(t('contacts.crmCalendar.needOneContact'));
+    return;
+  }
+  crmEventContactId.value = id;
+  crmEventDialogVisible.value = true;
+}
+
+function onCrmEventSaved() {
+  loadContactsPage();
+}
+
+/** Чекбоксы → календарь назначения (/contacts-list/calls/calendar?ids=). */
 function goToCallCalendar() {
   const ids = selectedRegisteredUserIds.value;
   if (!ids.length) {
@@ -1802,12 +2241,10 @@ function goToCallCalendar() {
   if (selectedGuestCount.value > 0) {
     ElMessage.info(t('contacts.conference.bulk.guestsExcluded'));
   }
-  const primaryId = ids[0];
-  const extra = ids.slice(1);
+  // TZ_CALL_SYSTEM: 1 → 1:1, 2–3 → multi, всегда через календарь слотов
   router.push({
-    name: 'contact-conference',
-    params: { id: String(primaryId) },
-    query: extra.length ? { participantIds: extra.join(',') } : {},
+    name: 'contacts-calls-calendar',
+    query: { ids: ids.join(',') },
   });
 }
 
@@ -1827,9 +2264,14 @@ function goToSiteParserPage() {
   const ids = selectedRegisteredUserIds.value;
   sessionStorage.setItem('contactSiteParserIds', ids.join(','));
   router.push({
-    name: 'contacts-site-parser',
+    name: 'ai-site-parser-settings',
     query: ids.length <= 80 ? { ids: ids.join(',') } : {}
   });
+}
+
+/** Список последних прогонов — без выбора контактов. */
+function goToParserRunsPage() {
+  router.push({ name: 'ai-site-parser-settings', hash: '#parser-runs' });
 }
 
 async function openBulkTagsDialog() {
@@ -2035,6 +2477,10 @@ async function deleteMessagesSelected() {
   white-space: nowrap;
 }
 
+.contacts-calendar-date {
+  width: 180px;
+}
+
 .toolbar-group-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2187,8 +2633,7 @@ async function deleteMessagesSelected() {
 }
 
 .filter-tags {
-  grid-column: 1 / -1;
-  max-width: 520px;
+  max-width: none;
 }
 
 .filters-actions {
@@ -2383,7 +2828,8 @@ async function deleteMessagesSelected() {
 
 .col-id,
 .col-type,
-.col-date {
+.col-date,
+.col-event-at {
   white-space: nowrap;
 }
 
@@ -2424,6 +2870,15 @@ async function deleteMessagesSelected() {
 
 .columns-menu__reset {
   margin-top: 10px;
+}
+
+.copyable-cell {
+  cursor: pointer;
+}
+
+.copyable-cell:hover {
+  color: var(--color-primary-dark);
+  background: color-mix(in srgb, var(--color-primary) 8%, transparent);
 }
 
 .personal-field {
@@ -2470,11 +2925,16 @@ async function deleteMessagesSelected() {
 }
 
 .editor-badge {
-  background: color-mix(in srgb, var(--color-accent) 15%, white);
-  color: var(--color-accent);
+  background: color-mix(in srgb, #16a34a 14%, white);
+  color: #15803d;
   padding: 2px 8px;
   border-radius: 12px;
   font-size: var(--font-size-xs);
+  font-weight: 600;
+}
+
+.contact-row--editor > td:first-child {
+  box-shadow: inset 3px 0 0 #16a34a;
 }
 
 .readonly-badge {
@@ -2532,9 +2992,6 @@ async function deleteMessagesSelected() {
     justify-content: flex-start;
   }
 
-  .filter-tags {
-    max-width: none;
-  }
 }
 
 @media (max-width: 768px) {

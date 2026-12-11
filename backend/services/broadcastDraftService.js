@@ -6,9 +6,11 @@
  */
 
 const logger = require('../utils/logger');
+const { httpError } = require('../utils/publicError');
 const db = require('../db');
 const broadcastAiAgentService = require('./broadcastAiAgentService');
 const broadcastSendService = require('./broadcastSendService');
+const broadcastLetterFieldsService = require('./broadcastLetterFieldsService');
 
 const WEEKDAY_TO_ISO = {
   Mon: 1,
@@ -73,8 +75,8 @@ function getZonedParts(timeZone = 'Europe/Moscow', date = new Date()) {
 
 function isWithinSchedule(campaign, date = new Date()) {
   const days = normalizeScheduleDays(campaign?.schedule_days);
-  const hourStart = normalizeHour(campaign?.schedule_hour_start, 10);
-  const hourEnd = normalizeHour(campaign?.schedule_hour_end, 18);
+  const hourStart = normalizeHour(campaign?.schedule_hour_start, 0);
+  const hourEnd = normalizeHour(campaign?.schedule_hour_end, 0);
   const tz = String(campaign?.schedule_timezone || 'Europe/Moscow');
   const parts = getZonedParts(tz, date);
 
@@ -106,7 +108,7 @@ async function upsertDraftDelivery({
   const safeSubject = String(subject || '').trim() || 'Новое сообщение';
   const safeBody = String(body || '').trim();
   if (!safeBody) {
-    throw new Error('Пустой текст черновика');
+    throw httpError(400, 'Пустой текст черновика');
   }
 
   const existing = await db.getQuery()(
@@ -166,20 +168,123 @@ async function upsertDraftDelivery({
   return rows[0];
 }
 
+async function getCampaignComposeAnchors(campaignId) {
+  const { rows } = await db.getQuery()(
+    `SELECT
+       subject,
+       coalesce(greeting, '') AS greeting,
+       coalesce(message_body, '') AS message_body,
+       coalesce(signature, '') AS signature,
+       coalesce(legal_footer, '') AS legal_footer
+     FROM broadcast_campaigns
+     WHERE id = $1`,
+    [campaignId]
+  );
+  return rows[0] || null;
+}
+
+function attachDraftParts(draft, campaign) {
+  if (!draft) return null;
+  const { decomposeEmailBody } = require('../utils/broadcastEmailCompose');
+
+  const anchors = campaign || {};
+  const parts = decomposeEmailBody(draft.body || '', {
+    offerBody: anchors.message_body || '',
+    signature: anchors.signature || '',
+    legalFooter: anchors.legal_footer || ''
+  });
+
+  return {
+    ...draft,
+    greeting: parts.greeting,
+    message: parts.body,
+    signature: parts.signature,
+    legal_footer: parts.legal_footer,
+    fingerprint: parts.fingerprint || null,
+    parts: {
+      greeting: parts.greeting,
+      body: parts.body,
+      signature: parts.signature,
+      legal_footer: parts.legal_footer,
+      fingerprint: parts.fingerprint || null
+    }
+  };
+}
+
 async function updateDraftContent({
   campaignId,
   recipientUserId,
   subject,
-  body
+  body,
+  greeting,
+  message,
+  signature,
+  legalFooter
 }) {
+  const {
+    composeEmailBody,
+    decomposeEmailBody,
+    resolveGreeting
+  } = require('../utils/broadcastEmailCompose');
+
   const encryptionKey = getEncryptionKey();
-  const safeSubject = subject !== undefined
+  const campaign = await getCampaignComposeAnchors(campaignId);
+  if (!campaign) {
+    throw httpError(404, 'Рассылка не найдена');
+  }
+
+  const current = await getDraftRaw({ campaignId, recipientUserId });
+  let nextSubject = subject !== undefined
     ? (String(subject || '').trim() || 'Новое сообщение')
     : null;
-  const safeBody = body !== undefined ? String(body || '').trim() : null;
+  let nextBody = body !== undefined ? String(body || '').trim() : null;
 
-  if (safeBody !== null && !safeBody) {
-    throw new Error('Пустой текст черновика');
+  const hasParts = greeting !== undefined
+    || message !== undefined
+    || signature !== undefined
+    || legalFooter !== undefined;
+
+  if (hasParts) {
+    const currentParts = decomposeEmailBody(current?.body || '', {
+      offerBody: campaign.message_body || '',
+      signature: campaign.signature || '',
+      legalFooter: campaign.legal_footer || ''
+    });
+    const nextGreeting = greeting !== undefined
+      ? resolveGreeting(greeting)
+      : currentParts.greeting;
+    const nextMessage = message !== undefined
+      ? String(message || '').trim()
+      : currentParts.body;
+    const nextSignature = signature !== undefined
+      ? String(signature || '').trim()
+      : currentParts.signature;
+    const nextLegal = legalFooter !== undefined
+      ? String(legalFooter || '').trim()
+      : currentParts.legal_footer;
+    const fingerprint = currentParts.fingerprint || '';
+
+    if (!nextMessage) {
+      throw httpError(400, 'Пустой текст черновика');
+    }
+
+    nextBody = composeEmailBody({
+      greeting: nextGreeting,
+      body: nextMessage,
+      signature: nextSignature,
+      legalFooter: nextLegal,
+      fingerprint
+    });
+    if (nextSubject === null && current?.subject) {
+      nextSubject = current.subject;
+    }
+    if (nextSubject === null) {
+      nextSubject = String(campaign.subject || '').trim() || 'Новое сообщение';
+    }
+  }
+
+  if (nextBody !== null && !nextBody) {
+    throw httpError(400, 'Пустой текст черновика');
   }
 
   const { rows } = await db.getQuery()(
@@ -211,19 +316,19 @@ async function updateDraftContent({
          WHEN body_encrypted IS NULL OR body_encrypted = '' THEN NULL
          ELSE decrypt_text(body_encrypted, $5)
        END AS body`,
-    [campaignId, recipientUserId, safeSubject, safeBody, encryptionKey]
+    [campaignId, recipientUserId, nextSubject, nextBody, encryptionKey]
   );
 
   if (rows.length) {
-    return rows[0];
+    return attachDraftParts(rows[0], campaign);
   }
 
   // Превью/правка до массовой подготовки: создаём черновик, если строки ещё нет
   const conversation = await broadcastSendService.getOrCreateConversation(recipientUserId);
-  const existingSubject = safeSubject || 'Новое сообщение';
-  const existingBody = safeBody;
+  const existingSubject = nextSubject || 'Новое сообщение';
+  const existingBody = nextBody;
   if (!existingBody) {
-    throw new Error('Черновик не найден или уже отправлен');
+    throw httpError(404, 'Черновик не найден или уже отправлен');
   }
 
   const upserted = await upsertDraftDelivery({
@@ -235,7 +340,7 @@ async function updateDraftContent({
   });
 
   if (upserted?.skipped) {
-    throw new Error('Черновик не найден или уже отправлен');
+    throw httpError(404, 'Черновик не найден или уже отправлен');
   }
 
   await refreshDraftCounters(campaignId).catch(() => {});
@@ -243,7 +348,7 @@ async function updateDraftContent({
   return getDraft({ campaignId, recipientUserId });
 }
 
-async function getDraft({ campaignId, recipientUserId }) {
+async function getDraftRaw({ campaignId, recipientUserId }) {
   const encryptionKey = getEncryptionKey();
   const { rows } = await db.getQuery()(
     `SELECT
@@ -268,6 +373,13 @@ async function getDraft({ campaignId, recipientUserId }) {
   );
 
   return rows[0] || null;
+}
+
+async function getDraft({ campaignId, recipientUserId }) {
+  const draft = await getDraftRaw({ campaignId, recipientUserId });
+  if (!draft) return null;
+  const campaign = await getCampaignComposeAnchors(campaignId);
+  return attachDraftParts(draft, campaign);
 }
 
 async function listDrafts(campaignId) {
@@ -414,12 +526,12 @@ async function prepareCampaignDrafts({ campaignId, useAi = true }) {
   const broadcastService = require('./broadcastService');
   let campaign = await broadcastService.getCampaignById(campaignId);
   if (!campaign) {
-    throw new Error('campaign_not_found');
+    throw httpError(404, 'campaign_not_found');
   }
 
   // interrupted — recoverable: можно повторить prepare
   if (['completed', 'in_progress'].includes(campaign.status)) {
-    throw new Error(`campaign_cannot_prepare_from_${campaign.status}`);
+    throw httpError(409, `campaign_cannot_prepare_from_${campaign.status}`);
   }
 
   // Защита от параллельного prepare одной кампании
@@ -450,24 +562,33 @@ async function prepareCampaignDrafts({ campaignId, useAi = true }) {
   const templateLegal = String(campaign.legal_footer || '').trim();
   if (!templateBody) {
     await failPrepare(campaignId, 'Пустой шаблон сообщения');
-    throw new Error('Пустой шаблон сообщения');
+    throw httpError(400, 'Пустой шаблон сообщения');
   }
   if (!recipientIds.length) {
     await failPrepare(campaignId, 'Нет получателей для подготовки черновиков');
-    throw new Error('Нет получателей для подготовки черновиков');
+    throw httpError(400, 'Нет получателей для подготовки черновиков');
   }
 
-  const aiWanted = Boolean(useAi && campaign.ai_personalize);
+  const { hasLetterFields, unknownLetterFields, renderLetterFields } = require('../utils/broadcastLetterFields');
+  const unknownFields = unknownLetterFields(templateSubject, templateGreeting);
+  if (unknownFields.length) {
+    const message = `Неизвестное поле в шаблоне: ${unknownFields.map((n) => `{${n}}`).join(', ')}`;
+    await failPrepare(campaignId, message);
+    throw httpError(400, message);
+  }
+  const letterFields = hasLetterFields(templateSubject, templateGreeting);
+
+  const aiWanted = Boolean(useAi && campaign.ai_personalize) && !letterFields;
   let aiSettings = null;
   if (aiWanted) {
     aiSettings = await broadcastAiAgentService.getSettings();
     if (!aiSettings.enabled) {
       await failPrepare(campaignId, 'AI-агент выключен. Включите агента во вкладке «AI-агент»');
-      throw new Error('AI-агент выключен');
+      throw httpError(409, 'AI-агент выключен');
     }
     if (!aiSettings.model) {
       await failPrepare(campaignId, 'Модель AI не выбрана');
-      throw new Error('Модель AI не выбрана');
+      throw httpError(409, 'Модель AI не выбрана');
     }
   }
 
@@ -510,7 +631,20 @@ async function prepareCampaignDrafts({ campaignId, useAi = true }) {
       let personalized = false;
       let personalizeReason = 'template';
 
-      if (aiWanted) {
+      if (letterFields) {
+        const values = await broadcastLetterFieldsService.getLetterFields(recipientUserId);
+        subject = renderLetterFields(templateSubject, values);
+        body = composeEmailBody({
+          greeting: renderLetterFields(templateGreeting, values),
+          body: templateBody,
+          signature: templateSignature,
+          legalFooter: templateLegal,
+          fingerprint
+        });
+        personalized = true;
+        personalizeReason = 'fields';
+        personalizedOk += 1;
+      } else if (aiWanted) {
         const result = await broadcastAiAgentService.personalizeForRecipient({
           userId: recipientUserId,
           subject: templateSubject,
@@ -639,7 +773,7 @@ async function prepareCampaignDrafts({ campaignId, useAi = true }) {
  * Недавние сгенерированные/подготовленные черновики для истории AI-агента.
  * Не зависит от sessionStorage браузера.
  */
-async function listRecentGeneratedDrafts({ limit = 50 } = {}) {
+async function listRecentGeneratedDrafts({ limit = 50, senderId = null } = {}) {
   const encryptionKey = getEncryptionKey();
   const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
 
@@ -665,6 +799,7 @@ async function listRecentGeneratedDrafts({ limit = 50 } = {}) {
      WHERE d.status IN ('draft', 'sent', 'error')
        AND d.body_encrypted IS NOT NULL
        AND d.body_encrypted <> ''
+       AND ($3::int IS NULL OR c.sender_id = $3::int)
        AND (
          c.status IN ('preparing', 'ready', 'paused', 'queued', 'in_progress', 'interrupted')
          OR (
@@ -674,7 +809,7 @@ async function listRecentGeneratedDrafts({ limit = 50 } = {}) {
        )
      ORDER BY d.updated_at DESC
      LIMIT $1`,
-    [safeLimit, encryptionKey]
+    [safeLimit, encryptionKey, senderId]
   );
 
   return rows;

@@ -3,19 +3,19 @@
  * All rights reserved.
  *
  * ИИ-бот парсера сайтов контактов:
- * settings → crawl → LLM summary → comment (AUTO ENRICH block).
+ * settings, crawl helpers, site tags; прогоны — contactParseProposeService (CRM через Accept).
  */
 
 const crypto = require('crypto');
 const axios = require('axios');
 const logger = require('../utils/logger');
+const { httpError } = require('../utils/publicError');
 const db = require('../db');
 const ollamaConfig = require('./ollamaConfig');
 const aiProviderSettingsService = require('./aiProviderSettingsService');
 const userContactFilesService = require('./userContactFilesService');
 const aiQueue = require('./ai-queue');
 const { PRIORITY } = require('./ai-queue');
-const { crawlSite } = require('./siteCrawlerService');
 const identityService = require('./identity-service');
 
 const { isBlockedPublicEmailDomain } = require('../utils/publicEmailDomainSet');
@@ -38,6 +38,7 @@ const DEFAULTS = {
   max_body_bytes: 524288,
   schedule_batch_size: 10,
   job_concurrency: 4,
+  ai_concurrency: 1,
   system_prompt: `Ты — агент обогащения CRM-контакта по тексту сайта.
 Правила (строго):
 1. Используй ТОЛЬКО факты из PAGE_TEXT. Ничего не выдумывай.
@@ -68,58 +69,13 @@ const LIMITS = {
   scheduleBatchSizeMin: 1,
   scheduleBatchSizeMax: 50,
   jobConcurrencyMin: 1,
-  jobConcurrencyMax: 10
+  jobConcurrencyMax: 10,
+  aiConcurrencyMin: 1,
+  aiConcurrencyMax: 3
 };
 
-let jobChain = Promise.resolve();
 let scheduleTimer = null;
 let scheduleRunning = false;
-/** @type {Set<number>} */
-const cancelledJobIds = new Set();
-
-function requestCancelJob(jobId) {
-  const id = Number(jobId);
-  if (!Number.isInteger(id) || id <= 0) return false;
-  cancelledJobIds.add(id);
-  return true;
-}
-
-function clearCancelFlag(jobId) {
-  cancelledJobIds.delete(Number(jobId));
-}
-
-function isJobCancelled(jobId) {
-  return cancelledJobIds.has(Number(jobId));
-}
-
-async function isCancelRequested(jobId) {
-  const id = Number(jobId);
-  if (isJobCancelled(id)) return true;
-  try {
-    const { rows } = await db.getQuery()(
-      'SELECT status FROM contact_site_parser_jobs WHERE id = $1',
-      [id]
-    );
-    return String(rows[0]?.status || '') === 'cancelled';
-  } catch {
-    return isJobCancelled(id);
-  }
-}
-
-async function runPool(items, concurrency, worker) {
-  const list = Array.isArray(items) ? items : [];
-  const limit = Math.max(1, Math.min(10, Number(concurrency) || 1));
-  let cursor = 0;
-  const runners = Array.from({ length: Math.min(limit, Math.max(1, list.length)) }, async () => {
-    while (true) {
-      const index = cursor;
-      cursor += 1;
-      if (index >= list.length) return;
-      await worker(list[index], index);
-    }
-  });
-  await Promise.all(runners);
-}
 
 function getEncryptionKey() {
   const encryptionUtils = require('../utils/encryptionUtils');
@@ -156,6 +112,7 @@ function normalizeSettingsRow(row = {}) {
     max_body_bytes: clampNumber(row.max_body_bytes, LIMITS.maxBodyBytesMin, LIMITS.maxBodyBytesMax, DEFAULTS.max_body_bytes),
     schedule_batch_size: clampNumber(row.schedule_batch_size, LIMITS.scheduleBatchSizeMin, LIMITS.scheduleBatchSizeMax, DEFAULTS.schedule_batch_size),
     job_concurrency: clampNumber(row.job_concurrency, LIMITS.jobConcurrencyMin, LIMITS.jobConcurrencyMax, DEFAULTS.job_concurrency),
+    ai_concurrency: clampNumber(row.ai_concurrency, LIMITS.aiConcurrencyMin, LIMITS.aiConcurrencyMax, DEFAULTS.ai_concurrency),
     updated_at: row.updated_at || null,
     updated_by: row.updated_by || null
   };
@@ -168,7 +125,8 @@ async function getSettings() {
        id, enabled, schedule_enabled, interval_days, max_pages, max_blog_pages,
        allow_path_keywords, deny_path_keywords, use_email_domain_fallback,
        provider, model, temperature, max_tokens, timeout_ms, fetch_timeout_ms,
-       max_body_bytes, schedule_batch_size, job_concurrency, updated_at, updated_by,
+       max_body_bytes, schedule_batch_size, job_concurrency, ai_concurrency,
+       updated_at, updated_by,
        CASE
          WHEN system_prompt_encrypted IS NULL OR system_prompt_encrypted = '' THEN NULL
          ELSE decrypt_text(system_prompt_encrypted, $1)
@@ -236,7 +194,10 @@ async function saveSettings(payload = {}, updatedBy = null) {
       : current.schedule_batch_size,
     job_concurrency: payload.job_concurrency !== undefined
       ? clampNumber(payload.job_concurrency, LIMITS.jobConcurrencyMin, LIMITS.jobConcurrencyMax, DEFAULTS.job_concurrency)
-      : current.job_concurrency
+      : current.job_concurrency,
+    ai_concurrency: payload.ai_concurrency !== undefined
+      ? clampNumber(payload.ai_concurrency, LIMITS.aiConcurrencyMin, LIMITS.aiConcurrencyMax, DEFAULTS.ai_concurrency)
+      : current.ai_concurrency
   };
 
   await db.getQuery()(
@@ -244,11 +205,12 @@ async function saveSettings(payload = {}, updatedBy = null) {
        id, enabled, schedule_enabled, interval_days, max_pages, max_blog_pages,
        allow_path_keywords, deny_path_keywords, use_email_domain_fallback,
        provider, model, system_prompt_encrypted, temperature, max_tokens, timeout_ms,
-       fetch_timeout_ms, max_body_bytes, schedule_batch_size, job_concurrency, updated_at, updated_by
+       fetch_timeout_ms, max_body_bytes, schedule_batch_size, job_concurrency,
+       updated_at, updated_by, ai_concurrency
      ) VALUES (
        1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
        CASE WHEN $11::text IS NULL THEN NULL ELSE encrypt_text($11, $19) END,
-       $12, $13, $14, $15, $16, $17, $18, NOW(), $20
+       $12, $13, $14, $15, $16, $17, $18, NOW(), $20, $21
      )
      ON CONFLICT (id) DO UPDATE SET
        enabled = EXCLUDED.enabled,
@@ -269,6 +231,7 @@ async function saveSettings(payload = {}, updatedBy = null) {
        max_body_bytes = EXCLUDED.max_body_bytes,
        schedule_batch_size = EXCLUDED.schedule_batch_size,
        job_concurrency = EXCLUDED.job_concurrency,
+       ai_concurrency = EXCLUDED.ai_concurrency,
        updated_at = NOW(),
        updated_by = EXCLUDED.updated_by`,
     [
@@ -291,7 +254,8 @@ async function saveSettings(payload = {}, updatedBy = null) {
       next.schedule_batch_size,
       next.job_concurrency,
       encryptionKey,
-      updatedBy
+      updatedBy,
+      next.ai_concurrency
     ]
   );
 
@@ -568,393 +532,430 @@ async function upsertState(userId, patch) {
   );
 }
 
-async function applyExtractedIdentities(userId, crawl, sourceUrl) {
-  const emails = Array.isArray(crawl?.emails) ? crawl.emails : [];
-  const phones = Array.isArray(crawl?.phones) ? crawl.phones : [];
-  if (!emails.length && !phones.length) {
-    return { addedEmails: 0, addedPhones: 0, skipped: 0 };
-  }
+/** Взаимоисключающие CRM-теги сайта: работает / любая ошибка (причина — в отчёте парсера). */
+const SITE_AVAILABILITY_TAGS = {
+  ok: 'Сайт доступен',
+  down: 'Сайт не отвечает',
+};
+/** Взаимоисключающие теги почты: принимает / любая ошибка, включая непроверяемые ящики. */
+const EMAIL_AVAILABILITY_TAGS = {
+  ok: 'Почта принимает',
+  dead: 'Почта не принимает',
+};
+const SITE_AVAILABILITY_TAG_NAMES = Object.values(SITE_AVAILABILITY_TAGS);
+const EMAIL_AVAILABILITY_TAG_NAMES = Object.values(EMAIL_AVAILABILITY_TAGS);
+/** Совпадение телефона/почты с другим контактом — очередь на разбор. */
+const MANUAL_REVIEW_TAG = 'Ручная проверка';
+/** Очередь «не обогащён»: снимается после обработки парсером. */
+const PARSE_QUEUE_TAG = 'парсить';
+const SYSTEM_TAG_TABLE_NAMES = ['Теги клиентов', 'Client tags'];
+const ALL_SYSTEM_HEALTH_TAG_NAMES = [
+  ...SITE_AVAILABILITY_TAG_NAMES,
+  ...EMAIL_AVAILABILITY_TAG_NAMES,
+  MANUAL_REVIEW_TAG,
+];
 
-  let hostLabel = 'сайт';
-  try {
-    hostLabel = new URL(sourceUrl).hostname.replace(/^www\./i, '');
-  } catch {
-    // keep default
-  }
-  const label = `с ${hostLabel}`.slice(0, 80);
+/** @type {Map<string, number>|null} */
+let siteAvailabilityTagIdCache = null;
 
-  let addedEmails = 0;
-  let addedPhones = 0;
-  let skipped = 0;
+function classifySiteAvailabilityTag({ status, crawlErrors, error } = {}) {
+  const st = String(status || '');
+  if (st === 'success' || st === 'unchanged') return SITE_AVAILABILITY_TAGS.ok;
+  if (st === 'skipped_no_source') return null;
 
-  for (const email of emails) {
-    try {
-      const result = await identityService.addContactIdentity(userId, 'email', email, {
-        label,
-        makePrimary: false
-      });
-      if (result.success && !result.existed) addedEmails += 1;
-      else skipped += 1;
-    } catch (error) {
-      skipped += 1;
-      logger.warn(`[ContactSiteParser] email extract skip user ${userId}: ${error.message}`);
-    }
-  }
+  const blob = [
+    String(error || ''),
+    ...((crawlErrors || []).map((e) => (typeof e === 'string' ? e : e?.error || ''))),
+  ].join('\n');
 
-  for (const phone of phones) {
-    try {
-      const result = await identityService.addContactIdentity(userId, 'phone', phone, {
-        label,
-        makePrimary: false
-      });
-      if (result.success && !result.existed) addedPhones += 1;
-      else skipped += 1;
-    } catch (error) {
-      skipped += 1;
-      logger.warn(`[ContactSiteParser] phone extract skip user ${userId}: ${error.message}`);
-    }
-  }
-
-  return { addedEmails, addedPhones, skipped };
+  if (st === 'failed' || blob.trim()) return SITE_AVAILABILITY_TAGS.down;
+  return null;
 }
 
-async function enrichOneContact(userId, settings, { force = false } = {}) {
-  const contact = await resolveContactSource(userId, settings);
-  if (!contact.sourceUrl) {
-    await upsertState(userId, {
-      last_status: 'skipped_no_source',
-      last_error: 'Нет link и корпоративного email-домена',
-      pages_fetched: 0
-    });
-    return {
-      userId,
-      status: 'skipped_no_source',
-      sourceUrl: null,
-      pagesFetched: 0,
-      error: 'Нет link и корпоративного email-домена'
-    };
+async function resolveSiteAvailabilityTagIds() {
+  if (siteAvailabilityTagIdCache) return siteAvailabilityTagIdCache;
+
+  const encryptionKey = getEncryptionKey();
+  const encryptedDb = require('./encryptedDatabaseService');
+  const tables = await encryptedDb.getData('user_tables', {});
+  // Одноимённых таблиц может быть несколько; системные теги живут в самой старой.
+  const table = [...(tables || [])]
+    .sort((a, b) => Number(a.id) - Number(b.id))
+    .find((t) => SYSTEM_TAG_TABLE_NAMES.includes(String(t.name || '').trim()));
+  if (!table) {
+    logger.warn('[ContactSiteParser] таблица «Теги клиентов» не найдена — автотеги сайта пропущены');
+    siteAvailabilityTagIdCache = new Map();
+    return siteAvailabilityTagIdCache;
   }
 
-  const crawl = await crawlSite(contact.sourceUrl, {
-    maxPages: settings.max_pages,
-    maxBlogPages: settings.max_blog_pages,
-    allowPathKeywords: settings.allow_path_keywords,
-    denyPathKeywords: settings.deny_path_keywords,
-    fetchTimeoutMs: settings.fetch_timeout_ms,
-    maxBodyBytes: settings.max_body_bytes
-  });
-
-  if (!crawl.pageCount || !crawl.combinedText.trim()) {
-    const detail = (crawl.errors || [])
-      .map((e) => e.error)
-      .filter(Boolean)
-      .slice(0, 3)
-      .join('; ');
-    const message = detail
-      ? `Не удалось получить текст сайта: ${detail}`
-      : 'Не удалось получить текст сайта';
-    await upsertState(userId, {
-      last_source_url: contact.sourceUrl,
-      last_status: 'failed',
-      last_error: message,
-      pages_fetched: 0
-    });
-    return {
-      userId,
-      status: 'failed',
-      sourceUrl: contact.sourceUrl,
-      pagesFetched: 0,
-      error: message,
-      crawlErrors: crawl.errors
-    };
+  const cols = await encryptedDb.getData('user_columns', { table_id: table.id });
+  const nameCol = (cols || []).find((c) => c.options?.purpose === 'userTags')
+    || (cols || []).find((c) => c.name === 'Название')
+    || (cols || []).find((c) => c.name === 'Список тегов')
+    || (cols || []).find((c) => c.type === 'text');
+  if (!nameCol) {
+    logger.warn('[ContactSiteParser] колонка названия тега не найдена');
+    siteAvailabilityTagIdCache = new Map();
+    return siteAvailabilityTagIdCache;
   }
 
-  const contentHash = hashContent(crawl.combinedText);
-  if (!force) {
-    const prev = await db.getQuery()(
-      'SELECT last_content_hash FROM contact_site_parser_state WHERE user_id = $1',
-      [userId]
-    );
-    if (prev.rows[0]?.last_content_hash === contentHash) {
-      const extracted = await applyExtractedIdentities(userId, crawl, contact.sourceUrl);
-      await upsertState(userId, {
-        last_success_at: new Date().toISOString(),
-        last_source_url: contact.sourceUrl,
-        last_content_hash: contentHash,
-        last_status: 'unchanged',
-        last_error: null,
-        pages_fetched: crawl.pageCount
-      });
-      return {
-        userId,
-        status: 'unchanged',
-        sourceUrl: contact.sourceUrl,
-        pagesFetched: crawl.pageCount,
-        summaryPreview: null,
-        extracted
-      };
+  const { rows } = await db.getQuery()(
+    `SELECT r.id,
+       CASE WHEN cv.value_encrypted IS NULL THEN NULL ELSE decrypt_text(cv.value_encrypted, $2) END AS name
+     FROM user_rows r
+     LEFT JOIN user_cell_values cv ON cv.row_id = r.id AND cv.column_id = $3
+     WHERE r.table_id = $1`,
+    [table.id, encryptionKey, nameCol.id]
+  );
+
+  const wanted = new Set(ALL_SYSTEM_HEALTH_TAG_NAMES);
+  const map = new Map();
+  for (const row of rows) {
+    const name = String(row.name || '').trim();
+    if (!wanted.has(name)) continue;
+    map.set(name, Number(row.id));
+  }
+
+  // Автосоздание недостающих системных тегов (сайт/почта) в «Теги клиентов».
+  for (const name of ALL_SYSTEM_HEALTH_TAG_NAMES) {
+    if (map.has(name)) continue;
+    try {
+      const { rows: created } = await db.getQuery()(
+        'INSERT INTO user_rows (table_id) VALUES ($1) RETURNING id',
+        [table.id]
+      );
+      const rowId = Number(created[0]?.id);
+      if (!rowId) continue;
+      await db.getQuery()(
+        `INSERT INTO user_cell_values (row_id, column_id, value_encrypted)
+         VALUES ($1, $2, encrypt_text($3, $4))`,
+        [rowId, nameCol.id, name, encryptionKey]
+      );
+      map.set(name, rowId);
+      logger.info(`[ContactSiteParser] создан системный тег «${name}» id=${rowId}`);
+    } catch (err) {
+      logger.warn(`[ContactSiteParser] не удалось создать тег «${name}»: ${err.message}`);
     }
   }
 
-  const summary = await summarizeWithLlm(settings, crawl);
-  const prevState = await db.getQuery()(
-    'SELECT last_summary FROM contact_site_parser_state WHERE user_id = $1',
-    [userId]
-  );
-  const nextComment = mergeAutoEnrichComment(
-    contact.comment,
-    summary,
-    prevState.rows[0]?.last_summary || null
-  );
+  siteAvailabilityTagIdCache = map;
+  return map;
+}
+
+/**
+ * Все id тегов с такими названиями во всех таблицах «Теги клиентов»:
+ * таблиц бывает несколько, и снять тег группы нужно в каждой.
+ */
+async function resolveDuplicateTagIds(names) {
   const encryptionKey = getEncryptionKey();
-  await userContactFilesService.updateContactExtras(userId, { comment: nextComment }, encryptionKey);
+  const { rows } = await db.getQuery()(
+    `SELECT DISTINCT r.id
+     FROM user_rows r
+     JOIN user_tables t ON t.id = r.table_id
+     JOIN user_cell_values cv ON cv.row_id = r.id
+     WHERE t.name_encrypted = ANY(SELECT encrypt_text(n, $3) FROM unnest($1::text[]) AS n)
+       AND cv.value_encrypted = ANY(SELECT encrypt_text(n, $3) FROM unnest($2::text[]) AS n)`,
+    [SYSTEM_TAG_TABLE_NAMES, names, encryptionKey]
+  );
+  return rows.map((r) => Number(r.id));
+}
 
-  const extracted = await applyExtractedIdentities(userId, crawl, contact.sourceUrl);
+/** Сбросить кэш id (после ручного переименования тегов / тестов). */
+function clearSiteAvailabilityTagIdCache() {
+  siteAvailabilityTagIdCache = null;
+}
 
-  const cleanSummary = sanitizeSummary(summary);
-  await upsertState(userId, {
-    last_success_at: new Date().toISOString(),
-    last_source_url: contact.sourceUrl,
-    last_content_hash: contentHash,
-    last_status: 'success',
-    last_error: null,
-    pages_fetched: crawl.pageCount,
-    last_summary: cleanSummary
-  });
+/**
+ * Поставить ровно один тег доступности сайта; остальные три снять.
+ * @returns {Promise<{ tag: string|null, tagId: number|null }>}
+ */
+async function applySiteAvailabilityTag(userId, tagName) {
+  const uid = Number(userId);
+  if (!Number.isInteger(uid) || uid <= 0) return { tag: null, tagId: null };
+  if (!tagName) return { tag: null, tagId: null };
 
+  const idsByName = await resolveSiteAvailabilityTagIds();
+  const tagId = idsByName.get(tagName) || null;
+  const groupIds = SITE_AVAILABILITY_TAG_NAMES
+    .map((n) => idsByName.get(n))
+    .filter((id) => Number.isInteger(id) && id > 0);
+  if (!groupIds.length) return { tag: tagName, tagId: null };
+
+  await db.getQuery()(
+    'DELETE FROM user_tag_links WHERE user_id = $1 AND tag_id = ANY($2::int[])',
+    [uid, groupIds]
+  );
+  if (tagId) {
+    await db.getQuery()(
+      'INSERT INTO user_tag_links (user_id, tag_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+      [uid, tagId]
+    );
+  }
+
+  try {
+    require('../wsHub').broadcastTagsUpdate(null, uid);
+  } catch (err) {
+    logger.warn(`[ContactSiteParser] broadcastTagsUpdate: ${err.message}`);
+  }
+
+  return { tag: tagName, tagId };
+}
+
+async function getCurrentTagFromGroup(userId, groupNames) {
+  const uid = Number(userId);
+  if (!Number.isInteger(uid) || uid <= 0) return null;
+  const idsByName = await resolveSiteAvailabilityTagIds();
+  const groupIds = groupNames
+    .map((n) => idsByName.get(n))
+    .filter((id) => Number.isInteger(id) && id > 0);
+  if (!groupIds.length) return null;
+  const { rows } = await db.getQuery()(
+    `SELECT tag_id FROM user_tag_links
+     WHERE user_id = $1 AND tag_id = ANY($2::int[])
+     LIMIT 1`,
+    [uid, groupIds]
+  );
+  const tid = Number(rows[0]?.tag_id);
+  if (!tid) return null;
+  for (const name of groupNames) {
+    if (Number(idsByName.get(name)) === tid) return name;
+  }
+  return null;
+}
+
+/** Текущий тег доступности сайта у контакта (один из SITE_AVAILABILITY_TAGS), иначе null. */
+async function getCurrentSiteAvailabilityTag(userId) {
+  return getCurrentTagFromGroup(userId, SITE_AVAILABILITY_TAG_NAMES);
+}
+
+async function getCurrentEmailAvailabilityTag(userId) {
+  return getCurrentTagFromGroup(userId, EMAIL_AVAILABILITY_TAG_NAMES);
+}
+
+/**
+ * Поставить ровно один тег SMTP-почты; парный снять.
+ * @returns {Promise<{ tag: string|null, tagId: number|null }>}
+ */
+async function applyEmailAvailabilityTag(userId, tagName) {
+  const uid = Number(userId);
+  if (!Number.isInteger(uid) || uid <= 0) return { tag: null, tagId: null };
+  if (!tagName || !EMAIL_AVAILABILITY_TAG_NAMES.includes(tagName)) {
+    return { tag: null, tagId: null };
+  }
+  if (tagName === EMAIL_AVAILABILITY_TAGS.ok
+    && await require('./emailStopListService').userEmailBlocked(uid)) {
+    tagName = EMAIL_AVAILABILITY_TAGS.dead;
+  }
+
+  const idsByName = await resolveSiteAvailabilityTagIds();
+  const tagId = idsByName.get(tagName) || null;
+  const groupIds = [...new Set([
+    ...EMAIL_AVAILABILITY_TAG_NAMES.map((n) => idsByName.get(n)),
+    ...await resolveDuplicateTagIds(EMAIL_AVAILABILITY_TAG_NAMES),
+  ])].filter((id) => Number.isInteger(id) && id > 0);
+  if (!groupIds.length) return { tag: tagName, tagId: null };
+
+  await db.getQuery()(
+    'DELETE FROM user_tag_links WHERE user_id = $1 AND tag_id = ANY($2::int[])',
+    [uid, groupIds]
+  );
+  if (tagId) {
+    await db.getQuery()(
+      'INSERT INTO user_tag_links (user_id, tag_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+      [uid, tagId]
+    );
+  }
+
+  try {
+    require('../wsHub').broadcastTagsUpdate(null, uid);
+  } catch (err) {
+    logger.warn(`[ContactSiteParser] broadcastTagsUpdate email: ${err.message}`);
+  }
+
+  return { tag: tagName, tagId };
+}
+
+/**
+ * Сайта у контакта нет — снять все теги «Сайт …».
+ * @returns {Promise<{ removed: number }>}
+ */
+async function clearSiteAvailabilityTags(userId) {
+  const uid = Number(userId);
+  if (!Number.isInteger(uid) || uid <= 0) return { removed: 0 };
+  const idsByName = await resolveSiteAvailabilityTagIds();
+  const groupIds = SITE_AVAILABILITY_TAG_NAMES
+    .map((n) => idsByName.get(n))
+    .filter((id) => Number.isInteger(id) && id > 0);
+  if (!groupIds.length) return { removed: 0 };
+  const res = await db.getQuery()(
+    'DELETE FROM user_tag_links WHERE user_id = $1 AND tag_id = ANY($2::int[])',
+    [uid, groupIds]
+  );
+  if (res.rowCount) {
+    try {
+      require('../wsHub').broadcastTagsUpdate(null, uid);
+    } catch (err) {
+      logger.warn(`[ContactSiteParser] broadcastTagsUpdate site clear: ${err.message}`);
+    }
+  }
+  return { removed: Number(res.rowCount) || 0 };
+}
+
+/**
+ * Снять теги «Почта …» (смена/удаление основной почты — тег устарел).
+ * @returns {Promise<{ removed: number }>}
+ */
+async function clearEmailAvailabilityTags(userId) {
+  const uid = Number(userId);
+  if (!Number.isInteger(uid) || uid <= 0) return { removed: 0 };
+  const idsByName = await resolveSiteAvailabilityTagIds();
+  const groupIds = [...new Set([
+    ...EMAIL_AVAILABILITY_TAG_NAMES.map((n) => idsByName.get(n)),
+    ...await resolveDuplicateTagIds(EMAIL_AVAILABILITY_TAG_NAMES),
+  ])].filter((id) => Number.isInteger(id) && id > 0);
+  if (!groupIds.length) return { removed: 0 };
+  const res = await db.getQuery()(
+    'DELETE FROM user_tag_links WHERE user_id = $1 AND tag_id = ANY($2::int[])',
+    [uid, groupIds]
+  );
+  if (res.rowCount) {
+    try {
+      require('../wsHub').broadcastTagsUpdate(null, uid);
+    } catch (err) {
+      logger.warn(`[ContactSiteParser] broadcastTagsUpdate email clear: ${err.message}`);
+    }
+  }
+  return { removed: Number(res.rowCount) || 0 };
+}
+
+/**
+ * Смена/удаление primary website|email — снять устаревшие теги группы;
+ * если тег был снят — поставить «парсить» (новое значение не проверено).
+ */
+async function invalidateHealthTagsForPrimaryChange(userId, provider) {
+  const p = String(provider || '').toLowerCase();
+  let res;
+  if (p === 'website') {
+    res = await clearSiteAvailabilityTags(userId);
+  } else if (p === 'email') {
+    res = await clearEmailAvailabilityTags(userId);
+  } else {
+    return { removed: 0 };
+  }
+  if (res.removed) {
+    const queued = await addParseQueueTag(userId);
+    return { ...res, parse_queued: queued.added };
+  }
+  return res;
+}
+
+/**
+ * Поставить «парсить» (очередь на повторную обработку).
+ * @returns {Promise<{ added: boolean }>}
+ */
+async function addParseQueueTag(userId) {
+  const uid = Number(userId);
+  if (!Number.isInteger(uid) || uid <= 0) return { added: false };
+  const { resolveTagIdByName } = require('./broadcastDeliveryTagService');
+  const tagId = await resolveTagIdByName(PARSE_QUEUE_TAG);
+  if (!tagId) return { added: false };
+  const res = await db.getQuery()(
+    'INSERT INTO user_tag_links (user_id, tag_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+    [uid, tagId]
+  );
+  if (res.rowCount) {
+    try {
+      require('../wsHub').broadcastTagsUpdate(null, uid);
+    } catch (err) {
+      logger.warn(`[ContactSiteParser] broadcastTagsUpdate parse queue add: ${err.message}`);
+    }
+  }
+  return { added: Boolean(res.rowCount) };
+}
+
+/**
+ * Снять «парсить» после обработки парсером.
+ * @returns {Promise<{ removed: boolean }>}
+ */
+async function removeParseQueueTag(userId) {
+  const uid = Number(userId);
+  if (!Number.isInteger(uid) || uid <= 0) return { removed: false };
+  const { resolveTagIdByName } = require('./broadcastDeliveryTagService');
+  const tagId = await resolveTagIdByName(PARSE_QUEUE_TAG);
+  if (!tagId) return { removed: false };
+  const res = await db.getQuery()(
+    'DELETE FROM user_tag_links WHERE user_id = $1 AND tag_id = $2',
+    [uid, tagId]
+  );
+  if (res.rowCount) {
+    try {
+      require('../wsHub').broadcastTagsUpdate(null, uid);
+    } catch (err) {
+      logger.warn(`[ContactSiteParser] broadcastTagsUpdate parse queue: ${err.message}`);
+    }
+  }
+  return { removed: Boolean(res.rowCount) };
+}
+
+/**
+ * Повесить тег «Ручная проверка» (не снимает сайт/почта-теги).
+ * @returns {Promise<{ tag: string|null, tagId: number|null }>}
+ */
+async function applyManualReviewTag(userId) {
+  const uid = Number(userId);
+  if (!Number.isInteger(uid) || uid <= 0) return { tag: null, tagId: null };
+
+  const idsByName = await resolveSiteAvailabilityTagIds();
+  const tagId = idsByName.get(MANUAL_REVIEW_TAG) || null;
+  if (!tagId) return { tag: MANUAL_REVIEW_TAG, tagId: null };
+
+  await db.getQuery()(
+    'INSERT INTO user_tag_links (user_id, tag_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+    [uid, tagId]
+  );
+
+  try {
+    require('../wsHub').broadcastTagsUpdate(null, uid);
+  } catch (err) {
+    logger.warn(`[ContactSiteParser] broadcastTagsUpdate manual: ${err.message}`);
+  }
+
+  return { tag: MANUAL_REVIEW_TAG, tagId };
+}
+
+/**
+ * Тег «Ручная проверка» на оба контакта при занятом телефоне/почте.
+ * @returns {Promise<{ tagged: boolean, ownerUserId: number|null }>}
+ */
+async function tagManualReviewOnIdentityConflict(targetUserId, ownerUserId) {
+  const target = Number(targetUserId);
+  const owner = Number(ownerUserId);
+  const ids = [...new Set([target, owner].filter((id) => Number.isInteger(id) && id > 0))];
+  for (const id of ids) {
+    try {
+      await applyManualReviewTag(id);
+    } catch (e) {
+      logger.warn(`[ContactSiteParser] manual review tag user ${id}: ${e.message}`);
+    }
+  }
   return {
-    userId,
-    status: 'success',
-    sourceUrl: contact.sourceUrl,
-    sourceKind: contact.sourceKind,
-    pagesFetched: crawl.pageCount,
-    summaryPreview: cleanSummary.slice(0, 400),
-    pageUrls: crawl.pages.map((p) => p.url),
-    extracted
+    tagged: ids.length > 0,
+    ownerUserId: Number.isInteger(owner) && owner > 0 ? owner : null,
   };
 }
 
-async function createJob({ userIds, trigger = 'manual', requestedBy = null }) {
-  const ids = [...new Set((userIds || []).map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))];
-  const { rows } = await db.getQuery()(
-    `INSERT INTO contact_site_parser_jobs (
-       status, trigger, requested_by, user_ids, total
-     ) VALUES ('pending', $1, $2, $3, $4)
-     RETURNING *`,
-    [trigger, requestedBy, ids.length ? ids : null, ids.length]
-  );
-  return rows[0];
-}
-
-async function updateJobCounters(jobId, patch) {
-  await db.getQuery()(
-    `UPDATE contact_site_parser_jobs SET
-       status = COALESCE($2, status),
-       processed = COALESCE($3, processed),
-       succeeded = COALESCE($4, succeeded),
-       failed = COALESCE($5, failed),
-       skipped = COALESCE($6, skipped),
-       error_summary = COALESCE($7, error_summary),
-       started_at = COALESCE($8, started_at),
-       finished_at = COALESCE($9, finished_at)
-     WHERE id = $1`,
-    [
-      jobId,
-      patch.status || null,
-      patch.processed ?? null,
-      patch.succeeded ?? null,
-      patch.failed ?? null,
-      patch.skipped ?? null,
-      patch.error_summary || null,
-      patch.started_at || null,
-      patch.finished_at || null
-    ]
-  );
-}
-
-async function insertResult(jobId, result) {
-  await db.getQuery()(
-    `INSERT INTO contact_site_parser_results (
-       job_id, user_id, source_url, status, pages_fetched, summary_preview, error
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [
-      jobId,
-      result.userId || null,
-      result.sourceUrl || null,
-      result.status,
-      result.pagesFetched || 0,
-      result.summaryPreview || null,
-      result.error || null
-    ]
-  );
-}
-
-async function runJob(jobId, { force = false } = {}) {
-  const settings = await getSettings();
-  if (!settings.enabled && force !== true) {
-    // manual runs still allowed even if schedule disabled; only block if agent fully disabled
-  }
-  if (!settings.enabled) {
-    await updateJobCounters(jobId, {
-      status: 'failed',
-      error_summary: 'Парсер выключен в настройках',
-      finished_at: new Date().toISOString()
-    });
-    throw new Error('Парсер выключен в настройках');
-  }
-
-  const { rows } = await db.getQuery()('SELECT * FROM contact_site_parser_jobs WHERE id = $1', [jobId]);
-  const job = rows[0];
-  if (!job) throw new Error('Job not found');
-
-  if (await isCancelRequested(jobId)) {
-    clearCancelFlag(jobId);
-    if (String(job.status) !== 'cancelled') {
-      await updateJobCounters(jobId, {
-        status: 'cancelled',
-        error_summary: 'Остановлено пользователем',
-        finished_at: new Date().toISOString()
-      });
-    }
-    return getJob(jobId);
-  }
-
-  let userIds = Array.isArray(job.user_ids) ? job.user_ids.map(Number) : [];
-  if (!userIds.length) {
-    throw new Error('Список контактов пуст');
-  }
-
-  // Resume after stop: skip already processed contacts from this job
-  const doneRows = await db.getQuery()(
-    `SELECT DISTINCT user_id FROM contact_site_parser_results WHERE job_id = $1 AND user_id IS NOT NULL`,
-    [jobId]
-  );
-  const doneSet = new Set(doneRows.rows.map((r) => Number(r.user_id)));
-  if (doneSet.size) {
-    userIds = userIds.filter((id) => !doneSet.has(Number(id)));
-  }
-
-  const alreadyProcessed = Number(job.processed) || doneSet.size;
-  let processed = alreadyProcessed;
-  let succeeded = Number(job.succeeded) || 0;
-  let failed = Number(job.failed) || 0;
-  let skipped = Number(job.skipped) || 0;
-  let stopped = false;
-  const concurrency = clampNumber(
-    settings.job_concurrency,
-    LIMITS.jobConcurrencyMin,
-    LIMITS.jobConcurrencyMax,
-    DEFAULTS.job_concurrency
-  );
-
-  await updateJobCounters(jobId, {
-    status: 'running',
-    started_at: job.started_at || new Date().toISOString(),
-    total: (Array.isArray(job.user_ids) ? job.user_ids.length : userIds.length + doneSet.size) || userIds.length,
-    processed,
-    succeeded,
-    failed,
-    skipped
-  });
-
-  if (!userIds.length) {
-    clearCancelFlag(jobId);
-    await updateJobCounters(jobId, {
-      status: 'done',
-      finished_at: new Date().toISOString()
-    });
-    return getJob(jobId);
-  }
-
-  await runPool(userIds, concurrency, async (userId) => {
-    if (stopped || await isCancelRequested(jobId)) {
-      stopped = true;
-      requestCancelJob(jobId);
-      return;
-    }
-
-    try {
-      const result = await enrichOneContact(userId, settings, { force });
-      await insertResult(jobId, result);
-      processed += 1;
-      if (result.status === 'success' || result.status === 'unchanged') succeeded += 1;
-      else if (String(result.status).startsWith('skipped')) skipped += 1;
-      else failed += 1;
-    } catch (error) {
-      processed += 1;
-      failed += 1;
-      const message = error.message || String(error);
-      await insertResult(jobId, {
-        userId,
-        status: 'failed',
-        sourceUrl: null,
-        pagesFetched: 0,
-        error: message
-      });
-      await upsertState(userId, {
-        last_status: 'failed',
-        last_error: message,
-        pages_fetched: 0
-      });
-      logger.warn(`[ContactSiteParser] user ${userId} failed: ${message}`);
-    }
-
-    await updateJobCounters(jobId, {
-      processed,
-      succeeded,
-      failed,
-      skipped
-    });
-  });
-
-  clearCancelFlag(jobId);
-
-  if (stopped || await isCancelRequested(jobId)) {
-    await updateJobCounters(jobId, {
-      status: 'cancelled',
-      processed,
-      succeeded,
-      failed,
-      skipped,
-      error_summary: 'Остановлено пользователем',
-      finished_at: new Date().toISOString()
-    });
-    return getJob(jobId);
-  }
-
-  await updateJobCounters(jobId, {
-    status: 'done',
-    processed,
-    succeeded,
-    failed,
-    skipped,
-    finished_at: new Date().toISOString()
-  });
-
-  return getJob(jobId);
-}
-
-function enqueueJob(jobId, options = {}) {
-  const run = jobChain.then(() => runJob(jobId, options), () => runJob(jobId, options));
-  jobChain = run.then(() => undefined, () => undefined);
-  return run;
-}
-
 async function startJobForUserIds(userIds, { requestedBy = null, trigger = 'manual', force = true } = {}) {
+  void force;
   const ids = [...new Set((userIds || []).map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))];
   if (!ids.length) {
-    throw new Error('userIds обязателен');
+    throw httpError(400, 'userIds обязателен');
   }
   const settings = await getSettings();
   if (!settings.enabled) {
-    throw new Error('Парсер выключен. Включите агента на странице настроек.');
+    throw httpError(409, 'Парсер выключен. Включите агента на странице настроек.');
   }
-  const job = await createJob({ userIds: ids, trigger, requestedBy });
-  // fire and forget chain; caller can poll job
-  enqueueJob(job.id, { force }).catch((error) => {
-    logger.error(`[ContactSiteParser] job ${job.id} error:`, error);
-  });
-  return job;
+  const contactParsePropose = require('./contactParseProposeService');
+  return contactParsePropose.startRunForUserIds(ids, { requestedBy, trigger: trigger || 'manual' });
 }
 
 async function getJob(jobId) {
@@ -972,15 +973,16 @@ async function getJob(jobId) {
   return { ...job, results: results.rows };
 }
 
-async function listJobs({ limit = 20 } = {}) {
+async function listJobs({ limit = 20, requestedBy = null } = {}) {
   const safeLimit = Math.min(100, Math.max(1, Number(limit) || 20));
   const { rows } = await db.getQuery()(
     `SELECT id, status, trigger, requested_by, total, processed, succeeded, failed, skipped,
             error_summary, created_at, started_at, finished_at
      FROM contact_site_parser_jobs
+     WHERE ($2::int IS NULL OR requested_by = $2::int)
      ORDER BY id DESC
      LIMIT $1`,
-    [safeLimit]
+    [safeLimit, requestedBy]
   );
   return rows;
 }
@@ -1025,7 +1027,7 @@ async function runScheduledTick() {
     const dueIds = await findDueUserIds(settings);
     if (!dueIds.length) return;
 
-    logger.info(`[ContactSiteParser] schedule tick: ${dueIds.length} contacts`);
+    logger.info(`[ContactSiteParser] schedule tick: ${dueIds.length} contacts → propose run`);
     await startJobForUserIds(dueIds, { trigger: 'schedule', force: false });
   } catch (error) {
     logger.error('[ContactSiteParser] schedule tick error:', error);
@@ -1034,37 +1036,6 @@ async function runScheduledTick() {
   }
 }
 
-async function cancelJob(jobId) {
-  const id = Number(jobId);
-  if (!Number.isInteger(id) || id <= 0) {
-    throw new Error('Некорректный ID задания');
-  }
-  const { rows } = await db.getQuery()('SELECT * FROM contact_site_parser_jobs WHERE id = $1', [id]);
-  const job = rows[0];
-  if (!job) throw new Error('Job not found');
-
-  const status = String(job.status || '');
-  if (status === 'done' || status === 'cancelled' || status === 'failed') {
-    return getJob(id);
-  }
-
-  requestCancelJob(id);
-
-  // Сразу пишем cancelled в БД — воркеры читают статус через isCancelRequested
-  await updateJobCounters(id, {
-    status: 'cancelled',
-    error_summary: status === 'pending'
-      ? 'Остановлено пользователем (до старта)'
-      : 'Остановлено пользователем',
-    finished_at: new Date().toISOString()
-  });
-
-  if (status === 'pending') {
-    clearCancelFlag(id);
-  }
-
-  return getJob(id);
-}
 
 /** После рестарта backend: висящие running/pending без воркера → cancelled */
 async function markOrphanJobsCancelled() {
@@ -1111,16 +1082,34 @@ module.exports = {
   saveSettings,
   listAvailableModels,
   startJobForUserIds,
-  cancelJob,
   markOrphanJobsCancelled,
   getJob,
   listJobs,
-  enrichOneContact,
   startScheduler,
   stopScheduler,
   runScheduledTick,
+  resolveContactSource,
+  summarizeWithLlm,
+  sanitizeSummary,
   mergeAutoEnrichComment,
   stripAutoEnrichBlock,
   unwrapAutoEnrichMarkers,
-  emailToCandidateSite
+  emailToCandidateSite,
+  SITE_AVAILABILITY_TAGS,
+  EMAIL_AVAILABILITY_TAGS,
+  MANUAL_REVIEW_TAG,
+  PARSE_QUEUE_TAG,
+  removeParseQueueTag,
+  addParseQueueTag,
+  classifySiteAvailabilityTag,
+  applySiteAvailabilityTag,
+  clearSiteAvailabilityTags,
+  clearEmailAvailabilityTags,
+  invalidateHealthTagsForPrimaryChange,
+  applyEmailAvailabilityTag,
+  applyManualReviewTag,
+  tagManualReviewOnIdentityConflict,
+  getCurrentSiteAvailabilityTag,
+  getCurrentEmailAvailabilityTag,
+  clearSiteAvailabilityTagIdCache,
 };

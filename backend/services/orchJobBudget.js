@@ -62,6 +62,7 @@ function assertBudget(job, extra) {
   const error = new Error(`budget_exhausted:${check.reason}`);
   error.code = 'BUDGET_EXHAUSTED';
   error.status = 429;
+  error.expose = true;
   error.budget = check;
   throw error;
 }

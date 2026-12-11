@@ -17,12 +17,20 @@
 const express = require('express');
 const router = express.Router();
 const logger = require('../utils/logger');
+const { requireAuth } = require('../middleware/auth');
+const { requirePermission } = require('../middleware/permissions');
+const { PERMISSIONS } = require('../shared/permissions');
+
+const requireSystemAccess = [
+  requireAuth,
+  requirePermission(PERMISSIONS.MANAGE_SETTINGS),
+];
 
 /**
  * HTTP fallback endpoint для Ollama контейнера
  * Используется когда WebSocket недоступен
  */
-router.post('/ollama-ready', async (req, res) => {
+router.post('/ollama-ready', ...requireSystemAccess, async (req, res) => {
   try {
     logger.info('[System] 🔌 Ollama готов к работе');
     res.json({
@@ -33,7 +41,7 @@ router.post('/ollama-ready', async (req, res) => {
     logger.error('[System] ❌ Ошибка:', error);
     res.status(500).json({
       success: false,
-      error: error.message
+      error: 'Внутренняя ошибка сервера'
     });
   }
 });
@@ -41,7 +49,7 @@ router.post('/ollama-ready', async (req, res) => {
 /**
  * Endpoint для проверки статуса системы
  */
-router.get('/status', (req, res) => {
+router.get('/status', ...requireSystemAccess, (req, res) => {
   try {
     const botManager = require('../services/botManager');
     res.json({
@@ -55,7 +63,7 @@ router.get('/status', (req, res) => {
     logger.error('[System] Ошибка получения статуса:', error);
     
     res.status(500).json({
-      error: error.message,
+      error: 'Ошибка получения статуса',
       timestamp: Date.now()
     });
   }

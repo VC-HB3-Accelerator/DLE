@@ -18,6 +18,7 @@ const encryptedDb = require('../services/encryptedDatabaseService');
 const logger = require('../utils/logger');
 const rateLimit = require('express-rate-limit');
 const { requireAuth } = require('../middleware/auth');
+const { requirePermission } = require('../middleware/permissions');
 const authService = require('../services/auth-service');
 const { ethers } = require('ethers');
 const botManager = require('../services/botManager');
@@ -25,12 +26,16 @@ const emailAuth = require('../services/emailAuth');
 const verificationService = require('../services/verification-service');
 const identityService = require('../services/identity-service');
 const sessionService = require('../services/session-service');
-const authDomainRulesService = require('../services/authDomainRulesService');
 // Используем централизованный сервис для работы с согласиями
 const consentService = require('../services/consentService');
 const { DOCUMENT_CONSENT_MAP } = consentService;
 const siweLoginAuditService = require('../services/siweLoginAuditService');
-const { ROLES } = require('../shared/permissions');
+const { ROLES, PERMISSIONS } = require('../shared/permissions');
+const { errorStatus, publicErrorMessage } = require('../utils/publicError');
+const {
+  resolveTrustedSiweOrigin,
+  assertTrustedSiweRequest,
+} = require('../utils/siweOrigin');
 
 const fs = require('fs');
 const path = require('path');
@@ -61,6 +66,22 @@ const authLimiter = rateLimit({
   message: { error: 'Слишком много попыток аутентификации. Попробуйте позже.' },
 });
 
+const siweNonceLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, error: 'Слишком много запросов nonce. Подождите 15 минут.' },
+});
+
+const siweVerifyLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, error: 'Слишком много попыток входа. Подождите 15 минут.' },
+});
+
 const emailOtpInitLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 5,
@@ -78,7 +99,7 @@ const emailOtpVerifyLimiter = rateLimit({
 });
 
 // Получение nonce для аутентификации
-router.get('/nonce', async (req, res) => {
+router.get('/nonce', siweNonceLimiter, async (req, res) => {
   try {
     const { address } = req.query;
     if (!address) {
@@ -107,7 +128,6 @@ router.get('/nonce', async (req, res) => {
 
     // Генерируем случайный nonce
     const nonce = crypto.randomBytes(16).toString('hex');
-    logger.info(`[nonce] Generated nonce: ${nonce}`);
 
     // Используем правильный ключ шифрования
     const fs = require('fs');
@@ -115,7 +135,6 @@ router.get('/nonce', async (req, res) => {
     // Получаем ключ шифрования через унифицированную утилиту
     const encryptionUtils = require('../utils/encryptionUtils');
     const encryptionKey = encryptionUtils.getEncryptionKey();
-    logger.info(`[nonce] Using encryption key: ${encryptionKey.substring(0, 10)}...`);
     
     try {
       // Проверяем, существует ли уже nonce для этого адреса
@@ -141,12 +160,11 @@ router.get('/nonce', async (req, res) => {
         );
       }
     } catch (dbError) {
-      console.error('Database error:', dbError);
-      // Fallback: просто возвращаем nonce без сохранения в БД
-      logger.warn(`Nonce ${nonce} generated for address ${normalizedAddress} but not saved to DB due to error`);
+      logger.error(`[nonce] Database error for ${normalizedAddress}:`, dbError);
+      throw dbError;
     }
 
-    logger.info(`Nonce ${nonce} сохранен для адреса ${normalizedAddress}`);
+    logger.info(`Nonce сохранен для адреса ${normalizedAddress}`);
 
     res.json({ nonce });
   } catch (error) {
@@ -156,20 +174,12 @@ router.get('/nonce', async (req, res) => {
 });
 
 // Верификация подписи и создание сессии
-router.post('/verify', async (req, res) => {
+router.post('/verify', siweVerifyLimiter, async (req, res) => {
   try {
     const { address, signature, nonce, issuedAt, siweLocale, chainId: bodyChainId } = req.body;
 
-    logger.info(`[verify] Verifying signature for address: ${address}`);
-    logger.info(`[verify] Request body:`, JSON.stringify(req.body, null, 2));
-    logger.info(`[verify] Request headers:`, JSON.stringify(req.headers, null, 2));
-    logger.info(`[verify] Raw request body:`, req.body);
-    logger.info(`[verify] Request body type:`, typeof req.body);
-    logger.info(`[verify] Request body keys:`, Object.keys(req.body || {}));
-    logger.info(`[verify] Nonce from request: ${nonce}`);
-    logger.info(`[verify] Address from request: ${address}`);
-    logger.info(`[verify] Signature from request: ${signature}`);
-    logger.info(`[verify] chainId from request: ${bodyChainId}`);
+    // Без тела, заголовков (Cookie), nonce и подписи — только адрес и сеть
+    logger.info(`[verify] Verifying signature for address: ${address}, chainId: ${bodyChainId}`);
 
     // Сохраняем гостевые ID до проверки (body.guestId — из localStorage фронта, приоритетнее сессии)
     const guestId = req.body.guestId || req.session.guestId;
@@ -179,7 +189,12 @@ router.post('/verify', async (req, res) => {
     }
 
     // Нормализуем адрес для использования в запросах
-    const normalizedAddress = ethers.getAddress(address);
+    let normalizedAddress;
+    try {
+      normalizedAddress = ethers.getAddress(address);
+    } catch {
+      return res.status(400).json({ success: false, error: 'Invalid address format' });
+    }
     const normalizedAddressLower = normalizedAddress.toLowerCase();
 
     // Читаем ключ шифрования
@@ -217,44 +232,14 @@ router.post('/verify', async (req, res) => {
       [encryptionKey, normalizedAddressLower]
     );
 
-    logger.info(`[verify] Stored nonce from DB: ${storedNonce.rows[0]?.nonce}`);
-    logger.info(`[verify] Nonce from request: ${nonce}`);
-    logger.info(`[verify] Nonce match: ${storedNonce.rows[0]?.nonce === nonce}`);
-    logger.info(`[verify] Stored nonce length: ${storedNonce.rows[0]?.nonce?.length}`);
-    logger.info(`[verify] Request nonce length: ${nonce?.length}`);
-
     if (storedNonce.rows.length === 0 || storedNonce.rows[0].nonce !== nonce) {
-      logger.error(`[verify] Invalid nonce for address: ${normalizedAddressLower}. Expected: ${storedNonce.rows[0]?.nonce}, Got: ${nonce}`);
-      logger.error(`[verify] Stored nonce type: ${typeof storedNonce.rows[0]?.nonce}, Request nonce type: ${typeof nonce}`);
+      logger.error(`[verify] Invalid nonce for address: ${normalizedAddressLower}`);
       return res.status(401).json({ success: false, error: 'Invalid nonce' });
     }
 
-    // ВАЖНО: Для SIWE сообщения ВСЕГДА используем хост из запроса, чтобы он совпадал с фронтендом
-    // Фронтенд использует window.location.host, поэтому бэкенд должен использовать req.get('host')
-    // Логика формирования domain должна точно соответствовать фронтенду
-    const protocol = req.protocol || 'http';
-    let host = req.get('host') || 'localhost:9000';
-
-    logger.info(`[verify] Request protocol: ${protocol}, host header: ${req.get('host')}`);
-
-    // Формируем domain для SIWE (должен совпадать с фронтендом)
-    // Используем ту же логику, что и на фронтенде: window.location.host + добавление порта для localhost/IP
-    let domain = host;
-    if (!domain.includes(':')) {
-      // Извлекаем hostname из host (если порта нет, host = hostname)
-      const hostname = host;
-      if (hostname === 'localhost' || hostname === '127.0.0.1') {
-        domain = `${hostname}:9000`;
-      } else if (/^\d+\.\d+\.\d+\.\d+$/.test(hostname)) {
-        // IP адрес - добавляем порт
-        domain = `${hostname}:9000`;
-      }
-    }
-
-    // Формируем origin и baseUrl для resources
-    // ВАЖНО: origin должен совпадать с origin на фронтенде (getOrigin()),
-    // поэтому используем именно domain (с портом), а не host из заголовка
-    const origin = `${protocol}://${domain}`;
+    const trustedOrigin = resolveTrustedSiweOrigin(req);
+    assertTrustedSiweRequest(req, trustedOrigin);
+    const { domain, origin } = trustedOrigin;
     const baseUrlForResources = origin;
     
     // Получаем список документов для подписания и добавляем их в resources
@@ -344,7 +329,6 @@ router.post('/verify', async (req, res) => {
     const messageToSign = message.prepareMessage();
     
     logger.info(`[verify] SIWE locale: ${statementLocale}`);
-    logger.info(`[verify] SIWE message for verification: ${messageToSign}`);
     logger.info(`[verify] Resources (backend expectation): ${JSON.stringify(resources)}`);
     logger.info(`[verify] IssuedAt (backend): ${messageIssuedAt}`);
     logger.info(`[verify] Domain (backend): ${domain}, Origin (backend): ${origin}`);
@@ -358,6 +342,21 @@ router.post('/verify', async (req, res) => {
     if (!isValid) {
       logger.error(`[verify] Invalid signature for address: ${normalizedAddress}`);
       return res.status(401).json({ success: false, error: 'Invalid signature' });
+    }
+
+    // Consume только после валидной подписи: параллельные replay-запросы проходят verify,
+    // но ровно один атомарно удаляет nonce и продолжает создание сессии.
+    const consumedNonce = await db.getQuery()(
+      `DELETE FROM nonces
+       WHERE identity_value_encrypted = encrypt_text($1, $2)
+         AND nonce_encrypted = encrypt_text($3, $2)
+         AND expires_at >= NOW()
+       RETURNING id`,
+      [normalizedAddressLower, encryptionKey, nonce]
+    );
+    if (consumedNonce.rows.length !== 1) {
+      logger.warn(`[verify] Nonce already consumed for address: ${normalizedAddressLower}`);
+      return res.status(401).json({ success: false, error: 'Nonce already used. Please request a new nonce.' });
     }
 
     let messageText = '';
@@ -407,6 +406,7 @@ router.post('/verify', async (req, res) => {
     }
 
     // Обновляем сессию
+    await sessionService.regenerateKeepingData(req);
     req.session.userId = userId;
     req.session.authenticated = true;
     req.session.authType = 'wallet';
@@ -478,7 +478,11 @@ router.post('/verify', async (req, res) => {
     });
   } catch (error) {
     logger.error('[verify] Error:', error);
-    res.status(500).json({ success: false, error: 'Server error' });
+    const status = errorStatus(error);
+    res.status(status).json({
+      success: false,
+      error: publicErrorMessage(error, 'Server error', status),
+    });
   }
 });
 
@@ -490,66 +494,57 @@ router.post('/telegram/verify', (req, res) => {
   });
 });
 
-// Публичная политика: нужна ли корп. почта для новой регистрации
-router.get('/email/registration-policy', async (req, res) => {
-  try {
-    const policy = await authDomainRulesService.getRegistrationPolicy();
-    return res.json({
-      success: true,
-      requireListedDomain: Boolean(policy.require_listed_domain),
-    });
-  } catch (error) {
-    logger.error('Error reading email registration policy:', error);
-    return res.json({
-      success: true,
-      requireListedDomain: true,
-    });
+async function requestEmailOtp(session, { email, privacyAccepted }) {
+  if (!privacyAccepted) {
+    const err = new Error('Требуется согласие с Политикой и согласиями');
+    err.status = 400;
+    throw err;
   }
-});
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+    const err = new Error('Некорректный формат email');
+    err.status = 400;
+    throw err;
+  }
+  const existingUserId = await identityService.findUserIdByIdentity('email', normalizedEmail);
+  if (session.authenticated && session.userId && existingUserId && Number(existingUserId) !== Number(session.userId)) {
+    const err = new Error('Этот email уже привязан к другому аккаунту');
+    err.status = 400;
+    throw err;
+  }
+  await verificationService.assertCanRequestCode('email', normalizedEmail);
+  session.pendingEmail = normalizedEmail;
+  session.emailPrivacyAccepted = true;
+  delete session.pendingInn;
+  const code = await verificationService.createVerificationCode(
+    'email',
+    normalizedEmail,
+    existingUserId || session.userId || null
+  );
+  await emailAuth.sendVerificationCode(normalizedEmail, code);
+  return { status: 'code_sent', message: 'Код подтверждения отправлен на email' };
+}
 
 // Маршрут для запроса кода подтверждения по email
 router.post('/email/request', emailOtpInitLimiter, async (req, res) => {
   try {
     const { email } = req.body;
     const privacyAccepted = Boolean(req.body?.privacyAccepted);
+    const result = await requestEmailOtp(req.session, { email, privacyAccepted });
 
-    if (!privacyAccepted) {
-      return res.status(400).json({
-        success: false,
-        error: 'Требуется согласие с Политикой и согласиями',
-      });
-    }
-
-    if (!email || !email.match(/^[^\s@]+@[^\s@]+\.[^\s@]+$/)) {
-      return res.status(400).json({ error: 'Invalid email format' });
-    }
-
-    // Инициализация email аутентификации
-    const result = await emailAuth.initEmailAuth(req.session, email);
-
-    // Флаг для grantMissingConsents на verify-code (не доверяем только UI)
-    req.session.emailPrivacyAccepted = true;
-
-    // Сохраняем сессию после установки pendingEmail
     await sessionService.saveSession(req.session);
 
-    if (result.success) {
-      res.json({
-        success: true,
-        message: 'Код подтверждения отправлен на email',
-      });
-    } else {
-      res.status(500).json({
-        success: false,
-        error: result.error || 'Ошибка отправки кода',
-      });
-    }
+    return res.json({
+      success: true,
+      status: result.status,
+      message: result.message || undefined,
+    });
   } catch (error) {
     logger.error('Error requesting email code:', error);
-    const status = error.status || 500;
+    const status = errorStatus(error);
     res.status(status).json({
       success: false,
-      error: error.message || 'Ошибка сервера',
+      error: publicErrorMessage(error, 'Ошибка сервера', status),
       code: error.code,
     });
   }
@@ -558,7 +553,7 @@ router.post('/email/request', emailOtpInitLimiter, async (req, res) => {
 // Маршрут для верификации email
 router.post('/email/verify-code', emailOtpVerifyLimiter, async (req, res) => {
   try {
-    const { code, email } = req.body;
+    const { code } = req.body;
 
     if (!code) {
       return res.status(400).json({
@@ -567,12 +562,7 @@ router.post('/email/verify-code', emailOtpVerifyLimiter, async (req, res) => {
       });
     }
 
-    // Если email передан в запросе, сохраняем его в сессии для проверки кода
-    if (email && !req.session.pendingEmail) {
-      req.session.pendingEmail = email.toLowerCase();
-    }
-
-    // Нужен email в сессии для проверки кода
+    // Email только из сессии (его кладёт /email/request): из тела запроса — подбор кода к чужой почте
     if (!req.session.pendingEmail) {
       return res.status(400).json({
         success: false,
@@ -640,6 +630,7 @@ router.post('/email/verify-code', emailOtpVerifyLimiter, async (req, res) => {
     const userAccessLevel = authService.userAccessLevelFromAccess(resolvedAccess, walletLevel);
 
     // 3. Устанавливаем сессию на основе результата
+    await sessionService.regenerateKeepingData(req);
     req.session.userId = authResult.userId;
     req.session.authenticated = true;
     req.session.authType = 'email';
@@ -658,6 +649,7 @@ router.post('/email/verify-code', emailOtpVerifyLimiter, async (req, res) => {
     // Очищаем временные данные (authService уже должен был это сделать, но на всякий случай)
     delete req.session.tempUserId;
     delete req.session.pendingEmail;
+    delete req.session.pendingInn;
     const emailPrivacyAccepted = Boolean(req.session.emailPrivacyAccepted);
     delete req.session.emailPrivacyAccepted;
 
@@ -699,9 +691,9 @@ router.post('/email/verify-code', emailOtpVerifyLimiter, async (req, res) => {
 
   } catch (error) {
     logger.error('[email/verify-code] Error:', error);
-    const status = error.status || 500;
-    const errorMessage = error.status
-      ? (error.message || 'Ошибка привязки email')
+    const status = errorStatus(error);
+    const errorMessage = status < 500
+      ? publicErrorMessage(error, 'Ошибка привязки email', status)
       : (error.message === 'Ошибка обработки верификации Email'
         ? error.message
         : 'Ошибка сервера');
@@ -741,10 +733,10 @@ router.post('/telegram/init', async (req, res) => {
     });
   } catch (error) {
     logger.error('Error initializing Telegram auth:', error);
-    const status = error.status || (error.message === 'Telegram уже привязан к этому аккаунту' ? 400 : 500);
+    const status = errorStatus(error);
     return res.status(status).json({
       success: false,
-      error: error.message || 'Failed to initialize Telegram auth',
+      error: publicErrorMessage(error, 'Не удалось начать вход через Telegram', status),
     });
   }
 });
@@ -752,31 +744,22 @@ router.post('/telegram/init', async (req, res) => {
 // Инициализация email аутентификации
 router.post('/email/init', emailOtpInitLimiter, async (req, res) => {
   try {
-    const { email } = req.body;
-
-    if (!email || !email.match(/^[^\s@]+@[^\s@]+\.[^\s@]+$/)) {
-      return res.status(400).json({
-        success: false,
-        error: 'Некорректный формат email',
-      });
-    }
-
-    // Инициализация email аутентификации
-    const result = await emailAuth.initEmailAuth(req.session, email);
-
-    // Сохраняем сессию
+    const result = await requestEmailOtp(req.session, {
+      email: req.body?.email,
+      privacyAccepted: req.body?.privacyAccepted !== false,
+    });
     await sessionService.saveSession(req.session);
-
     return res.json({
       success: true,
-      message: 'Код верификации отправлен на email',
+      status: result.status,
+      message: result.message || 'OK',
     });
   } catch (error) {
     logger.error('Error in email auth initialization:', error);
-    const status = error.status || 500;
+    const status = errorStatus(error);
     res.status(status).json({
       success: false,
-      error: error.message || 'Внутренняя ошибка сервера',
+      error: publicErrorMessage(error, 'Внутренняя ошибка сервера', status),
       code: error.code,
     });
   }
@@ -803,16 +786,12 @@ router.get('/check', async (req, res) => {
         identities = await identityService.getUserIdentities(req.session.userId);
 
         const accessResolver = require('../services/accessResolverService');
+        // UI/навигация: короткий кэш balanceOf (не дублируем второй RPC)
         const access = await accessResolver.resolveAccess(req.session.userId);
-        let walletLevel = null;
-        if (req.session.address) {
-          try {
-            walletLevel = await authService.getUserAccessLevel(req.session.address);
-          } catch (walletErr) {
-            logger.warn(`[auth/check] getUserAccessLevel: ${walletErr.message}`);
-          }
-        }
-        userAccessLevel = authService.userAccessLevelFromAccess(access, walletLevel);
+        userAccessLevel = authService.userAccessLevelFromAccess(
+          access,
+          access.walletAccessLevel || null
+        );
         req.session.userAccessLevel = userAccessLevel;
         logger.info(
           `[auth/check] user ${req.session.userId}: level=${userAccessLevel.level} scope=${userAccessLevel.dataScope} domainAdmin=${userAccessLevel.isDomainAdmin}`
@@ -847,7 +826,7 @@ router.get('/check', async (req, res) => {
     // Добавляем специфические поля в зависимости от типа аутентификации
     if (authType === 'wallet') {
       response.address = req.session.address || null;
-    } else if (authType === 'email' || authType === 'conference_magic') {
+    } else if (authType === 'email' || authType === 'conference_magic' || authType === 'login_link') {
       response.email = req.session.email || null;
     } else if (authType === 'telegram') {
       response.telegramId = req.session.telegramId || null;
@@ -872,6 +851,7 @@ router.get('/check', async (req, res) => {
 // Выход из системы
 router.post('/logout', async (req, res) => {
   try {
+    const logoutUserId = req.session?.userId || null;
     // Очищаем все идентификаторы сессии
     req.session.authenticated = false;
     req.session.userId = null;
@@ -887,6 +867,19 @@ router.post('/logout', async (req, res) => {
 
     // Сохраняем изменения в сессии
     await sessionService.saveSession(req.session);
+
+    if (logoutUserId) {
+      try {
+        const { broadcastAuthRevoked } = require('../wsHub');
+        broadcastAuthRevoked(logoutUserId, { reason: 'logout' });
+        const { closeUserConferenceMedia } = require('../services/conferenceMediaProxy');
+        closeUserConferenceMedia(logoutUserId, 'auth_revoked');
+        const { disconnectUserFromLiveConferences } = require('../services/conferenceLivekitService');
+        await disconnectUserFromLiveConferences(logoutUserId);
+      } catch (e) {
+        logger.warn('[logout] auth revoke broadcast failed:', e.message);
+      }
+    }
 
     // Уничтожаем сессию полностью
     req.session.destroy((err) => {
@@ -960,84 +953,10 @@ router.post('/refresh-session', async (req, res) => {
 });
 
 // Аутентификация через wallet
-router.post('/wallet', async (req, res) => {
-  try {
-    const { address, nonce, signature } = req.body;
-
-    if (!address || !nonce || !signature) {
-      return res.status(400).json({
-        success: false,
-        error: 'Missing required fields',
-      });
-    }
-
-    // Сохраняем гостевые ID до аутентификации
-    const guestId = req.session.guestId;
-    const previousGuestId = req.session.previousGuestId;
-
-    // Формируем сообщение для проверки
-    const message = `Sign this message to authenticate with HB3 DApp: ${nonce}`;
-
-    // Проверяем подпись
-    const validSignature = await authService.verifySignature(message, signature, address);
-    if (!validSignature) {
-      return res.status(401).json({
-        success: false,
-        error: 'Invalid signature',
-      });
-    }
-
-    // Получаем или создаем пользователя
-    const { userId } = await authService.findOrCreateUser(address);
-
-    // Сохраняем идентификаторы
-    await identityService.saveIdentity(userId, 'wallet', address.toLowerCase(), true);
-
-    if (guestId) {
-      await identityService.saveIdentity(userId, 'guest', guestId, true);
-    }
-
-    if (previousGuestId && previousGuestId !== guestId) {
-      await identityService.saveIdentity(userId, 'guest', previousGuestId, true);
-    }
-
-    // Роль через access resolver (токены + corp email/domain)
-    const accessResolver = require('../services/accessResolverService');
-    const access = await accessResolver.recompute(userId);
-    const walletLevel = await authService.getUserAccessLevel(address);
-    const userAccessLevel = authService.userAccessLevelFromAccess(access, walletLevel);
-
-    // Устанавливаем сессию
-    req.session.userId = userId;
-    req.session.address = address.toLowerCase();
-    req.session.authType = 'wallet';
-    req.session.authenticated = true;
-    req.session.userAccessLevel = userAccessLevel;
-
-    // Сохраняем сессию
-    await sessionService.saveSession(req.session);
-
-    // Связываем гостевые сообщения с пользователем
-    await sessionService.linkGuestMessages(req.session, userId);
-
-    // Возвращаем успешный ответ
-    return res.json({
-      success: true,
-      userId,
-      address,
-      userAccessLevel,
-      dataScope: userAccessLevel.dataScope,
-      domain: userAccessLevel.domain,
-      isDomainAdmin: userAccessLevel.isDomainAdmin,
-      authenticated: true,
-    });
-  } catch (error) {
-    logger.error('[wallet] Error:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Server error during wallet authentication',
-    });
-  }
+// Вход только через SIWE (/nonce + /verify): здесь nonce присылал клиент и он не сверялся с БД —
+// одна перехваченная подпись давала вход бессрочно. Фронтенд маршрут не использует.
+router.post('/wallet', (req, res) => {
+  return res.status(410).json({ success: false, error: 'Используйте вход через подпись SIWE' });
 });
 
 // Маршрут для получения всех идентификаторов пользователя
@@ -1171,14 +1090,22 @@ router.post('/wallet-with-link', authLimiter, async (req, res) => {
       });
     }
 
+    // Подпись должна быть именно под этой привязкой: иначе подойдёт любая старая подпись владельца кошелька
+    if (!String(message).includes(String(token))) {
+      return res.status(400).json({
+        success: false,
+        error: 'Подпись не относится к этой ссылке. Обновите страницу и подпишите снова.'
+      });
+    }
+
     // 2. Проверяем и используем токен
     const identityLinkService = require('../services/IdentityLinkService');
     const linkResult = await identityLinkService.useLinkToken(token, address);
 
     if (!linkResult.success) {
-      return res.status(400).json({ 
+      return res.status(linkResult.internal ? 500 : 400).json({
         success: false,
-        error: linkResult.error 
+        error: linkResult.error
       });
     }
 
@@ -1191,6 +1118,7 @@ router.post('/wallet-with-link', authLimiter, async (req, res) => {
     logger.info('[Auth] История мигрирована:', migrationResult);
 
     // 4. Обновляем сессию
+    await sessionService.regenerateKeepingData(req);
     req.session.userId = userId;
     req.session.address = address.toLowerCase();
     req.session.authenticated = true;
@@ -1254,9 +1182,9 @@ router.get('/siwe-login-audit', requireAuth, async (req, res) => {
     if (!userId) {
       return res.status(401).json({ success: false, error: 'Unauthorized' });
     }
-    const { rows } = await db.getQuery()('SELECT role FROM users WHERE id = $1', [userId]);
-    const role = rows[0]?.role;
-    if (role !== ROLES.EDITOR && role !== 'editor') {
+    const accessResolver = require('../services/accessResolverService');
+    const access = await accessResolver.resolveAccess(userId);
+    if (access.tokenRole !== ROLES.EDITOR) {
       return res.status(403).json({ success: false, error: 'Editor only' });
     }
     const data = await siweLoginAuditService.listForEditor({
@@ -1267,7 +1195,53 @@ router.get('/siwe-login-audit', requireAuth, async (req, res) => {
     return res.json({ success: true, ...data });
   } catch (error) {
     logger.error(`[siwe-login-audit] ${error.message}`);
-    return res.status(500).json({ success: false, error: error.message });
+    return res.status(500).json({ success: false, error: 'Ошибка получения журнала входов' });
+  }
+});
+
+const loginLinkLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false });
+
+/** Вход по одноразовой ссылке из письма / Telegram (ТЗ/выполненные/TZ_LEASING_MATCH.ru.md, п. 7.1) */
+router.post('/login-link/consume', loginLinkLimiter, async (req, res) => {
+  try {
+    const loginLinkService = require('../services/loginLinkService');
+    const { userId, redirectPath } = await loginLinkService.consume(req.body?.token);
+
+    await new Promise((resolve, reject) => {
+      req.session.regenerate((err) => (err ? reject(err) : resolve()));
+    });
+
+    const accessResolver = require('../services/accessResolverService');
+    const access = await accessResolver.recompute(userId);
+    const wallet = await identityService.findIdentity(userId, 'wallet').catch(() => null);
+    let walletLevel = null;
+    if (wallet?.provider_id) {
+      walletLevel = await authService.getUserAccessLevel(wallet.provider_id).catch(() => null);
+    }
+    const userAccessLevel = authService.userAccessLevelFromAccess(access, walletLevel);
+    const email = await identityService.getPrimaryIdentityValue(userId, 'email').catch(() => null);
+
+    req.session.userId = userId;
+    req.session.authenticated = true;
+    req.session.authType = 'login_link';
+    req.session.userAccessLevel = userAccessLevel;
+    if (email) req.session.email = email;
+    if (wallet?.provider_id) req.session.address = wallet.provider_id;
+    await sessionService.saveSession(req.session);
+
+    res.json({
+      success: true,
+      authenticated: true,
+      authType: 'login_link',
+      userId,
+      email: email || null,
+      userAccessLevel,
+      redirect: redirectPath,
+    });
+  } catch (error) {
+    const status = errorStatus(error);
+    if (status >= 500) logger.error(`[auth/login-link] ${error.message}`);
+    res.status(status).json({ success: false, error: status >= 500 ? 'Не удалось войти по ссылке' : error.message });
   }
 });
 

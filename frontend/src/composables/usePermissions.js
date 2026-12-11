@@ -66,20 +66,13 @@ export function usePermissions() {
   
   // Редактирование и удаление
   const canEditData = computed(() => hasPermission(PERMISSIONS.EDIT_USER_DATA));
-  const canEditContacts = computed(() =>
-    hasPermission(PERMISSIONS.EDIT_CONTACTS)
-    || hasPermission(PERMISSIONS.MANAGE_OWN_CONTACTS)
-    || hasPermission(PERMISSIONS.EDIT_DOMAIN_CONTACTS)
-  );
+  /** Импорт, «Добавить контакт», рассылки, правка контактов — только редактор. */
+  const canEditContacts = computed(() => hasPermission(PERMISSIONS.EDIT_CONTACTS));
   /** Имя + комментарий в своём списке (TZ_CRM_PERSONAL_FIELDS). */
   const canEditPersonalContactFields = computed(() => canEditContacts.value);
   /** Идентификаторы / теги / файлы / язык / блок — только platform editor. */
   const canEditSharedContactProfile = computed(() => hasPermission(PERMISSIONS.EDIT_CONTACTS));
-  const canImportContacts = computed(() =>
-    hasPermission(PERMISSIONS.EDIT_CONTACTS)
-    || hasPermission(PERMISSIONS.IMPORT_OWN_CONTACTS)
-    || hasPermission(PERMISSIONS.EDIT_DOMAIN_CONTACTS)
-  );
+  const canImportContacts = computed(() => hasPermission(PERMISSIONS.EDIT_CONTACTS));
   const canDeleteData = computed(() => hasPermission(PERMISSIONS.DELETE_USER_DATA));
   const canDeleteMessages = computed(() => hasPermission(PERMISSIONS.DELETE_MESSAGES));
   
@@ -90,10 +83,7 @@ export function usePermissions() {
   const canScheduleCalls = computed(() => hasPermission(PERMISSIONS.SCHEDULE_CALLS));
   const canGenerateAI = computed(() => hasPermission(PERMISSIONS.GENERATE_AI_REPLIES));
   const canUseOrchestrator = computed(() => hasPermission(PERMISSIONS.USE_ORCHESTRATOR));
-  const canBroadcast = computed(() =>
-    hasPermission(PERMISSIONS.BROADCAST)
-    || hasPermission(PERMISSIONS.BROADCAST_OWN_CONTACTS)
-  );
+  const canBroadcast = computed(() => hasPermission(PERMISSIONS.BROADCAST));
   
   // Управление
   const canManageTags = computed(() => hasPermission(PERMISSIONS.MANAGE_TAGS));

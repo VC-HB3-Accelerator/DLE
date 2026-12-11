@@ -33,7 +33,7 @@
         </div>
       </div>
       <div v-if="dleInfo" class="main-content">
-        <div class="settings-tabs" role="tablist">
+        <div v-if="isEditor" class="settings-tabs" role="tablist">
           <button
             type="button"
             class="settings-tab"
@@ -54,7 +54,7 @@
 
         <template v-if="activeTab === 'general'">
         <!-- Отображение в футере -->
-        <div class="footer-card">
+        <div v-if="isEditor" class="footer-card">
           <div class="footer-header">
             <h3>{{ t('smartcontracts.settings.footerDisplay') }}</h3>
           </div>
@@ -129,13 +129,13 @@
               v-if="chainActive !== false"
               type="button"
               class="btn-danger"
-              :disabled="isLoading || isDelisting || !isEditor"
+              :disabled="isLoading || isDelisting"
               @click="goDeactivateProposal"
             >
               {{ t('smartcontracts.settings.deactivateProposalBtn') }}
             </button>
             <button
-              v-else
+              v-else-if="isEditor"
               type="button"
               class="btn-danger"
               :disabled="isLoading || isDelisting || !isEditor"
@@ -147,7 +147,7 @@
         </div>
         </template>
 
-        <div v-if="activeTab === 'modules'" class="module-deploy-card">
+        <div v-if="isEditor && activeTab === 'modules'" class="module-deploy-card">
           <div class="module-deploy-header">
             <h3>{{ t('smartcontracts.settings.moduleDeployTitle') }}</h3>
           </div>
@@ -237,7 +237,7 @@
 </template>
 
 <script setup>
-import { ref, defineProps, defineEmits, onMounted, computed } from 'vue';
+import { ref, defineProps, defineEmits, onMounted, onUnmounted, computed } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useFooterDle } from '../../composables/useFooterDle';
@@ -359,18 +359,19 @@ const removeFromFooter = async () => {
   }
 };
 
-// Подписка + первичная загрузка
-onMounted(() => {
-  window.addEventListener('clear-application-data', () => {
-    dleInfo.value = null;
-    chainActive.value = null;
-  });
+const clearApplicationData = () => {
+  dleInfo.value = null;
+  chainActive.value = null;
+};
+const refreshApplicationData = () => {
+  loadDLEInfo();
+  refreshChainActive();
+};
 
-  window.addEventListener('refresh-application-data', () => {
-    loadDLEInfo();
-    refreshChainActive();
-  });
-  if (route.query.tab === 'modules') {
+onMounted(() => {
+  window.addEventListener('clear-application-data', clearApplicationData);
+  window.addEventListener('refresh-application-data', refreshApplicationData);
+  if (isEditor.value && route.query.tab === 'modules') {
     activeTab.value = 'modules';
   }
   if (address) {
@@ -378,6 +379,11 @@ onMounted(() => {
     loadDLEInfo();
     refreshChainActive();
   }
+});
+
+onUnmounted(() => {
+  window.removeEventListener('clear-application-data', clearApplicationData);
+  window.removeEventListener('refresh-application-data', refreshApplicationData);
 });
 
 // Загружаем информацию о DLE
@@ -405,7 +411,7 @@ const loadDLEInfo = async () => {
         logoURI: dleData.logoURI || '', // URL логотипа
         currentChainId: Number(dleData.currentChainId) || null
       };
-      await loadModuleDeployer();
+      if (isEditor.value) await loadModuleDeployer();
     } else {
       console.error('Ошибка загрузки DLE:', response.data.error);
       throw new Error(response.data.error || t('smartcontracts.settings.alerts.dleLoadFailed'));
@@ -446,6 +452,7 @@ async function loadModuleDeployer() {
 }
 
 function openModulesTab() {
+  if (!isEditor.value) return;
   activeTab.value = 'modules';
   loadModuleDeployer();
 }
@@ -523,10 +530,6 @@ async function refreshChainActive() {
 }
 
 function goDeactivateProposal() {
-  if (!isEditor.value) {
-    alert(t('smartcontracts.settings.alerts.editorOnlyDeactivate'));
-    return;
-  }
   if (!address) {
     alert(t('smartcontracts.settings.alerts.addressNotFound'));
     return;

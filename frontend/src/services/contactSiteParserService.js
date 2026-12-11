@@ -21,28 +21,47 @@ export default {
     });
     return data;
   },
-  async startJob({ userIds, force = true } = {}) {
-    const { data } = await api.post('/contact-site-parser/jobs', { userIds, force }, { withCredentials: true });
+  async startProposeRun({ userIds, mode = 'legacy' } = {}) {
+    const { data } = await api.post('/contact-site-parser/propose-runs', { userIds, mode }, { withCredentials: true });
     return data;
   },
-  async listJobs({ limit = 20 } = {}) {
-    const { data } = await api.get('/contact-site-parser/jobs', {
+  async listProposeRuns({ limit = 20 } = {}) {
+    const { data } = await api.get('/contact-site-parser/propose-runs', {
       params: { limit, _ts: Date.now() },
       withCredentials: true,
-      headers: { 'Cache-Control': 'no-cache' }
+      headers: { 'Cache-Control': 'no-cache' },
     });
     return data;
   },
-  async getJob(jobId) {
-    const { data } = await api.get(`/contact-site-parser/jobs/${jobId}`, {
+  async getProposeRun(runId) {
+    const { data } = await api.get(`/contact-site-parser/propose-runs/${runId}`, {
       params: { _ts: Date.now() },
       withCredentials: true,
-      headers: { 'Cache-Control': 'no-cache' }
     });
     return data;
   },
-  async cancelJob(jobId) {
-    const { data } = await api.post(`/contact-site-parser/jobs/${jobId}/cancel`, {}, { withCredentials: true });
+  async cancelProposeRun(runId) {
+    const { data } = await api.post(`/contact-site-parser/propose-runs/${runId}/cancel`, {}, { withCredentials: true });
     return data;
-  }
+  },
+  async deleteProposeRun(runId) {
+    const { data } = await api.delete(`/contact-site-parser/propose-runs/${runId}`, { withCredentials: true });
+    return data;
+  },
+  async listProposals(params = {}) {
+    const { data } = await api.get('/contact-site-parser/proposals', {
+      params: { ...params, _ts: Date.now() },
+      withCredentials: true,
+      headers: { 'Cache-Control': 'no-cache' },
+    });
+    return data;
+  },
+  async acceptProposals(payload = {}) {
+    const { data } = await api.post('/contact-site-parser/proposals/accept', payload, { withCredentials: true });
+    return data;
+  },
+  async rejectProposals(payload = {}) {
+    const { data } = await api.post('/contact-site-parser/proposals/reject', payload, { withCredentials: true });
+    return data;
+  },
 };

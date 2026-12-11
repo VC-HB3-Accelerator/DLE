@@ -19,7 +19,6 @@ const { requireAuth } = require('../middleware/auth');
 const ragPgvectorService = require('../services/ragPgvectorService');
 const rulesMirror = require('../services/aiAssistantRulesMirrorService');
 const { broadcastTableUpdate, broadcastTableRelationsUpdate } = require('../wsHub');
-const { ROLES } = require('../shared/permissions');
 
 // Вспомогательная функция для получения ключа шифрования
 function getEncryptionKey() {
@@ -48,9 +47,34 @@ function sessionUserId(req) {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
-function isEditorSession(req) {
-  return req.session?.userAccessLevel?.level === ROLES.EDITOR
-    || req.user?.userAccessLevel?.level === ROLES.EDITOR;
+async function resolveTableAccess(req, ownerId) {
+  const me = sessionUserId(req);
+  if (!me) {
+    return { ok: false, status: 401, error: 'Требуется аутентификация' };
+  }
+  const accessResolver = require('../services/accessResolverService');
+  const { requestWantsFreshAccess } = require('../middleware/permissions');
+  const fresh = requestWantsFreshAccess(req);
+  if (ownerId && Number.isInteger(Number(ownerId)) && Number(ownerId) > 0) {
+    return accessResolver.assertCanAccessProfileOwnedData(me, Number(ownerId), { fresh });
+  }
+  const access = await accessResolver.resolveAccess(me, { fresh });
+  return accessResolver.isPlatformEditor(access)
+    ? { ok: true }
+    : { ok: false, status: 403, error: 'Forbidden' };
+}
+
+async function isGlobalEditor(req) {
+  return (await resolveTableAccess(req, null)).ok;
+}
+
+async function requirePlatformEditor(req, res, next) {
+  try {
+    if (await isGlobalEditor(req)) return next();
+    return res.status(403).json({ error: 'Доступ запрещен' });
+  } catch (error) {
+    return next(error);
+  }
 }
 
 /** Тот же ACL, что GET /:id: владелец / scope / global editor. */
@@ -73,14 +97,7 @@ async function assertCanMutateTable(req, tableId) {
     return { ok: false, status: 404, error: 'Table not found' };
   }
   const ownerId = tableMeta.created_by != null ? Number(tableMeta.created_by) : null;
-  if (ownerId && Number.isInteger(ownerId) && ownerId > 0) {
-    const accessResolver = require('../services/accessResolverService');
-    return accessResolver.assertCanAccessProfileOwnedData(me, ownerId);
-  }
-  if (!isEditorSession(req)) {
-    return { ok: false, status: 403, error: 'Forbidden' };
-  }
-  return { ok: true };
+  return resolveTableAccess(req, ownerId);
 }
 
 async function denyUnlessTableAccess(req, res, tableId) {
@@ -105,7 +122,7 @@ router.use((req, res, next) => {
 // Список таблиц:
 // ?owner=:id — таблицы профиля (TZ_PROFILE_OWNED_DATA);
 // ?mine=1 — только созданные текущим пользователем;
-// без mine/owner редактор (global) видит все, иначе — свои.
+// без mine/owner global видит все, domain — таблицы своего домена, own — свои.
 router.get('/', async (req, res, next) => {
   try {
     await ensureCreatedByColumn();
@@ -117,9 +134,13 @@ router.get('/', async (req, res, next) => {
 
     const params = [encryptionKey];
     let whereSql = '';
+    let filterByDataScope = false;
 
     if (profileOwnerId) {
-      const gate = await accessResolver.assertCanAccessProfileOwnedData(me, profileOwnerId);
+      const { requestWantsFreshAccess } = require('../middleware/permissions');
+      const gate = await accessResolver.assertCanAccessProfileOwnedData(me, profileOwnerId, {
+        fresh: requestWantsFreshAccess(req),
+      });
       if (!gate.ok) {
         return res.status(gate.status || 403).json({ error: gate.error || 'Forbidden' });
       }
@@ -127,14 +148,20 @@ router.get('/', async (req, res, next) => {
       params.push(profileOwnerId);
     } else {
       const wantMine = String(req.query.mine || '') === '1';
-      const forceAll = String(req.query.scope || '') === 'all' && isEditorSession(req);
-      const listOwnOnly = !forceAll && (wantMine || !isEditorSession(req));
-      if (listOwnOnly) {
+      const globalEditor = await isGlobalEditor(req);
+      const forceAll = String(req.query.scope || '') === 'all' && globalEditor;
+      if (wantMine) {
         if (!me) {
           return res.status(401).json({ error: 'Требуется аутентификация' });
         }
         whereSql = ' WHERE created_by = $2';
         params.push(me);
+      } else if (!forceAll && !globalEditor) {
+        if (!me) {
+          return res.status(401).json({ error: 'Требуется аутентификация' });
+        }
+        whereSql = ' WHERE created_by IS NOT NULL';
+        filterByDataScope = true;
       }
     }
 
@@ -146,7 +173,14 @@ router.get('/', async (req, res, next) => {
        ORDER BY id`,
       params
     );
-    res.json(result.rows);
+    if (!filterByDataScope) return res.json(result.rows);
+
+    const visible = [];
+    for (const row of result.rows) {
+      const gate = await resolveTableAccess(req, row.created_by);
+      if (gate.ok) visible.push(row);
+    }
+    return res.json(visible);
   } catch (err) {
     next(err);
   }
@@ -178,7 +212,7 @@ router.post('/', requireAuth, async (req, res, next) => {
   }
 });
 
-// Поиск системной/общей таблицы по имени (без фильтра created_by)
+// Поиск таблицы по имени с тем же dataScope ACL, что у чтения самой таблицы.
 router.get('/lookup', requireAuth, async (req, res, next) => {
   try {
     await ensureCreatedByColumn();
@@ -194,18 +228,27 @@ router.get('/lookup', requireAuth, async (req, res, next) => {
               decrypt_text(description_encrypted, $1) as description
        FROM user_tables
        WHERE decrypt_text(name_encrypted, $1) = $2
-       ORDER BY id
-       LIMIT 5`,
+       ORDER BY id`,
       [encryptionKey, name]
     );
-    res.json(result.rows);
+    const visible = [];
+    for (const row of result.rows) {
+      const gate = await resolveTableAccess(req, row.created_by);
+      if (gate.ok) visible.push(row);
+      if (visible.length === 5) break;
+    }
+    res.json(visible);
   } catch (err) {
     next(err);
   }
 });
 
 // Получить данные из таблицы is_rag_source с расшифровкой
-router.get('/rag-sources', async (req, res, next) => {
+router.get(
+  '/rag-sources',
+  requireAuth,
+  requirePlatformEditor,
+  async (req, res, next) => {
   try {
     // Получаем ключ шифрования через унифицированную утилиту
     const encryptionUtils = require('../utils/encryptionUtils');
@@ -221,7 +264,8 @@ router.get('/rag-sources', async (req, res, next) => {
     // console.error('[RAG Sources] Error:', err);
     next(err);
   }
-});
+  }
+);
 
 // Получить структуру и данные таблицы (ACL по created_by / dataScope)
 router.get('/:id', async (req, res, next) => {
@@ -247,13 +291,16 @@ router.get('/:id', async (req, res, next) => {
 
     const ownerId = tableMeta.created_by != null ? Number(tableMeta.created_by) : null;
     if (ownerId && Number.isInteger(ownerId) && ownerId > 0) {
-      const gate = await accessResolver.assertCanAccessProfileOwnedData(me, ownerId);
+      const { requestWantsFreshAccess } = require('../middleware/permissions');
+      const gate = await accessResolver.assertCanAccessProfileOwnedData(me, ownerId, {
+        fresh: requestWantsFreshAccess(req),
+      });
       if (!gate.ok) {
         // global editor без canViewContact на orphan — пускаем только self/global list already gated;
         // если created_by есть — строго assert
         return res.status(gate.status || 403).json({ error: gate.error || 'Forbidden' });
       }
-    } else if (!isEditorSession(req)) {
+    } else if (!(await isGlobalEditor(req))) {
       // таблицы без владельца — только global editor
       return res.status(403).json({ error: 'Forbidden' });
     }
@@ -805,9 +852,10 @@ router.delete('/:id', requireAuth, async (req, res, next) => {
 });
 
 // Получить связи для строки (relation/multiselect/lookup)
-router.get('/:tableId/row/:rowId/relations', async (req, res, next) => {
+router.get('/:tableId/row/:rowId/relations', requireAuth, async (req, res, next) => {
   try {
     const { tableId, rowId } = req.params;
+    if (!(await denyUnlessTableAccess(req, res, tableId))) return;
     const relations = (await db.getQuery()(
       'SELECT * FROM user_table_relations WHERE from_row_id = $1',
       [rowId]
@@ -907,9 +955,10 @@ router.delete('/:tableId/row/:rowId/relations/:relationId', requireAuth, async (
 // Этот endpoint удален для избежания дублирования
 
 // Получить плейсхолдеры для всех столбцов таблицы
-router.get('/:id/placeholders', async (req, res, next) => {
+router.get('/:id/placeholders', requireAuth, async (req, res, next) => {
   try {
     const tableId = req.params.id;
+    if (!(await denyUnlessTableAccess(req, res, tableId))) return;
     // Получаем ключ шифрования через унифицированную утилиту
     const encryptionUtils = require('../utils/encryptionUtils');
     const encryptionKey = encryptionUtils.getEncryptionKey();
@@ -926,7 +975,7 @@ router.get('/:id/placeholders', async (req, res, next) => {
 });
 
 // Получить все плейсхолдеры по всем пользовательским таблицам
-router.get('/placeholders/all', async (req, res, next) => {
+router.get('/placeholders/all', requireAuth, async (req, res, next) => {
   try {
     const encryptedDb = require('../services/encryptedDatabaseService');
     
@@ -944,13 +993,21 @@ router.get('/placeholders/all', async (req, res, next) => {
     });
     
     // Формируем результат
-    const result = columnsWithPlaceholders.map(col => ({
+    const allowedTableIds = new Set();
+    for (const table of tables) {
+      const gate = await resolveTableAccess(req, table.created_by);
+      if (gate.ok) allowedTableIds.add(Number(table.id));
+    }
+
+    const result = columnsWithPlaceholders
+      .filter((col) => allowedTableIds.has(Number(col.table_id)))
+      .map(col => ({
       column_id: col.id,
       column_name: col.name,
       placeholder: col.placeholder,
       table_id: col.table_id,
       table_name: tableMap[col.table_id] || `Таблица ${col.table_id}`
-    }));
+      }));
     
     res.json(result);
   } catch (err) {

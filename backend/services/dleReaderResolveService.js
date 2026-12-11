@@ -42,6 +42,7 @@ class ReaderNotFoundError extends Error {
     this.code = 'READER_NOT_FOUND';
     this.dleAddress = dleAddress;
     this.statusCode = 404;
+    this.expose = true;
   }
 }
 

@@ -12,7 +12,7 @@ export const MAX_VIDEO_BYTES = 2 * 1024 * 1024 * 1024;
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 export const MAX_AUDIO_BYTES = 50 * 1024 * 1024;
 /** Лимиты галереи объявления ленты (TZ_BLOG_COMPOSE_SIMPLE). */
-export const LISTING_MAX_PHOTOS = 10;
+export const LISTING_MAX_PHOTOS = 20;
 export const LISTING_MAX_VIDEO_SECONDS = 60;
 export const LISTING_MAX_VIDEO_BYTES = 80 * 1024 * 1024;
 export const MAX_PARTS = Math.ceil(MAX_VIDEO_BYTES / PART_SIZE);

@@ -75,7 +75,7 @@ function formatSaveError(error) {
 
 async function loadSettings() {
   try {
-    const data = await fetchSidebarNotice();
+    const data = await fetchSidebarNotice({ force: true });
     body.value = data.body || '';
   } catch (error) {
     console.error('[SidebarNoticeSettingsView] load failed:', error);

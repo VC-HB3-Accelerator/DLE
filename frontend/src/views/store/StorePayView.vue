@@ -126,6 +126,10 @@ const payFailed = ref(false);
 const cartCount = ref(storeCartCount());
 let offCart = null;
 
+function pendingTxKey(id) {
+  return `dle_store_payment_tx_${String(id || '')}`;
+}
+
 const nativePayBlocked = computed(() => (
   Boolean(checkout.value && isNativePayToken(checkout.value.pay_token_address))
 ));
@@ -148,6 +152,9 @@ async function load() {
   error.value = '';
   try {
     checkout.value = await fetchStoreCheckout(route.params.id);
+    if (checkout.value?.status === 'paid') {
+      localStorage.removeItem(pendingTxKey(checkout.value.id));
+    }
   } catch (e) {
     error.value = e?.response?.data?.error || e?.message || t('store.common.loadError');
   } finally {
@@ -174,8 +181,11 @@ async function onPayWallet() {
       chainId: checkout.value.chain_id,
     });
     payMsg.value = t('store.storefront.paySent');
+    localStorage.setItem(pendingTxKey(checkout.value.id), hash);
     checkout.value = await checkStoreCheckoutPayment(checkout.value.id, { txHash: hash });
-    if (checkout.value.status !== 'paid') {
+    if (checkout.value.status === 'paid') {
+      localStorage.removeItem(pendingTxKey(checkout.value.id));
+    } else {
       payMsg.value = t('store.storefront.paySentWaiting');
     }
   } catch (e) {
@@ -192,8 +202,16 @@ async function onCheck() {
   payMsg.value = '';
   payFailed.value = false;
   try {
-    checkout.value = await checkStoreCheckoutPayment(checkout.value.id);
+    const saved = localStorage.getItem(pendingTxKey(checkout.value.id)) || '';
+    const txHash = saved || window.prompt(t('store.crm.txHashOptional'), '') || '';
+    if (!txHash.trim()) {
+      payFailed.value = true;
+      payMsg.value = t('store.storefront.payNotFound');
+      return;
+    }
+    checkout.value = await checkStoreCheckoutPayment(checkout.value.id, { txHash: txHash.trim() });
     if (checkout.value.status === 'paid') {
+      localStorage.removeItem(pendingTxKey(checkout.value.id));
       payMsg.value = t('store.storefront.paidOk');
     } else {
       payMsg.value = t('store.storefront.payNotFound');

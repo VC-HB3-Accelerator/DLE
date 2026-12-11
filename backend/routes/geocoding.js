@@ -15,6 +15,13 @@
     const router = express.Router();
     const axios = require('axios'); // Убедитесь, что axios установлен на бэкенде
     const logger = require('../utils/logger'); // Если используете логгер
+    const { createSingleFlightTtlCache } = require('../utils/swrCache');
+    const { canonicalQueryCacheKey } = require('../utils/cacheKeyUtils');
+
+    const geocodingCache = createSingleFlightTtlCache({
+      ttlMs: Number(process.env.GEOCODING_CACHE_TTL_MS || 10 * 60 * 1000),
+      maxEntries: Number(process.env.GEOCODING_CACHE_MAX_ENTRIES || 500),
+    });
 
     /**
      * @swagger
@@ -67,8 +74,20 @@
      */
     router.get('/nominatim-search', async (req, res) => {
       try {
-        // Формируем URL для Nominatim, используя все query параметры из исходного запроса
-        const queryParams = new URLSearchParams(req.query);
+        const language = String(
+          req.query['accept-language']
+          || req.query.accept_language
+          || req.query.language
+          || 'en'
+        ).trim();
+        const query = {
+          q: String(req.query.q || '').trim(),
+          format: String(req.query.format || 'json').trim(),
+          addressdetails: String(req.query.addressdetails || '1').trim(),
+          limit: String(req.query.limit || '5').trim(),
+          'accept-language': language,
+        };
+        const queryParams = new URLSearchParams(query);
         // Политика OSM Nominatim требует идентифицирующий User-Agent
         // https://operations.osmfoundation.org/policies/nominatim/
         const nominatimUrl = `https://nominatim.openstreetmap.org/search?${queryParams.toString()}`;
@@ -79,18 +98,24 @@
             console.log(`[Geocoding] Proxying request to Nominatim: ${nominatimUrl}`);
         }
 
-        const nominatimResponse = await axios.get(nominatimUrl, {
-          timeout: 20000,
-          headers: {
-            'User-Agent': 'DLE-DigitalLegalEntity/1.0 (geocoding proxy; info@hb3-accelerator.com)',
-            'Accept': 'application/json',
-            'Accept-Language': String(req.query['accept-language'] || req.query.accept_language || 'en'),
-          },
-          // Не форвардить axios default browser-like agent; явный UA выше
-          validateStatus: (status) => status >= 200 && status < 300,
-        });
+        const data = await geocodingCache.getOrCompute(
+          canonicalQueryCacheKey(query),
+          async () => {
+            const nominatimResponse = await axios.get(nominatimUrl, {
+              timeout: 20000,
+              headers: {
+                'User-Agent': 'DLE-DigitalLegalEntity/1.0 (geocoding proxy; info@hb3-accelerator.com)',
+                'Accept': 'application/json',
+                'Accept-Language': language,
+              },
+              // Не форвардить axios default browser-like agent; явный UA выше
+              validateStatus: (status) => status >= 200 && status < 300,
+            });
+            return nominatimResponse.data;
+          }
+        );
         
-        res.json(nominatimResponse.data);
+        res.json(data);
 
       } catch (error) {
         let errorMessage = error.message;
@@ -118,7 +143,7 @@
 
         res.status(errorStatus).json({ 
           message: 'Error processing geocoding request', 
-          details: errorDetails || errorMessage
+          details: errorDetails || undefined
         });
       }
     });

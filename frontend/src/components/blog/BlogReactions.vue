@@ -16,11 +16,11 @@
       :aria-pressed="isActive"
       @click.stop="$emit('select', 'heart')"
     >
-      <span v-if="stacked" class="blog-reactions__count">{{ likesCount }}</span>
+      <span v-if="stacked" class="blog-reactions__count">{{ formatCompactCount(likesCount) }}</span>
       <span class="blog-reactions__icon">
         <BlogGlyph name="heart" :filled="isActive" :size="glyphSize" />
       </span>
-      <span v-if="!stacked && likesCount" class="blog-reactions__count">{{ likesCount }}</span>
+      <span v-if="!stacked && likesCount" class="blog-reactions__count">{{ formatCompactCount(likesCount) }}</span>
     </button>
   </div>
 </template>
@@ -29,6 +29,7 @@
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { emptyReactionCounts } from '../../constants/blogReactions';
+import { formatCompactCount } from '../../utils/formatCompactCount';
 import BlogGlyph from './BlogGlyph.vue';
 
 const props = defineProps({

@@ -8,6 +8,7 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
+const { safeFetchBuffer } = require('../utils/safeHttpFetch');
 const { searchInternetImages, buildSearchQuery } = require('./listingPool/imageSearch');
 const { rejectWatermarkUrl } = require('./listingPool/watermarkFilter');
 const { dedupeByAhash } = require('./listingPool/imageDedupe');
@@ -174,31 +175,27 @@ function parseListingPoolRequest(message) {
 async function downloadToFile(url, dest) {
   let lastErr;
   for (let attempt = 1; attempt <= 3; attempt++) {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 35000);
     try {
-      const res = await fetch(url, {
-        signal: ctrl.signal,
+      const res = await safeFetchBuffer(url, {
+        timeoutMs: 35000,
+        maxBytes: 8 * 1024 * 1024,
+        maxRedirects: 3,
+        allowedContentTypes: ['image/'],
         headers: {
           'User-Agent': BROWSER_UA,
           Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
           Referer: 'https://www.bing.com/',
         },
-        redirect: 'follow',
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.length < 50000 || buf.length > 8 * 1024 * 1024) {
-        throw new Error(`bad_size ${buf.length}`);
+      if (res.body.length < 50000) {
+        throw new Error(`bad_size ${res.body.length}`);
       }
       await fsp.mkdir(path.dirname(dest), { recursive: true });
-      await fsp.writeFile(dest, buf);
-      return { bytes: buf.length };
+      await fsp.writeFile(dest, res.body);
+      return { bytes: res.body.length };
     } catch (e) {
       lastErr = e;
       await new Promise((r) => setTimeout(r, 400 * attempt));
-    } finally {
-      clearTimeout(t);
     }
   }
   throw lastErr || new Error('download failed');
@@ -479,6 +476,7 @@ async function dropManyAndRefill(jobId, fileNames) {
   if (!list.length) {
     const err = new Error('Нет файлов для удаления');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -489,6 +487,7 @@ async function dropManyAndRefill(jobId, fileNames) {
       if (!man) {
         const err = new Error('Пул не найден');
         err.status = 404;
+        err.expose = true;
         throw err;
       }
       job = {

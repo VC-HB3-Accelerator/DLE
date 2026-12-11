@@ -28,6 +28,14 @@
         <span class="sender-wallet">{{ privateCounterpartyLabel }}</span>
       </div>
     </div>
+    <div v-else-if="shouldShowReplyLink" class="message-sender-info">
+      <div class="sender-label">
+        <span class="sender-direction">{{ t('chat.message.receivedFrom') }}</span>
+        <a :href="senderProfileLink" class="sender-wallet sender-profile-link">
+          {{ t('chat.message.senderId', { id: message.sender_id }) }}
+        </a>
+      </div>
+    </div>
 
     <div v-if="cmsTitle" class="cms-welcome-title">{{ cmsTitle }}</div>
 
@@ -64,8 +72,8 @@
       </div>
     </div>
     
-    <!-- Ссылка "Ответить" для публичных сообщений от других пользователей -->
-    <div v-if="shouldShowReplyLink" class="message-reply-link">
+    <!-- «Ответить» — в ту же публичную беседу -->
+    <div v-if="shouldShowReplyButton" class="message-reply-link">
       <a :href="replyLink" class="reply-link">{{ t('chat.message.reply') }}</a>
     </div>
 
@@ -157,28 +165,53 @@
       <div class="message-time">
         {{ formattedTime }}
       </div>
-      <div v-if="message.message_type === 'admin_chat'" class="message-read-status">
-        <span v-if="isCurrentUserMessage" class="read-status">
-          {{ message.isRead ? t('chat.message.read') : t('chat.message.sent') }}
-        </span>
-        <span v-else class="read-status received">
-          {{ t('chat.message.received') }}
-        </span>
-      </div>
+      <span
+        v-if="showDeliveryDot"
+        class="delivery-dot"
+        :class="{ 'delivery-dot--read': message.recipient_read === true }"
+        role="img"
+        :title="deliveryLabel"
+        :aria-label="deliveryLabel"
+      ></span>
       <div v-if="message.isLocal" class="message-status">
         <span class="sending-indicator">{{ t('chat.message.sending') }}</span>
       </div>
       <div v-if="message.hasError" class="message-status">
         <span class="error-indicator">{{ t('chat.message.sendError') }}</span>
       </div>
+      <el-dropdown
+        v-if="showMessageMenu"
+        trigger="click"
+        placement="bottom-end"
+        @command="onMenuCommand"
+        @click.stop
+      >
+        <button
+          type="button"
+          class="message-menu-btn"
+          :aria-label="t('chat.message.menu')"
+          @click.stop
+        >
+          ⋮
+        </button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item command="copy">{{ t('chat.message.copy') }}</el-dropdown-item>
+            <el-dropdown-item v-if="canDeleteForMe" command="delete" divided>
+              {{ t('chat.message.deleteForMe') }}
+            </el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
     </div>
   </div>
 </template>
 
 <script setup>
-import { defineProps, computed, ref, watch, onUnmounted } from 'vue';
+import { defineProps, defineEmits, computed, ref, watch, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import eventBus from '../utils/eventBus';
@@ -186,10 +219,12 @@ import VideoNoteBubble from './chat/VideoNoteBubble.vue';
 import VoiceMessageBubble from './chat/VoiceMessageBubble.vue';
 import { useAuthContext } from '../composables/useAuth';
 import { detectAttachmentKind } from '@/shared/mediaLimits.js';
+import { hideMessageForMe } from '@/services/messagesService';
 
 const { t, locale: i18nLocale } = useI18n();
 const auth = useAuthContext();
 const router = useRouter();
+const emit = defineEmits(['consent-granted', 'cms-branch', 'hide-for-me']);
 
 const props = defineProps({
   message: {
@@ -204,9 +239,12 @@ const props = defineProps({
     type: [String, Number],
     default: null,
   },
+  /** Карточка гостя у редактора: ответы ИИ/редактора справа как «свои» */
+  treatAssistantAsSelf: {
+    type: Boolean,
+    default: false,
+  },
 });
-
-const emit = defineEmits(['consent-granted', 'cms-branch']);
 
 const cmsLocaleBlock = computed(() => {
   const map = props.message?.i18n;
@@ -318,25 +356,55 @@ async function submitConsent() {
   }
 }
 
+const isAssistantLike = computed(() => (
+  Boolean(props.message?.is_ai)
+  || props.message?.direction === 'out'
+  || props.message?.sender_type === 'assistant'
+  || props.message?.role === 'assistant'
+));
+
 // Простая функция для определения, является ли сообщение отправленным текущим пользователем
 const isCurrentUserMessage = computed(() => {
+  // В CRM-карточке гостя ответы редактора/ИИ — справа (как исходящие)
+  if (props.treatAssistantAsSelf && isAssistantLike.value) {
+    return true;
+  }
+
   const me = props.currentUserId;
   if (me != null && me !== '' && (
     props.isPrivateChat
     || props.message.message_type === 'admin_chat'
     || props.message.message_type === 'public'
   )) {
-    return Number(props.message.sender_id) === Number(me);
+    // guest_128 и др. строковые id — не Number()
+    return String(props.message.sender_id) === String(me);
   }
 
   // Для обычных сообщений используем стандартную логику
   return props.message.sender_type === 'user' || props.message.role === 'user';
 });
 
+/** Своё сообщение человеку: тёмно-синяя точка — отправлено, зелёная — получатель прочитал (recipient_read) */
+const showDeliveryDot = computed(() => {
+  const m = props.message;
+  if (!['public', 'admin_chat'].includes(m.message_type)) return false;
+  if (m.isLocal || m.hasError || m.recipient_read === null) return false;
+  const me = props.currentUserId;
+  if (me == null || me === '' || String(m.sender_id) !== String(me)) return false;
+  return m.user_id == null || String(m.user_id) !== String(me);
+});
+
+const deliveryLabel = computed(() => (props.message.recipient_read === true
+  ? t('chat.message.read')
+  : t('chat.message.sent')));
+
 const messageBubbleClass = computed(() => {
   // Приватный чат — те же пузыри, что и везде (не тёмный градиент)
   if (props.isPrivateChat || props.message.message_type === 'admin_chat') {
     return isCurrentUserMessage.value ? 'user-message' : 'peer-public-message';
+  }
+  if (props.treatAssistantAsSelf && isAssistantLike.value) {
+    return 'user-message';
   }
   if (props.message.sender_type === 'assistant' || props.message.role === 'assistant') {
     return 'ai-message';
@@ -377,15 +445,26 @@ const shouldShowReplyLink = computed(() => {
   if (props.message.message_type !== 'public') return false;
   if (!props.message.sender_id || props.currentUserId == null || props.currentUserId === '') return false;
   if (isCurrentUserMessage.value) return false;
-  // Loose compare: sender_id из API может быть number, currentUserId — string
-  return Number(props.message.sender_id) !== Number(props.currentUserId);
+  // Гостевые id (guest_*) — не ссылка «Ответить» в admin-chat
+  if (String(props.message.sender_id).startsWith('guest_')) return false;
+  return String(props.message.sender_id) !== String(props.currentUserId);
 });
 
-const replyLink = computed(() => {
-  if (!shouldShowReplyLink.value) return '';
-  // TZ_CHAT_SYSTEM §3.3: «Ответить» → приватная беседа, не карточка-чат
-  return `/admin-chat/${props.message.sender_id}`;
+// TZ_CHAT_SYSTEM §3.3: «Ответить» → чат карточки отправителя (та же public-беседа)
+const replyLink = computed(() => (
+  shouldShowReplyLink.value ? `/contacts/${props.message.sender_id}` : ''
+));
+
+// Уже в чате карточки отправителя — «Ответить» вела бы на эту же страницу
+const shouldShowReplyButton = computed(() => {
+  if (!shouldShowReplyLink.value) return false;
+  const current = router.currentRoute.value;
+  return !(current.name === 'contact-details' && String(current.params.id) === String(props.message.sender_id));
 });
+
+const senderProfileLink = computed(() => (
+  shouldShowReplyLink.value ? `/contacts/${props.message.sender_id}/profile` : ''
+));
 
 // --- Работа с вложениями --- 
 const attachment = computed(() => {
@@ -507,6 +586,72 @@ const formattedTime = computed(() => {
   }
 });
 
+const showMessageMenu = computed(() => !props.message?.cmsEphemeral);
+
+const canDeleteForMe = computed(() => {
+  if (!auth.isAuthenticated.value) return false;
+  const id = props.message?.id;
+  if (id == null || id === '') return false;
+  if (props.message?.isLocal) return true;
+  const n = Number(id);
+  return Number.isInteger(n) && n > 0;
+});
+
+async function copyMessageText() {
+  const text = String(displayContent.value || '').trim();
+  if (!text) {
+    ElMessage.warning(t('chat.message.copyError'));
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    ElMessage.success(t('chat.message.copied'));
+  } catch (_) {
+    ElMessage.error(t('chat.message.copyError'));
+  }
+}
+
+async function deleteMessageForMe() {
+  try {
+    await ElMessageBox.confirm(
+      t('chat.message.deleteForMeConfirm'),
+      t('chat.message.deleteForMe'),
+      {
+        type: 'warning',
+        confirmButtonText: t('chat.message.deleteForMe'),
+        cancelButtonText: t('common.cancel'),
+      }
+    );
+  } catch (_) {
+    return;
+  }
+
+  const id = props.message?.id;
+  if (props.message?.isLocal || !Number.isInteger(Number(id)) || Number(id) <= 0) {
+    emit('hide-for-me', id);
+    ElMessage.success(t('chat.message.deleteForMeDone'));
+    return;
+  }
+
+  try {
+    await hideMessageForMe(id);
+    emit('hide-for-me', id);
+    ElMessage.success(t('chat.message.deleteForMeDone'));
+  } catch (_) {
+    ElMessage.error(t('chat.message.deleteForMeError'));
+  }
+}
+
+function onMenuCommand(command) {
+  if (command === 'copy') {
+    copyMessageText();
+    return;
+  }
+  if (command === 'delete') {
+    deleteMessageForMe();
+  }
+}
+
 // Форматирование размера файла
 const formatFileSize = (bytes) => {
   if (!bytes || bytes === 0) return t('common.fileSize.zero');
@@ -582,9 +727,7 @@ function copyEmail(email) {
   background-color: var(--color-system-message);
   align-self: center;
   margin-left: auto;
-  margin-right: auto;
-  font-style: italic;
-  color: var(--color-system-text);
+  margin-right: auto;  color: var(--color-system-text);
   text-align: center;
   max-width: 90%;
 }
@@ -694,8 +837,8 @@ function copyEmail(email) {
 
 .message-meta {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  gap: 6px;
   margin-top: var(--spacing-xs);
 }
 
@@ -703,6 +846,26 @@ function copyEmail(email) {
   font-size: var(--font-size-xs);
   color: var(--color-grey);
   text-align: right;
+  margin-right: auto;
+}
+
+.message-menu-btn {
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.55;
+  cursor: pointer;
+  padding: 0 2px;
+  line-height: 1;
+  font-size: 14px;
+  border-radius: 4px;
+}
+
+.message-menu-btn:hover,
+.message-menu-btn:focus-visible {
+  opacity: 1;
+  outline: none;
+  background: rgba(0, 0, 0, 0.06);
 }
 
 .message-status {
@@ -711,9 +874,7 @@ function copyEmail(email) {
 }
 
 .sending-indicator {
-  color: var(--color-secondary);
-  font-style: italic;
-}
+  color: var(--color-secondary);}
 
 .error-indicator {
   color: var(--color-danger);
@@ -990,28 +1151,37 @@ a.system-btn:visited {
   font-size: 0.9em;
 }
 
-/* Стили для статуса прочтения */
-.message-read-status {
-  margin-left: 8px;
+.sender-profile-link {
+  text-decoration: none;
 }
 
-.read-status {
-  font-size: 0.8em;
-  color: var(--color-text-secondary, #666);
+.sender-profile-link:hover {
+  color: var(--color-primary);
+  text-decoration: underline;
 }
 
-.read-status.received {
-  color: var(--color-success, #10b981);
+/* Статус своего сообщения: отправлено → прочитано */
+.delivery-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: #1e3a8a;
+  transition: background-color 0.3s ease;
 }
 
-.read-status:contains('✓') {
-  color: var(--color-success, #10b981);
+/* Не var(--color-success): в теме он равен --theme-primary (синий) */
+.delivery-dot--read {
+  background: #16a34a;
 }
 
 /* Ссылка "Ответить" */
 .message-reply-link {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--spacing-xs);
   margin-top: var(--spacing-xs);
-  text-align: right;
 }
 
 .reply-link {

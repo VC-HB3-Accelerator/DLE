@@ -11,6 +11,15 @@
     @auth-action-completed="$emit('auth-action-completed')"
   >
     <div class="my-subs page-with-close">
+      <BlogListingsCatalogBar
+        v-model="catalogFacets"
+        class="my-subs__catalog"
+        wide
+        :is-authenticated="isAuthenticated"
+        :only-used="!canCreatePage"
+        @change="onCatalogFacetsChange"
+      />
+      <div class="my-subs__body">
       <PageCloseButton :fallback="{ name: 'blog' }" />
 
       <div class="my-subs__panel">
@@ -66,18 +75,23 @@
           </div>
         </template>
       </div>
+      </div>
     </div>
   </BaseLayout>
 </template>
 
 <script setup>
-import { ref, onMounted, watch } from 'vue';
+import { computed, ref, onMounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import BaseLayout from '../components/BaseLayout.vue';
 import PageCloseButton from '@/components/PageCloseButton.vue';
+import BlogListingsCatalogBar from '@/components/blog/BlogListingsCatalogBar.vue';
 import blogEngagementService from '../services/blogEngagementService';
 import eventBus from '../utils/eventBus';
+import { usePermissions } from '../composables/usePermissions';
+import { PERMISSIONS } from '../composables/permissions.js';
+import { useBlogListingsCatalogNav } from '@/composables/useBlogListingsCatalogNav';
 
 const props = defineProps({
   isAuthenticated: { type: Boolean, default: false },
@@ -91,6 +105,12 @@ defineEmits(['auth-action-completed']);
 const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
+const { hasPermission } = usePermissions();
+const canCreatePage = computed(
+  () =>
+    hasPermission(PERMISSIONS.MANAGE_LEGAL_DOCS) || hasPermission(PERMISSIONS.CREATE_OWN_ARTICLES)
+);
+const { catalogFacets, onCatalogFacetsChange } = useBlogListingsCatalogNav();
 
 const items = ref([]);
 const isLoading = ref(false);
@@ -180,9 +200,18 @@ watch(
 
 <style scoped>
 .my-subs {
+  padding: 0 1rem 2.5rem;
+}
+
+.my-subs__catalog {
+  max-width: 100%;
+  margin: 0 auto 0.75rem;
+  padding-top: 1rem;
+}
+
+.my-subs__body {
   max-width: 40rem;
   margin: 0 auto;
-  padding: 1rem 1rem 2.5rem;
 }
 
 .my-subs__panel {

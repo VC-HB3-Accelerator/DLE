@@ -257,7 +257,7 @@ export async function switchToVotingNetwork(chainId) {
       }
     }
   } catch (error) {
-    console.error(`❌ [NETWORK] Общая ошибка переключения сети ${chainIdStr}:`, error);
+    console.error(`❌ [NETWORK] Общая ошибка переключения сети ${String(chainId)}:`, error);
     return false;
   }
 }

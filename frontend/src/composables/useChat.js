@@ -12,7 +12,14 @@
 
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import api from '../api/axios';
-import { getFromStorage, setToStorage, removeFromStorage } from '../utils/storage';
+import {
+  getFromStorage,
+  setToStorage,
+  removeFromStorage,
+  getFromSessionStorage,
+  setToSessionStorage,
+  removeFromSessionStorage,
+} from '../utils/storage';
 import { generateUniqueId } from '../utils/helpers';
 import websocketModule from '../services/websocketService';
 import { fetchWebWelcome } from './useCmsWelcome';
@@ -22,6 +29,22 @@ import { detectAttachmentKind } from '@/shared/mediaLimits.js';
 const t = (key, params) => i18n.global.t(key, params);
 
 const { websocketService } = websocketModule;
+
+function clearGuestMessagesStorage() {
+  removeFromSessionStorage('guestMessages');
+  removeFromStorage('guestMessages');
+}
+
+function getGuestMessagesFromStorage(defaultValue = null) {
+  const current = getFromSessionStorage('guestMessages', null);
+  if (current !== null) return current;
+
+  // Одноразово убрать историю, сохранённую старыми версиями приложения надолго.
+  const legacy = getFromStorage('guestMessages', null);
+  removeFromStorage('guestMessages');
+  if (legacy !== null) setToSessionStorage('guestMessages', legacy);
+  return legacy ?? defaultValue;
+}
 
 function initGuestId() {
   let id = getFromStorage('guestId', '');
@@ -180,7 +203,7 @@ export function useChat(auth) {
 
             // guestId чистим только после process-guest (linkGuestMessagesAfterAuth / useAuth.linkMessages)
             if (authType) {
-                removeFromStorage('guestMessages');
+                clearGuestMessagesStorage();
             }
 
             // Считаем, что пользователь отправлял сообщение, если история не пуста
@@ -263,6 +286,7 @@ export function useChat(auth) {
     isLoading.value = true;
     const tempId = generateUniqueId();
     const isGuestMessage = !auth.isAuthenticated.value;
+    if (isGuestMessage) guestSendInFlight += 1;
 
     // Создаем локальное сообщение для отображения
     const userMessage = {
@@ -317,6 +341,10 @@ export function useChat(auth) {
             }
             formData.append('guestId', guestId.value);
             apiUrl = '/chat/guest-message';
+            // WS только для live-обновлений — сбой сокета не должен ронять отправку
+            try {
+              setupGuestWebSocket();
+            } catch (_) { /* ignore */ }
         }
 
         const response = await api.post(apiUrl, formData, {
@@ -326,7 +354,8 @@ export function useChat(auth) {
 
         const userMsgIndex = messages.value.findIndex((m) => m.id === tempId);
 
-        if (response.data.success) {
+        // success:true + aiResponse:null (ассистент выключен для web) — тоже успех
+        if (response.data?.success) {
              // console.log('[useChat] Сообщение успешно отправлено:', response.data);
              // Обновляем локальное сообщение данными с сервера
              if (userMsgIndex !== -1) {
@@ -401,10 +430,10 @@ export function useChat(auth) {
                 });
             }
 
-            // Сохраняем гостевые сообщения (user → ai) в localStorage
+            // История гостя живёт только до закрытия вкладки.
             if (isGuestMessage && userMsgIndex !== -1) {
                 try {
-                    const storedMessages = getFromStorage('guestMessages', []);
+                    const storedMessages = getGuestMessagesFromStorage([]);
                     storedMessages.push({
                         id: messages.value[userMsgIndex].id,
                         content: userMessageContent,
@@ -417,7 +446,7 @@ export function useChat(auth) {
                     if (guestAiForStorage) {
                         storedMessages.push(guestAiForStorage);
                     }
-                    setToStorage('guestMessages', storedMessages);
+                    setToSessionStorage('guestMessages', storedMessages);
                 } catch (storageError) {
                     // console.error('[useChat] Ошибка сохранения гостевого сообщения в localStorage:', storageError);
                 }
@@ -431,6 +460,23 @@ export function useChat(auth) {
         }
 
     } catch (error) {
+        const aborted = error?.code === 'ERR_CANCELED'
+          || error?.name === 'CanceledError'
+          || error?.name === 'AbortError'
+          || /abort|cancel/i.test(String(error?.message || ''));
+
+        // Вкладка/фон Safari часто рвёт fetch после того, как сервер уже принял сообщение
+        if (isGuestMessage && aborted) {
+          try {
+            await reloadGuestHistoryFromServer();
+            const stillLocal = messages.value.some((m) => m.id === tempId);
+            if (!stillLocal) {
+              isLoading.value = false;
+              return;
+            }
+          } catch (_) { /* ниже покажем ошибку */ }
+        }
+
         const userMsgIndex = messages.value.findIndex((m) => m.id === tempId);
         if (userMsgIndex !== -1) {
             messages.value[userMsgIndex].hasError = true;
@@ -451,6 +497,14 @@ export function useChat(auth) {
             timestamp: new Date().toISOString(),
         });
     } finally {
+        if (isGuestMessage) {
+          guestSendInFlight = Math.max(0, guestSendInFlight - 1);
+          if (guestSendInFlight === 0) {
+            // Не делаем полный reload сразу после POST — иначе мигает лента/системное.
+            // Поздние WS-события снова вызовут scheduleGuestHistoryReload.
+            guestReloadDeferred = false;
+          }
+        }
         isLoading.value = false;
     }
   };
@@ -459,7 +513,7 @@ export function useChat(auth) {
   const loadGuestMessagesFromStorage = () => {
       if (!auth.isAuthenticated.value && guestId.value) {
           try {
-              const storedMessages = getFromStorage('guestMessages');
+              const storedMessages = getGuestMessagesFromStorage();
               if (storedMessages && Array.isArray(storedMessages) && storedMessages.length > 0) {
                   // console.log(`[useChat] Найдено ${storedMessages.length} сохраненных гостевых сообщений`);
                   // Добавляем только если текущий список пуст (чтобы не дублировать при HMR)
@@ -482,7 +536,7 @@ export function useChat(auth) {
               }
           } catch (e) {
               // console.error('[useChat] Ошибка загрузки гостевых сообщений из localStorage:', e);
-              removeFromStorage('guestMessages'); // Очистить при ошибке парсинга
+              clearGuestMessagesStorage(); // Очистить при ошибке парсинга
           }
       }
   };
@@ -495,7 +549,7 @@ export function useChat(auth) {
       const response = await api.post('/chat/process-guest', { guestId: id });
       if (response.data.success) {
         removeFromStorage('guestId');
-        removeFromStorage('guestMessages');
+        clearGuestMessagesStorage();
         guestId.value = '';
         return {
           success: true,
@@ -553,12 +607,50 @@ export function useChat(auth) {
      }
  }, { immediate: false });
 
-  // --- WebSocket для real-time сообщений ---
-  function setupChatWebSocket() {
-    const uid = auth.userId?.value ?? auth.user?.value?.id ?? null;
-    if (!auth.isAuthenticated.value || !uid) return;
+  let guestHistoryReloadTimer = null;
+  /** Пока гость шлёт сообщение — не затирать ленту полным reload (мигание / пропажа пузыря). */
+  let guestSendInFlight = 0;
+  let guestReloadDeferred = false;
 
-    // Снять прошлые handlers — иначе при повторном setup дубли в ленте
+  async function reloadGuestHistoryFromServer() {
+    if (auth.isAuthenticated.value || !guestId.value) return;
+    if (guestSendInFlight > 0 || messages.value.some((m) => m.isLocal)) {
+      guestReloadDeferred = true;
+      return;
+    }
+    try {
+      const { data } = await api.get('/chat/guest-history', {
+        params: { guestId: guestId.value },
+        withCredentials: true
+      });
+      if (!data?.success || !Array.isArray(data.messages)) return;
+      if (guestSendInFlight > 0 || messages.value.some((m) => m.isLocal)) {
+        guestReloadDeferred = true;
+        return;
+      }
+      messages.value = data.messages.map((m) => ({
+        ...m,
+        isGuest: true,
+        timestamp: m.timestamp || m.created_at
+      }));
+      if (messages.value.length) {
+        hasUserSentMessage.value = true;
+        setToSessionStorage('guestMessages', messages.value);
+      }
+    } catch (e) {
+      // тихо: вкладка останется на localStorage до следующего события
+    }
+  }
+
+  function scheduleGuestHistoryReload() {
+    if (guestHistoryReloadTimer) clearTimeout(guestHistoryReloadTimer);
+    guestHistoryReloadTimer = setTimeout(() => {
+      guestHistoryReloadTimer = null;
+      reloadGuestHistoryFromServer();
+    }, 200);
+  }
+
+  function clearWsHandlers() {
     if (wsCallbacks.chatMessage) {
       websocketService.off('chat-message', wsCallbacks.chatMessage);
     }
@@ -577,8 +669,15 @@ export function useChat(auth) {
     if (wsCallbacks.messagesUpdated) {
       websocketService.off('messages-updated', wsCallbacks.messagesUpdated);
     }
+  }
 
-    websocketService.connect(uid);
+  // --- WebSocket для real-time сообщений ---
+  function setupChatWebSocket() {
+    const uid = auth.userId?.value ?? auth.user?.value?.id ?? null;
+    if (!auth.isAuthenticated.value || !uid) return;
+
+    clearWsHandlers();
+    websocketService.connect(uid, { guestId: null });
 
     wsCallbacks.chatMessage = (message) => {
       const existingMessage = messages.value.find((m) => m.id === message.id);
@@ -603,69 +702,83 @@ export function useChat(auth) {
     websocketService.on('error', wsCallbacks.error);
     websocketService.on('messages-updated', wsCallbacks.messagesUpdated);
   }
+
+  /** Live для web-гостя: guest-auth + reload истории с сервера */
+  function setupGuestWebSocket() {
+    if (auth.isAuthenticated.value || !guestId.value) return;
+
+    clearWsHandlers();
+    websocketService.connect(null, { guestId: guestId.value });
+
+    wsCallbacks.chatMessage = () => {};
+    wsCallbacks.conversationUpdated = () => {};
+    wsCallbacks.connected = () => {};
+    wsCallbacks.disconnected = () => {};
+    wsCallbacks.error = () => {};
+    wsCallbacks.messagesUpdated = (payload) => {
+      if (payload?.guestId && guestId.value
+        && String(payload.guestId).toLowerCase() !== String(guestId.value).toLowerCase()) {
+        return;
+      }
+      scheduleGuestHistoryReload();
+    };
+
+    websocketService.on('chat-message', wsCallbacks.chatMessage);
+    websocketService.on('conversation-updated', wsCallbacks.conversationUpdated);
+    websocketService.on('connected', wsCallbacks.connected);
+    websocketService.on('disconnected', wsCallbacks.disconnected);
+    websocketService.on('error', wsCallbacks.error);
+    websocketService.on('messages-updated', wsCallbacks.messagesUpdated);
+  }
   
   function cleanupWebSocket() {
-    // Отписываемся от всех событий, передавая те же callback функции
+    if (guestHistoryReloadTimer) {
+      clearTimeout(guestHistoryReloadTimer);
+      guestHistoryReloadTimer = null;
+    }
     if (websocketService) {
-      if (wsCallbacks.chatMessage) {
-        websocketService.off('chat-message', wsCallbacks.chatMessage);
-      }
-      if (wsCallbacks.conversationUpdated) {
-        websocketService.off('conversation-updated', wsCallbacks.conversationUpdated);
-      }
-      if (wsCallbacks.connected) {
-        websocketService.off('connected', wsCallbacks.connected);
-      }
-      if (wsCallbacks.disconnected) {
-        websocketService.off('disconnected', wsCallbacks.disconnected);
-      }
-      if (wsCallbacks.error) {
-        websocketService.off('error', wsCallbacks.error);
-      }
-      if (wsCallbacks.messagesUpdated) {
-        websocketService.off('messages-updated', wsCallbacks.messagesUpdated);
-      }
+      clearWsHandlers();
       websocketService.disconnect();
-      
-      // Очищаем ссылки на callback функции
       Object.keys(wsCallbacks).forEach(key => {
         wsCallbacks[key] = null;
       });
     }
   }
 
+  const clearApplicationData = () => {
+    messages.value = [];
+  };
+
+  const refreshApplicationData = () => {
+    loadMessages({ initial: true });
+  };
+
   // --- Инициализация --- 
   onMounted(() => {
     if (!auth.isAuthenticated.value && guestId.value) {
       loadGuestMessagesFromStorage();
       injectCmsSystemMessages().catch(() => {});
+      setupGuestWebSocket();
+      reloadGuestHistoryFromServer();
     } else if (auth.isAuthenticated.value) {
       loadMessages({ initial: true });
+      setupChatWebSocket();
     } else {
       injectCmsSystemMessages().catch(() => {});
+      if (guestId.value) setupGuestWebSocket();
     }
-    
-    // Подключаем WebSocket если пользователь уже аутентифицирован
-    setupChatWebSocket();
-    
+
+    window.addEventListener('clear-application-data', clearApplicationData);
+    window.addEventListener('refresh-application-data', refreshApplicationData);
+
     // Логика обновления данных централизована в useAuth.js
   });
   
   onUnmounted(() => {
     cleanupWebSocket();
+    window.removeEventListener('clear-application-data', clearApplicationData);
+    window.removeEventListener('refresh-application-data', refreshApplicationData);
   });
-
-    // Подписываемся на централизованные события очистки и обновления данных
-    window.addEventListener('clear-application-data', () => {
-      console.log('[useChat] Clearing chat data');
-      // Очищаем данные при выходе из системы
-      messages.value = [];
-    });
-    
-    window.addEventListener('refresh-application-data', () => {
-      console.log('[useChat] Refreshing chat data');
-      loadMessages({ initial: true }); // Обновляем данные при входе в систему
-    });
 
   return {
     messages,

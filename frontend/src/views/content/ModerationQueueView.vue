@@ -60,6 +60,7 @@
             </li>
           </ul>
         </section>
+
       </div>
     </AdminPageShell>
   </BaseLayout>
@@ -176,9 +177,8 @@ async function returnProduct(product) {
   }
 }
 
-onMounted(() => {
-  loadPosts();
-  loadProducts();
+onMounted(async () => {
+  await Promise.all([loadPosts(), loadProducts()]);
 });
 </script>
 
@@ -240,4 +240,22 @@ onMounted(() => {
 .moderation-empty {
   color: var(--theme-text-muted);
 }
+
+.moderation-item--stack {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.moderation-item__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+  justify-content: space-between;
+  align-items: center;
+}
+
+.moderation-item__card {
+  max-width: 36rem;
+}
+
 </style>

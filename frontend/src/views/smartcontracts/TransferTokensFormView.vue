@@ -32,16 +32,8 @@
           {{ t('common.loading') }}
         </div>
       </div>
-      <div v-if="!props.isAuthenticated" class="auth-notice">
-        <div class="alert alert-info">
-          <span class="ui-fa-fallback" aria-hidden="true">ℹ</span>
-          <strong>{{ t('smartcontracts.createProposal.authRequiredTitle') }}</strong>
-          <p class="mb-0 mt-2">{{ t('smartcontracts.createProposal.authRequiredHint') }}</p>
-        </div>
-      </div>
-
       <!-- Форма передачи токенов -->
-      <div v-if="props.isAuthenticated" class="transfer-tokens-form">
+      <div class="transfer-tokens-form">
         <form @submit.prevent="submitForm" class="form-container">
           <!-- Адрес отправителя -->
           <div class="form-group">
@@ -55,7 +47,6 @@
               v-model="formData.sender"
               class="form-input"
               readonly
-              required
             />
             <small class="form-help">
               {{ t('smartcontracts.transferTokens.senderHelp') }}
@@ -219,6 +210,8 @@ import { createProposal, switchToVotingNetwork } from '@/utils/dle-contract';
 import { useAuthContext } from '../../composables/useAuth';
 import VotingChainSelect from '@/components/VotingChainSelect.vue';
 import { useVotingChains } from '@/composables/useVotingChains.js';
+import { ensureDleHolderSession } from '@/utils/walletSession.js';
+import { normalizePublicDle } from '@/utils/publicDle';
 
 // Определяем props
 const props = defineProps({
@@ -236,7 +229,10 @@ const router = useRouter();
 const route = useRoute();
 
 // Получаем контекст аутентификации
-const { address: currentUserAddress } = useAuthContext();
+const {
+  address: currentUserAddress,
+  isAuthenticated: authIsAuthenticated,
+} = useAuthContext();
 
 // Реактивные данные
 const dleAddress = computed(() => route.query.address || '');
@@ -274,7 +270,7 @@ async function loadDleInfo() {
     const response = await api.get('/dle-v2');
 
     if (response.data.success) {
-      const allDles = response.data.data || [];
+      const allDles = (response.data.data || []).map(normalizePublicDle);
       
       let foundDle = null;
       for (const dle of allDles) {
@@ -437,14 +433,6 @@ async function submitForm() {
     proposalResult.value = null;
 
     // Валидация
-    if (!isValidAddress(formData.value.sender)) {
-      throw new Error(t('smartcontracts.transferTokens.errors.invalidSender'));
-    }
-
-    if (formData.value.sender.toLowerCase() !== currentUserAddress.value?.toLowerCase()) {
-      throw new Error(t('smartcontracts.transferTokens.errors.senderMismatch'));
-    }
-
     if (!isValidAddress(formData.value.recipient)) {
       throw new Error(t('smartcontracts.transferTokens.errors.invalidRecipient'));
     }
@@ -479,6 +467,11 @@ async function submitForm() {
     if (!contractAddress) {
       throw new Error(t('smartcontracts.transferTokens.errors.noDeployedNetworks'));
     }
+    formData.value.sender = await ensureDleHolderSession(
+      authIsAuthenticated,
+      contractAddress,
+      chainId
+    );
 
     const results = [];
 

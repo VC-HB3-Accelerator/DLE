@@ -19,7 +19,12 @@
  * GitHub: https://github.com/HB3-ACCELERATOR
  */
 
-import { getNetworkConfig, getHexChainId, isNetworkSupported } from './networkConfig.js';
+import {
+  SUPPORTED_NETWORKS,
+  getNetworkConfig,
+  getHexChainId,
+  isNetworkSupported,
+} from './networkConfig.js';
 import { i18n } from '@/locales/index.js';
 
 const t = (key, params) => i18n.global.t(key, params);

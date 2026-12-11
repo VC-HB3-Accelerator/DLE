@@ -6,7 +6,21 @@
 import api from '../api/axios';
 import { getPrivacyDocsUrl } from '../constants/publishedDocs';
 
-export async function fetchSidebarNotice() {
+/** Один запрос на загрузку страницы: шапка, сайдбар и мета берут его вместе. Экраны настроек — с force. */
+let pending = null;
+
+export function fetchSidebarNotice({ force = false } = {}) {
+  if (!pending || force) {
+    const request = requestSidebarNotice();
+    pending = request;
+    request.catch(() => {
+      if (pending === request) pending = null;
+    });
+  }
+  return pending;
+}
+
+async function requestSidebarNotice() {
   const response = await api.get('/settings/sidebar-notice');
   if (response.data?.success) {
     return response.data.data || {
@@ -46,6 +60,7 @@ export async function saveSidebarNotice({
     ogImageUrl,
     hideOgImage,
   });
+  pending = null;
   if (response.data?.success) {
     return response.data.data;
   }

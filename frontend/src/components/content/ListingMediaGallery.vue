@@ -1,7 +1,7 @@
 <!--
   Copyright (c) 2024-2026 Тарабанов Александр Викторович
   All rights reserved.
-  Галерея объявления: ≤10 фото + 1 видео ≤60 с / ≤80 MB.
+  Галерея объявления: ≤20 фото + 1 видео ≤60 с / ≤80 MB.
   Обложка = photos[0], порядок меняется перетаскиванием.
 -->
 <template>
@@ -127,7 +127,7 @@
     </div>
 
     <p v-if="error" class="listing-gallery__error" role="alert">{{ error }}</p>
-    <p v-if="uploading" class="listing-gallery__muted">{{ t('content.listingGallery.uploading') }}</p>
+    <p v-if="uploadProgressText" class="listing-gallery__progress" role="status">{{ uploadProgressText }}</p>
   </div>
 </template>
 
@@ -163,6 +163,7 @@ const { t } = useI18n();
 const photoInputRef = ref(null);
 const videoInputRef = ref(null);
 const uploading = ref(false);
+const uploadProgressText = ref('');
 const error = ref('');
 const dragFromIndex = ref(null);
 const dragOverIndex = ref(null);
@@ -420,8 +421,21 @@ async function onPhotosPicked(e) {
   uploading.value = true;
   error.value = '';
   const uploaded = [...photos.value];
+  const total = batch.length;
+  let current = 0;
+  const setBatchProgress = (percent) => {
+    uploadProgressText.value = total > 1
+      ? t('content.listingGallery.uploadProgressBatch', {
+        current,
+        total,
+        percent: percent || 0,
+      })
+      : t('content.listingGallery.uploadProgress', { percent: percent || 0 });
+  };
   try {
     for (const file of batch) {
+      current += 1;
+      setBatchProgress(0);
       if (!isListingPhotoFile(file)) {
         error.value = t('content.listingGallery.photoInvalid');
         continue;
@@ -440,7 +454,10 @@ async function onPhotosPicked(e) {
         error.value = t('content.listingGallery.photoBroken');
         continue;
       }
-      const data = await uploadContentMedia(file, { purpose: 'listing' });
+      const data = await uploadContentMedia(file, {
+        purpose: 'listing',
+        onProgress: ({ percent }) => setBatchProgress(percent),
+      });
       if (!data?.url) {
         error.value = t('content.listingGallery.uploadError');
         continue;
@@ -452,12 +469,14 @@ async function onPhotosPicked(e) {
         continue;
       }
       uploaded.push(data.url);
+      setBatchProgress(100);
     }
     emitValue({ photos: uploaded, video: video.value });
   } catch (err) {
     error.value = err?.response?.data?.error || err?.message || t('content.listingGallery.uploadError');
   } finally {
     uploading.value = false;
+    uploadProgressText.value = '';
   }
 }
 
@@ -468,6 +487,7 @@ async function onVideoPicked(e) {
 
   uploading.value = true;
   error.value = '';
+  uploadProgressText.value = t('content.listingGallery.uploadProgress', { percent: 0 });
   try {
     if (classifyMime(file.type) !== 'video' && !/\.(mp4|webm|ogg|mov)$/i.test(file.name || '')) {
       error.value = t('content.listingGallery.videoInvalid');
@@ -482,7 +502,20 @@ async function onVideoPicked(e) {
       error.value = t('content.listingGallery.videoTooLong', { seconds: LISTING_MAX_VIDEO_SECONDS });
       return;
     }
-    const data = await uploadContentMedia(file, { purpose: 'listing' });
+    const data = await uploadContentMedia(file, {
+      purpose: 'listing',
+      onProgress: ({ percent, phase, part, totalParts }) => {
+        if (phase === 'parts') {
+          uploadProgressText.value = t('editor.chunkedProgress', {
+            percent,
+            part: part || 0,
+            total: totalParts || 0,
+          });
+          return;
+        }
+        uploadProgressText.value = t('content.listingGallery.uploadProgress', { percent: percent || 0 });
+      },
+    });
     if (!data?.url) throw new Error(t('content.listingGallery.uploadError'));
     videoMime.value = file.type || '';
     emitValue({ photos: photos.value, video: data.url });
@@ -494,6 +527,7 @@ async function onVideoPicked(e) {
     }
   } finally {
     uploading.value = false;
+    uploadProgressText.value = '';
   }
 }
 </script>
@@ -515,10 +549,14 @@ async function onVideoPicked(e) {
   line-height: 1.4;
 }
 
-.listing-gallery__muted {
+.listing-gallery__progress {
   margin: 0;
-  color: var(--color-grey);
+  padding: 8px 12px;
+  border-radius: var(--radius-md, 8px);
+  background: #eef2f7;
+  color: var(--color-dark, #1f2a37);
   font-size: var(--font-size-sm);
+  font-weight: 600;
 }
 
 .listing-gallery__error {

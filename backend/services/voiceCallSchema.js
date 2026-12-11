@@ -60,23 +60,17 @@ async function ensureVoiceCallSchema() {
   await query(`ALTER TABLE voice_call_settings ADD COLUMN IF NOT EXISTS forbid_patronizing_tone BOOLEAN NOT NULL DEFAULT TRUE`);
   await query(`ALTER TABLE voice_call_settings ADD COLUMN IF NOT EXISTS forbid_slang_mirroring BOOLEAN NOT NULL DEFAULT TRUE`);
   await query(`ALTER TABLE voice_call_settings ADD COLUMN IF NOT EXISTS save_call_recording BOOLEAN NOT NULL DEFAULT TRUE`);
-  await query(`ALTER TABLE ai_call_sessions ADD COLUMN IF NOT EXISTS recording_media_id INTEGER`);
-  await query(`ALTER TABLE ai_call_sessions ADD COLUMN IF NOT EXISTS transcript_text TEXT`);
+  await query(`ALTER TABLE voice_call_settings ADD COLUMN IF NOT EXISTS booking_editor_user_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb`);
+  // Миграция: одиночный booking_editor_user_id → массив, если массив ещё пуст
   await query(`
-    DO $$
-    BEGIN
-      IF EXISTS (
-        SELECT 1 FROM pg_constraint WHERE conname = 'content_media_media_type_check'
-      ) THEN
-        ALTER TABLE content_media DROP CONSTRAINT content_media_media_type_check;
-      END IF;
-      ALTER TABLE content_media
-        ADD CONSTRAINT content_media_media_type_check
-        CHECK (media_type IN ('image', 'video', 'audio'));
-    EXCEPTION
-      WHEN undefined_table THEN
-        NULL;
-    END $$
+    UPDATE voice_call_settings
+    SET booking_editor_user_ids_json = jsonb_build_array(booking_editor_user_id)
+    WHERE booking_editor_user_id IS NOT NULL
+      AND (
+        booking_editor_user_ids_json IS NULL
+        OR booking_editor_user_ids_json = '[]'::jsonb
+        OR booking_editor_user_ids_json = 'null'::jsonb
+      )
   `);
   await query(`
     CREATE TABLE IF NOT EXISTS ai_call_invoices (
@@ -141,6 +135,24 @@ async function ensureVoiceCallSchema() {
     )
   `);
   await query(`CREATE INDEX IF NOT EXISTS ai_call_sessions_owner_idx ON ai_call_sessions (owner_type, owner_user_id, owner_guest_id, status)`);
+  await query(`ALTER TABLE ai_call_sessions ADD COLUMN IF NOT EXISTS recording_media_id INTEGER`);
+  await query(`ALTER TABLE ai_call_sessions ADD COLUMN IF NOT EXISTS transcript_text TEXT`);
+  await query(`
+    DO $$
+    BEGIN
+      IF EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'content_media_media_type_check'
+      ) THEN
+        ALTER TABLE content_media DROP CONSTRAINT content_media_media_type_check;
+      END IF;
+      ALTER TABLE content_media
+        ADD CONSTRAINT content_media_media_type_check
+        CHECK (media_type IN ('image', 'video', 'audio'));
+    EXCEPTION
+      WHEN undefined_table THEN
+        NULL;
+    END $$
+  `);
   await query(`
     CREATE TABLE IF NOT EXISTS ai_call_bookings (
       id UUID PRIMARY KEY,

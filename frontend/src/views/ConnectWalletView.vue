@@ -168,10 +168,13 @@ export default {
         }
 
         const address = accounts[0];
+        const token = this.$route.query.token;
 
+        // Токен в тексте: сервер принимает только подпись именно под этой привязкой
         const message = this.t('wallet.signMessage', {
           address,
-          time: new Date().toISOString()
+          time: new Date().toISOString(),
+          token
         });
         
         const signature = await window.ethereum.request({
@@ -179,7 +182,6 @@ export default {
           params: [message, address]
         });
 
-        const token = this.$route.query.token;
         const response = await fetch('/api/auth/wallet-with-link', {
           method: 'POST',
           headers: { 

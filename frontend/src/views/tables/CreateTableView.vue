@@ -43,7 +43,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue';
+import { ref, onMounted, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import BaseLayout from '../../components/BaseLayout.vue';
@@ -58,13 +58,14 @@ const newTableDescription = ref('');
 const newTableIsRagSourceId = ref(2);
 const { canEditData } = usePermissions();
 
-onMounted(() => {
-  window.addEventListener('clear-application-data', () => {
-    newTableName.value = '';
-    newTableDescription.value = '';
-    newTableIsRagSourceId.value = 2;
-  });
-});
+function clearFormData() {
+  newTableName.value = '';
+  newTableDescription.value = '';
+  newTableIsRagSourceId.value = 2;
+}
+
+onMounted(() => window.addEventListener('clear-application-data', clearFormData));
+onUnmounted(() => window.removeEventListener('clear-application-data', clearFormData));
 
 async function handleCreateTable() {
   if (!newTableName.value) return;

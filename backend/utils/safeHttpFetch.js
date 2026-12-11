@@ -93,7 +93,12 @@ function assertSafeUrl(rawUrl) {
   }
 
   const host = parsed.hostname;
-  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
+  if (
+    !host
+    || host === 'localhost'
+    || !host.includes('.')
+    || /\.(localhost|local|internal|lan|home|corp)$/i.test(host)
+  ) {
     throw new Error('Local hostnames are not allowed');
   }
 
@@ -132,24 +137,61 @@ async function resolveAndAssertPublic(hostname) {
   return records.map((r) => r.address);
 }
 
-function contentTypeAllowed(contentType, allowed = ALLOWED_CONTENT_TYPES) {
-  const ct = String(contentType || '').toLowerCase().split(';')[0].trim();
-  if (!ct) return true; // some servers omit it
-  return allowed.some((item) => ct === item || ct.startsWith(`${item}`));
+function createSafeLookup() {
+  return (hostname, options, callback) => {
+    const cb = typeof options === 'function' ? options : callback;
+    const lookupOptions = typeof options === 'object' && options ? options : {};
+    dns.lookup(hostname, { all: true, verbatim: true })
+      .then((records) => {
+        if (!records.length || records.some((row) => isPrivateOrLocalIp(row.address))) {
+          throw new Error('Host resolves to a private/local address');
+        }
+        if (lookupOptions.all) return cb(null, records);
+        const preferred = lookupOptions.family
+          ? records.find((row) => row.family === lookupOptions.family)
+          : records[0];
+        if (!preferred) return cb(new Error('DNS lookup returned no compatible address'));
+        return cb(null, preferred.address, preferred.family);
+      })
+      .catch((error) => cb(error));
+  };
 }
 
-const DEFAULT_ACCEPT = 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1';
+function contentTypeAllowed(contentType, allowedContentTypes = ALLOWED_CONTENT_TYPES) {
+  const ct = String(contentType || '').toLowerCase().split(';')[0].trim();
+  if (!ct) return true; // some servers omit it
+  return allowedContentTypes.some((allowed) => (
+    allowed.endsWith('/')
+      ? ct.startsWith(allowed)
+      : ct === allowed
+  ));
+}
 
-function fetchOnce(parsedUrl, { timeoutMs, maxBytes, method = 'GET', allowedContentTypes, accept }) {
+function sanitizeHeaders(headers = {}) {
+  const blocked = new Set(['authorization', 'cookie', 'host', 'proxy-authorization']);
+  return Object.fromEntries(
+    Object.entries(headers).filter(([name]) => !blocked.has(String(name).toLowerCase()))
+  );
+}
+
+function fetchOnce(parsedUrl, {
+  timeoutMs,
+  maxBytes,
+  method = 'GET',
+  headers: customHeaders = {},
+  allowedContentTypes = ALLOWED_CONTENT_TYPES,
+  truncate = false,
+  validateStatus = (status) => status >= 200 && status < 300,
+  insecureTls = false,
+}) {
   const lib = parsedUrl.protocol === 'https:' ? https : http;
   const headers = {
     'User-Agent': 'DLE-ContactSiteParser/1.0 (+https://hb3-accelerator.com; safe-text-fetch)',
-    Accept: accept || DEFAULT_ACCEPT,
-    'Accept-Language': 'ru,en;q=0.8'
+    Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1',
+    'Accept-Language': 'ru,en;q=0.8',
+    'Accept-Encoding': 'identity',
+    ...sanitizeHeaders(customHeaders),
   };
-  const contentTypes = Array.isArray(allowedContentTypes) && allowedContentTypes.length
-    ? allowedContentTypes
-    : ALLOWED_CONTENT_TYPES;
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -168,7 +210,9 @@ function fetchOnce(parsedUrl, { timeoutMs, maxBytes, method = 'GET', allowedCont
         method,
         headers,
         timeout: timeoutMs,
-        setHost: true
+        setHost: true,
+        lookup: createSafeLookup(),
+        ...(insecureTls ? { rejectUnauthorized: false } : {}),
       },
       (res) => {
         const status = res.statusCode || 0;
@@ -188,13 +232,13 @@ function fetchOnce(parsedUrl, { timeoutMs, maxBytes, method = 'GET', allowedCont
           return;
         }
 
-        if (status < 200 || status >= 300) {
+        if (!validateStatus(status)) {
           res.resume();
           settle(reject, new Error(`HTTP ${status}`));
           return;
         }
 
-        if (!contentTypeAllowed(contentType, contentTypes)) {
+        if (!contentTypeAllowed(contentType, allowedContentTypes)) {
           res.resume();
           settle(reject, new Error(`Unsupported Content-Type: ${contentType || 'unknown'}`));
           return;
@@ -208,6 +252,11 @@ function fetchOnce(parsedUrl, { timeoutMs, maxBytes, method = 'GET', allowedCont
           if (truncated || settled) return;
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           if (size + buf.length > maxBytes) {
+            if (!truncate) {
+              req.destroy();
+              settle(reject, new Error(`Response exceeds ${maxBytes} bytes`));
+              return;
+            }
             const remain = maxBytes - size;
             if (remain > 0) chunks.push(buf.subarray(0, remain));
             size = maxBytes;
@@ -219,7 +268,7 @@ function fetchOnce(parsedUrl, { timeoutMs, maxBytes, method = 'GET', allowedCont
               location: null,
               contentType,
               finalUrl: parsedUrl.toString(),
-              body: Buffer.concat(chunks).toString('utf8'),
+              body: Buffer.concat(chunks),
               truncated: true
             });
             return;
@@ -236,7 +285,7 @@ function fetchOnce(parsedUrl, { timeoutMs, maxBytes, method = 'GET', allowedCont
             location: null,
             contentType,
             finalUrl: parsedUrl.toString(),
-            body: Buffer.concat(chunks).toString('utf8'),
+            body: Buffer.concat(chunks),
             truncated: false
           });
         });
@@ -259,9 +308,12 @@ function fetchOnce(parsedUrl, { timeoutMs, maxBytes, method = 'GET', allowedCont
 
 /**
  * @param {string} url
- * @param {{ timeoutMs?: number, maxBytes?: number, maxRedirects?: number }} [options]
+ * @param {{ timeoutMs?: number, maxBytes?: number, maxRedirects?: number,
+ * headers?: object, allowedContentTypes?: string[], truncate?: boolean,
+ * validateStatus?: (status: number) => boolean, insecureTls?: boolean }} [options]
+ * insecureTls — не проверять сертификат (только чтение публичного текста сайта).
  */
-async function safeFetchText(url, options = {}) {
+async function safeFetchBuffer(url, options = {}) {
   const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : DEFAULT_TIMEOUT_MS;
   const maxBytes = Number(options.maxBytes) > 0 ? Number(options.maxBytes) : DEFAULT_MAX_BYTES;
   const maxRedirects = Number.isInteger(options.maxRedirects)
@@ -273,20 +325,22 @@ async function safeFetchText(url, options = {}) {
 
   while (redirects <= maxRedirects) {
     const parsed = assertSafeUrl(current);
-    await resolveAndAssertPublic(parsed.hostname);
-
     const result = await fetchOnce(parsed, {
       timeoutMs,
       maxBytes,
+      headers: options.headers,
       allowedContentTypes: options.allowedContentTypes,
-      accept: options.accept,
+      truncate: options.truncate,
+      validateStatus: options.validateStatus,
+      insecureTls: Boolean(options.insecureTls),
     });
     if (result.kind === 'body') {
       return {
         url: result.finalUrl,
         status: result.status,
         contentType: result.contentType,
-        body: result.body
+        body: result.body,
+        truncated: Boolean(result.truncated),
       };
     }
 
@@ -305,10 +359,24 @@ async function safeFetchText(url, options = {}) {
   throw new Error('Too many redirects');
 }
 
+async function safeFetchText(url, options = {}) {
+  const result = await safeFetchBuffer(url, {
+    ...options,
+    allowedContentTypes: options.allowedContentTypes || ALLOWED_CONTENT_TYPES,
+    truncate: options.truncate !== false,
+  });
+  return {
+    ...result,
+    body: result.body.toString(options.encoding || 'utf8'),
+  };
+}
+
 module.exports = {
+  safeFetchBuffer,
   safeFetchText,
   assertSafeUrl,
   isPrivateOrLocalIp,
   resolveAndAssertPublic,
+  createSafeLookup,
   ALLOWED_CONTENT_TYPES
 };

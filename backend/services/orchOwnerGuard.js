@@ -9,6 +9,7 @@
 function notFound(message = 'Задача не найдена') {
   const error = new Error(message);
   error.status = 404;
+  error.expose = true;
   error.code = 'NOT_FOUND';
   return error;
 }

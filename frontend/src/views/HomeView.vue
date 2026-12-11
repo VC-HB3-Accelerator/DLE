@@ -123,6 +123,8 @@
   // =====================================================================
 
   let unsubscribe = null;
+  const clearChatData = () => { messages.value = []; };
+  const refreshChatData = () => loadMessages({ initial: true });
 
   function updateHomeSeo() {
     const origin = window.location.origin;
@@ -149,19 +151,33 @@
     () => redirectAuthedHomeToOwnContact()
   );
 
-  onMounted(() => {
+  onMounted(async () => {
     updateHomeSeo();
 
-    if (route.query.ask) {
-      newMessage.value = String(route.query.ask);
+    const askText = route.query.ask != null ? String(route.query.ask).trim() : '';
+    const shouldSendAsk = String(route.query.sendAsk || '') === '1';
+
+    // Только подставить в поле (старый ?ask=). Автоотправка с объявления — без дубля в input.
+    if (askText && !shouldSendAsk) {
+      newMessage.value = askText;
     }
 
     if (route.query.pageId) {
       console.log('[HomeView] Ask AI context pageId:', route.query.pageId);
     }
 
-    if (route.query.ask || route.query.pageId) {
-      router.replace({ path: '/', query: {} });
+    if (route.query.ask || route.query.pageId || route.query.sendAsk) {
+      await router.replace({ path: '/', query: {} });
+    }
+
+    // Гость с объявления: сразу отправить «Консультация: …» в чат на `/`
+    if (
+      shouldSendAsk
+      && askText
+      && !auth.isAuthenticated.value
+    ) {
+      newMessage.value = '';
+      await handleSendMessage({ message: askText, attachments: [] });
     }
 
     redirectAuthedHomeToOwnContact();
@@ -169,18 +185,8 @@
     // Подписка на события авторизации
     unsubscribe = eventBus.on('auth-state-changed', handleAuthEvent);
     
-    // Подписываемся на централизованные события очистки и обновления данных
-    window.addEventListener('clear-application-data', () => {
-      console.log('[HomeView] Clearing chat data');
-      // Очищаем данные при выходе из системы
-      messages.value = [];
-    });
-    
-    window.addEventListener('refresh-application-data', () => {
-      console.log('[HomeView] Refreshing chat data');
-      // initial: true — иначе append к гостевым в UI / неверный offset
-      loadMessages({ initial: true });
-    });
+    window.addEventListener('clear-application-data', clearChatData);
+    window.addEventListener('refresh-application-data', refreshChatData);
   });
 
   onBeforeUnmount(() => {
@@ -188,6 +194,8 @@
     if (unsubscribe) {
       unsubscribe();
     }
+    window.removeEventListener('clear-application-data', clearChatData);
+    window.removeEventListener('refresh-application-data', refreshChatData);
   });
 
   // =====================================================================

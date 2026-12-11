@@ -131,13 +131,25 @@ import { useTagsWebSocket } from '../../composables/useTagsWebSocket';
 import cacheService from '../../services/cacheService';
 import { usePermissions } from '@/composables/usePermissions';
 
-const props = defineProps(['rowId', 'column', 'cellValues']);
-const emit = defineEmits(['update']);
+const props = defineProps({
+  rowId: { type: [Number, String], required: true },
+  column: { type: Object, required: true },
+  cellValues: { type: Array, default: undefined },
+  cell: { type: Object, default: undefined },
+  autoEdit: { type: Boolean, default: false }
+});
+
+// cell передаёт родитель из индекса (null — пустая ячейка); перебор cellValues — только если индекса нет (TableRow).
+function ownCell() {
+  if (props.cell !== undefined) return props.cell;
+  return props.cellValues?.find(c => c.row_id === props.rowId && c.column_id === props.column.id);
+}
+const emit = defineEmits(['update', 'close']);
 const { t } = useI18n();
 const { canEditData } = usePermissions();
 
 const localValue = ref('');
-const editing = ref(false);
+const editing = ref(props.autoEdit);
 // const allTags = ref([]); // Все теги из /api/tags
 const editTagIds = ref([]); // id выбранных тегов в режиме редактирования
 
@@ -171,17 +183,24 @@ function autoResize() {
   }
 }
 
+function focusEditor() {
+  nextTick(() => {
+    if (textareaRef.value) {
+      textareaRef.value.focus({ preventScroll: true });
+      autoResize();
+      setTimeout(() => autoResize(), 0);
+    }
+  });
+}
+
 watch(editing, (val) => {
   if (val) {
     if (props.column.type === 'multiselect-relation') {
       loadMultiRelationOptions();
     }
-    nextTick(() => {
-      if (textareaRef.value) {
-        autoResize();
-        setTimeout(() => autoResize(), 0);
-      }
-    });
+    focusEditor();
+  } else {
+    emit('close');
   }
 });
 
@@ -236,9 +255,7 @@ onMounted(async () => {
   
   if (props.column.type === 'multiselect') {
     multiOptions.value = (props.column.options && props.column.options.options) || [];
-    const cell = props.cellValues.find(
-      c => c.row_id === props.rowId && c.column_id === props.column.id
-    );
+    const cell = ownCell();
     let values = [];
     if (cell && cell.value) {
       try {
@@ -249,9 +266,7 @@ onMounted(async () => {
     selectedMultiNames.value = multiOptions.value.filter(opt => editMultiValues.value.includes(opt));
   } else if (props.column.type === 'relation') {
     await loadRelationOptions();
-    const cell = props.cellValues.find(
-      c => c.row_id === props.rowId && c.column_id === props.column.id
-    );
+    const cell = ownCell();
     editRelationValue.value = cell ? cell.value : null;
     selectedRelationName.value = relationOptions.value.find(opt => String(opt.id) === String(editRelationValue.value))?.display || '';
   } else if (props.column.type === 'lookup') {
@@ -296,16 +311,13 @@ onMounted(async () => {
     }
     
     // Инициализация localValue для отображения массива, если нет имен
-    const cell = props.cellValues.find(
-      c => c.row_id === props.rowId && c.column_id === props.column.id
-    );
+    const cell = ownCell();
     localValue.value = cell ? cell.value : '';
   } else {
-    const cell = props.cellValues.find(
-      c => c.row_id === props.rowId && c.column_id === props.column.id
-    );
+    const cell = ownCell();
     localValue.value = cell ? cell.value : '';
   }
+  if (editing.value) focusEditor();
   const endTime = Date.now();
       // console.log(`[TableCell] ✅ Завершено монтирование ячейки row:${props.rowId} col:${props.column.id} за ${endTime - startTime}ms`);
 });
@@ -331,8 +343,10 @@ onUnmounted(() => {
 });
 
 watch(
-  () => [props.rowId, props.column.id, props.cellValues],
-  async () => {
+  () => [props.rowId, props.column.id, props.cell],
+  async (_, prev) => {
+    // Фоновое обновление таблицы не должно затирать то, что пользователь сейчас вводит.
+    if (prev !== undefined && editing.value) return;
     // Сбрасываем флаги при изменении столбца
     if (props.column.type === 'multiselect-relation') {
       isMultiRelationValuesLoaded = false;
@@ -341,9 +355,7 @@ watch(
     }
     if (props.column.type === 'multiselect') {
       multiOptions.value = (props.column.options && props.column.options.options) || [];
-      const cell = props.cellValues.find(
-        c => c.row_id === props.rowId && c.column_id === props.column.id
-      );
+      const cell = ownCell();
       let values = [];
       if (cell && cell.value) {
         try {
@@ -354,9 +366,7 @@ watch(
       selectedMultiNames.value = multiOptions.value.filter(opt => editMultiValues.value.includes(opt));
     } else if (props.column.type === 'relation') {
       await loadRelationOptions();
-      const cell = props.cellValues.find(
-        c => c.row_id === props.rowId && c.column_id === props.column.id
-      );
+      const cell = ownCell();
       editRelationValue.value = cell ? cell.value : null;
       selectedRelationName.value = relationOptions.value.find(opt => String(opt.id) === String(editRelationValue.value))?.display || '';
     } else if (props.column.type === 'lookup') {
@@ -367,14 +377,10 @@ watch(
       // Загружаем значения
       await loadMultiRelationValues();
       // Инициализация localValue для отображения массива, если нет имен
-      const cell = props.cellValues.find(
-        c => c.row_id === props.rowId && c.column_id === props.column.id
-      );
+      const cell = ownCell();
       localValue.value = cell ? cell.value : '';
     } else {
-      const cell = props.cellValues.find(
-        c => c.row_id === props.rowId && c.column_id === props.column.id
-      );
+      const cell = ownCell();
       localValue.value = cell ? cell.value : '';
     }
   },
@@ -664,10 +670,9 @@ async function saveMultiRelation() {
     } else {
       // console.error('[TableCell] Ошибка сохранения тегов для строки:', props.rowId, 'статус:', response.status);
     }
+    emit('update', editMultiRelationValues.value);
     editing.value = false;
     await loadMultiRelationValues();
-    // console.log('[saveMultiRelation] emitting update with:', editMultiRelationValues.value);
-    emit('update', editMultiRelationValues.value);
   } catch (e) {
     // console.error('[saveMultiRelation] Ошибка при сохранении мультисвязи:', e);
   }

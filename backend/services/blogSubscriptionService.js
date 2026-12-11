@@ -8,6 +8,7 @@
 const crypto = require('crypto');
 const db = require('../db');
 const logger = require('../utils/logger');
+const { LISTINGS_PATH, listingPath } = require('../utils/listingsPath');
 
 let schemaReady = false;
 const notifyQueue = [];
@@ -79,7 +80,7 @@ async function ensureSchema() {
     CREATE TABLE IF NOT EXISTS blog_subscription_sends (
       id SERIAL PRIMARY KEY,
       subscription_id INTEGER NOT NULL REFERENCES blog_subscriptions(id) ON DELETE CASCADE,
-      page_id INTEGER NOT NULL,
+      page_id INTEGER NOT NULL REFERENCES admin_pages_simple(id) ON DELETE CASCADE,
       email_status TEXT,
       chat_status TEXT,
       telegram_status TEXT,
@@ -137,6 +138,7 @@ async function createSubscription({
   if (!Number.isInteger(uid) || uid <= 0) {
     const err = new Error('Требуется пользователь');
     err.status = 401;
+    err.expose = true;
     throw err;
   }
 
@@ -145,6 +147,7 @@ async function createSubscription({
   if (normalizedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
     const err = new Error('Некорректный email');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   if (!normalizedEmail) {
@@ -159,6 +162,7 @@ async function createSubscription({
     const err = new Error('Необходимо согласие с Политикой и согласиями');
     err.code = 'PRIVACY_CONSENT_REQUIRED';
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -245,6 +249,7 @@ async function unsubscribeByToken(token) {
   if (!trimmed) {
     const err = new Error('Токен не указан');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   const { rows } = await db.getQuery()(
@@ -256,6 +261,7 @@ async function unsubscribeByToken(token) {
   if (!rows[0]) {
     const err = new Error('Ссылка недействительна или устарела');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   const subId = rows[0].subscription_id;
@@ -269,8 +275,11 @@ function subscriptionMatchesPage(filters, pageSectionSlug, pageAttrsMap) {
   const section = f.section ? String(f.section) : null;
   const attrs = f.attrs && typeof f.attrs === 'object' ? f.attrs : {};
   if (section && String(pageSectionSlug || '') !== section) return false;
+  const { facetValues } = require('./catalogFiltersService');
   for (const [k, v] of Object.entries(attrs)) {
-    if (String(pageAttrsMap[k] || '') !== String(v)) return false;
+    const values = facetValues(v);
+    if (!values.length) continue;
+    if (!values.includes(String(pageAttrsMap[k] || ''))) return false;
   }
   return true;
 }
@@ -321,7 +330,6 @@ async function buildPageMatchContext(pageId) {
 function publicBaseUrl() {
   return String(
     process.env.FRONTEND_URL
-    || process.env.PRERENDER_BASE_URL
     || process.env.BASE_URL
     || 'http://localhost:9000'
   ).replace(/\/$/, '');
@@ -341,9 +349,9 @@ async function sendEmailNotify({ toEmail, page, coverUrl, unsubToken }) {
   if (!emailBot || !emailBot.isInitialized) {
     return { status: 'skipped', error: 'Email-бот не инициализирован' };
   }
-  const articleUrl = absoluteUrl(`/blog/${page.slug}`);
+  const articleUrl = absoluteUrl(listingPath(page.slug));
   const unsubUrl = absoluteUrl(`/api/blog/subscriptions/unsubscribe?token=${encodeURIComponent(unsubToken)}`);
-  const myUrl = absoluteUrl('/blog/my-subscriptions');
+  const myUrl = absoluteUrl(`${LISTINGS_PATH}/my-subscriptions`);
   const subject = `Новое объявление: ${page.title || 'без названия'}`;
   const text = [
     page.title || 'Новое объявление',
@@ -411,7 +419,7 @@ async function sendChatNotify({ subscription, page, coverUrl, authorId }) {
   const encryptionUtils = require('../utils/encryptionUtils');
   const { broadcastMessagesUpdate } = require('../wsHub');
   const encryptionKey = encryptionUtils.getEncryptionKey();
-  const articleUrl = absoluteUrl(`/blog/${page.slug}`);
+  const articleUrl = absoluteUrl(listingPath(page.slug));
   const lines = [
     `Новое объявление: ${page.title || 'без названия'}`,
     articleUrl,
@@ -468,7 +476,7 @@ async function sendTelegramNotify({ telegramId, page, coverUrl }) {
   if (!telegramBot || !telegramBot.isInitialized) {
     return { status: 'skipped', error: 'Telegram-бот не инициализирован' };
   }
-  const articleUrl = absoluteUrl(`/blog/${page.slug}`);
+  const articleUrl = absoluteUrl(listingPath(page.slug));
   const lines = [
     `Новое объявление: ${page.title || 'без названия'}`,
     articleUrl,

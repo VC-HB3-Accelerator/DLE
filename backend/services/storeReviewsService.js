@@ -103,6 +103,7 @@ async function assertPaidPurchase(productId, buyer) {
   if (!rows[0]) {
     const err = new Error('Отзыв можно оставить после оплаты');
     err.status = 403;
+    err.expose = true;
     err.code = 'REVIEW_REQUIRES_PAID';
     throw err;
   }
@@ -114,12 +115,14 @@ async function upsertReview({ productId, buyer, userId, stars, body }) {
   if (!Number.isInteger(star) || star < 1 || star > 5) {
     const err = new Error('Оценка — целое от 1 до 5');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   const text = String(body || '').trim().slice(0, 2000);
   if (!text) {
     const err = new Error('Напишите текст отзыва');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   const order = await assertPaidPurchase(productId, buyer);
@@ -153,6 +156,7 @@ async function addReply({ reviewId, authorUserId, body }) {
   if (!text) {
     const err = new Error('Текст ответа пуст');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   const { rows: found } = await db.getQuery()(
@@ -162,6 +166,7 @@ async function addReply({ reviewId, authorUserId, body }) {
   if (!found[0]) {
     const err = new Error('Отзыв не найден');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
   const { rows } = await db.getQuery()(

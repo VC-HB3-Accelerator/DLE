@@ -51,13 +51,13 @@ function normalizePageStatus(raw, { allowPublished = false } = {}) {
 
 /**
  * Статус при создании/сохранении автором (не редактором):
- * submitForReview → pending, иначе draft.
+ * submitForReview → pending; allowDirectPublish (объявление каталога) → published; иначе draft.
  */
-function resolveAuthorWriteStatus(requestedStatus, { submitForReview = false } = {}) {
+function resolveAuthorWriteStatus(requestedStatus, { submitForReview = false, allowDirectPublish = false } = {}) {
   if (submitForReview) return PAGE_STATUSES.PENDING;
-  const s = normalizePageStatus(requestedStatus, { allowPublished: false });
+  const s = normalizePageStatus(requestedStatus, { allowPublished: allowDirectPublish });
+  if (s === PAGE_STATUSES.PUBLISHED) return PAGE_STATUSES.PUBLISHED;
   if (s === PAGE_STATUSES.PENDING) return PAGE_STATUSES.PENDING;
-  if (s === PAGE_STATUSES.REJECTED) return PAGE_STATUSES.DRAFT;
   return PAGE_STATUSES.DRAFT;
 }
 

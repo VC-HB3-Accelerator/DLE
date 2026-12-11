@@ -235,7 +235,8 @@ class IdentityLinkService {
       logger.error('[IdentityLinkService] Ошибка использования токена:', error);
       return {
         success: false,
-        error: error.message
+        internal: true,
+        error: 'Не удалось привязать кошелёк'
       };
     }
   }

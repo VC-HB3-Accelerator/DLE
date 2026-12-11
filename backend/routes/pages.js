@@ -17,70 +17,53 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const multer = require('multer');
+const { errorStatus, publicErrorMessage } = require('../utils/publicError');
+const {
+  BLOG_FEED_FRESH_AT_SQL,
+  buildBlogFeedKeyset,
+  decodeBlogFeedCursor,
+  encodeBlogFeedCursor,
+  rowToBlogFeedKey,
+} = require('../utils/blogFeedCursor');
 const ragPgvectorService = require('../services/ragPgvectorService');
-const logger = require('../utils/logger');
-const { preRenderBlog, publishSeoForPage, removeHtmlForSlug } = require('../scripts/pre-render-blog');
 const { attachCoverToPage } = require('../utils/blogCoverUtils');
-const axios = require('axios');
+const { LISTINGS_PATH, listingPath } = require('../utils/listingsPath');
+const { notInfoSectionSql } = require('../constants/infoSections');
+const infoSlides = require('../services/infoSlidesService');
 
-const SEO_PUBLISH_TIMEOUT_MS = Number(process.env.SEO_PUBLISH_TIMEOUT_MS || 60000);
-const GITEA_SITEMAP_OWNER = process.env.GITEA_SITEMAP_OWNER || 'VC-HB3-Accelerator';
-const GITEA_SITEMAP_REPO = process.env.GITEA_SITEMAP_REPO || 'Docs';
-const GITEA_SITEMAP_BRANCH = process.env.GITEA_SITEMAP_BRANCH || 'main';
-const GITEA_INTERNAL_URL = (process.env.GITEA_INTERNAL_URL || 'http://dapp-gitea:3000').replace(/\/$/, '');
+const INFO_SECTION_EDITORS_ONLY = 'Раздел «О компании» ведут только редакторы';
+const { getSimilarBlogPages } = require('../services/blogSimilarService');
+const feedCache = require('../services/feedCacheService');
+const listingTerm = require('../services/listingTermService');
 
+// Лента: канонический ключ + L1/L2 (TZ_FEED_CACHE_COLD_START).
+// Мутации страниц сбрасывают feed/catalog кэш; likes/comments — нет (другой роутер).
+const BLOG_ALL_CACHE_TTL_MS = feedCache.TTL_MS;
 
-async function withTimeout(promise, ms, label = 'operation') {
-  let timer;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} timeout after ${ms}ms`)), ms);
-      })
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
+router.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.on('finish', () => {
+      if (res.statusCode < 400) {
+        feedCache.invalidateFeedCaches('pages_mutation').catch(() => {});
+      }
+    });
   }
-}
+  next();
+});
+
+
+const FIELDS_TO_EXCLUDE = ['image', 'tags'];
 
 /**
- * Гарантированный SEO HTML после Publish, либо cleanup если страница не для индекса.
+ * PATCH /:id: колонки, которые клиент меняет напрямую. Ключ тела попадает в SQL как имя колонки,
+ * поэтому всё прочее (владелец, автор, счётчики, пакет, файл, срок, статус) — только сервером.
  */
-async function ensureSeoForPage(page) {
-  const slug = page?.slug && String(page.slug).trim();
-  const shouldIndex = page
-    && page.visibility === 'public'
-    && page.status === 'published'
-    && slug;
-
-  if (!shouldIndex) {
-    if (slug) {
-      try {
-        removeHtmlForSlug(slug);
-      } catch (e) {
-        console.warn('[pages] ensureSeoForPage cleanup:', e.message);
-      }
-    }
-    return { ready: false, skipped: true };
-  }
-
-  try {
-    return await withTimeout(
-      publishSeoForPage(page),
-      SEO_PUBLISH_TIMEOUT_MS,
-      'SEO prerender'
-    );
-  } catch (error) {
-    console.error('[pages] ensureSeoForPage error:', error);
-    return {
-      ready: false,
-      url: null,
-      error: error.message || String(error)
-    };
-  }
-}
-const FIELDS_TO_EXCLUDE = ['image', 'tags'];
+const PATCH_WRITABLE_FIELDS = new Set([
+  'title', 'summary', 'content', 'seo', 'settings', 'visibility', 'format', 'mime_type', 'storage_type',
+  'show_in_blog', 'slug', 'category', 'category_id', 'parent_id', 'order_index', 'nav_path', 'is_index_page',
+  'listing_price',
+]);
+const listingPriceUtil = require('../utils/listingPrice');
 
 // Проверка и создание общей таблицы для всех админов
 async function ensureAdminPagesTable(fields) {
@@ -215,29 +198,69 @@ async function ensureAdminPagesTable(fields) {
   return { tableName, encryptionKey };
 }
 
-/** Гарантирует owner_user_id / owner_domain на admin_pages_simple (лента ?owner=). */
-async function ensurePageOwnerColumns() {
-  const tableName = 'admin_pages_simple';
-  const existsRes = await db.getQuery()(
-    `SELECT to_regclass($1) as exists`,
-    [tableName]
-  );
-  if (!existsRes.rows[0].exists) return;
+let pageOwnerColumnsReady = null;
 
-  await db.getQuery()(`
-    ALTER TABLE ${tableName}
-    ADD COLUMN IF NOT EXISTS owner_user_id INTEGER
-  `);
-  await db.getQuery()(`
-    ALTER TABLE ${tableName}
-    ADD COLUMN IF NOT EXISTS owner_domain TEXT
-  `);
+/**
+ * Гарантирует owner_user_id / owner_domain на admin_pages_simple (лента ?owner=).
+ * ALTER берёт эксклюзивную блокировку даже при IF NOT EXISTS и ставит в очередь все чтения таблицы,
+ * поэтому сначала проверка по information_schema и один раз за процесс.
+ */
+async function ensurePageOwnerColumns() {
+  pageOwnerColumnsReady ??= (async () => {
+    const tableName = 'admin_pages_simple';
+    const existsRes = await db.getQuery()(`SELECT to_regclass($1) as exists`, [tableName]);
+    if (!existsRes.rows[0].exists) {
+      pageOwnerColumnsReady = null;
+      return;
+    }
+    const { rows } = await db.getQuery()(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_schema = current_schema() AND table_name = $1
+         AND column_name IN ('owner_user_id', 'owner_domain')`,
+      [tableName]
+    );
+    const have = new Set(rows.map((r) => r.column_name));
+    if (!have.has('owner_user_id')) {
+      await db.getQuery()(`ALTER TABLE ${tableName} ADD COLUMN IF NOT EXISTS owner_user_id INTEGER`);
+    }
+    if (!have.has('owner_domain')) {
+      await db.getQuery()(`ALTER TABLE ${tableName} ADD COLUMN IF NOT EXISTS owner_domain TEXT`);
+    }
+  })().catch((error) => {
+    pageOwnerColumnsReady = null;
+    throw error;
+  });
+  return pageOwnerColumnsReady;
 }
 
 /**
  * Проверка прав на создание/редактирование страницы (blog + legal scope).
  * @returns {Promise<{ access, pageRow }|null>}
  */
+const LISTING_CHECK_STATUSES = ['published', 'pending'];
+
+/** Публикация / отправка объявления ленты: раздел и все поля фильтров обязательны (черновик — без проверки). */
+async function listingCatalogMissingFromBody(body, settings) {
+  const catalogFilters = require('../services/catalogFiltersService');
+  let attrs = body.catalog_attrs;
+  if (typeof attrs === 'string') {
+    try { attrs = JSON.parse(attrs); } catch { attrs = []; }
+  }
+  const settingsObj = settings && typeof settings === 'object' ? settings : {};
+  return catalogFilters.listingCatalogMissing({
+    catalog_section_id: body.catalog_section_id || null,
+    catalog_attrs: Array.isArray(attrs) ? attrs : [],
+    brandCustom: settingsObj.listing_brand_custom,
+  });
+}
+
+function sendListingCatalogMissing(res, missing) {
+  return res.status(400).json({
+    error: `Заполните обязательные поля: ${missing.join(', ')}`,
+    missing_fields: missing,
+  });
+}
+
 async function assertPageWriteAccess(req, res, { pageRow = null, pageId = null } = {}) {
   if (!req.session?.authenticated || !req.session?.userId) {
     res.status(401).json({ error: 'Требуется аутентификация' });
@@ -295,11 +318,21 @@ const upload = multer({
     if (LEGAL_UPLOAD_EXT_BY_MIME[file.mimetype]) return cb(null, true);
     const err = new Error('Допустимы только PDF и изображения PNG, JPEG, WebP, GIF');
     err.status = 400;
+    err.expose = true;
     return cb(err);
   },
 });
 
 // Файл принимаем только от вошедшего; при любом ответе с ошибкой — удаляем
+function sendListingInputError(res, err) {
+  const status = errorStatus(err);
+  if (status >= 500) console.error('[pages] listing input:', err);
+  return res.status(status).json({
+    error: publicErrorMessage(err, 'Ошибка сохранения объявления', status),
+    field: err.field,
+  });
+}
+
 function legalFileUpload(req, res, next) {
   const contentType = req.headers['content-type'] || '';
   if (!contentType.includes('multipart/form-data')) return next();
@@ -311,7 +344,9 @@ function legalFileUpload(req, res, next) {
       if (err.code === 'LIMIT_FILE_SIZE') {
         return res.status(413).json({ error: 'Файл больше 20 МБ' });
       }
-      return res.status(err.status || 400).json({ error: err.message || 'Ошибка загрузки файла' });
+      const status = err instanceof multer.MulterError ? 400 : errorStatus(err);
+      if (status >= 500) console.error('[pages] legal file upload:', err);
+      return res.status(status).json({ error: publicErrorMessage(err, 'Ошибка загрузки файла', status) });
     }
     if (req.file?.path) {
       const uploadedPath = req.file.path;
@@ -408,14 +443,6 @@ async function findCanonicalSlugByAlias(aliasSlug) {
   return rows[0] || null;
 }
 
-async function removePreRenderHtmlForSlug(slug) {
-  try {
-    removeHtmlForSlug(slug);
-  } catch (err) {
-    console.warn('[pages] Не удалось удалить pre-render HTML для slug:', slug, err.message);
-  }
-}
-
 async function decryptPageRow(page) {
   const encryptionUtils = require('../utils/encryptionUtils');
   const encryptionKey = encryptionUtils.getEncryptionKey();
@@ -459,7 +486,7 @@ async function decryptPageRow(page) {
 }
 
 function sanitizeBlogListItem(page) {
-  const { parsePageSeo } = require('../utils/blogCoverUtils');
+  const { parsePageSeo, listingDisplayTitle } = require('../utils/blogCoverUtils');
   const { withListingWatermark } = require('../services/mediaWatermarkService');
   const seo = parsePageSeo(page.seo);
   const ownerId = page.owner_user_id != null ? Number(page.owner_user_id) : null;
@@ -467,12 +494,12 @@ function sanitizeBlogListItem(page) {
     ? page.catalog_tags.map((t) => String(t || '').trim()).filter(Boolean)
     : [];
   let listingMedia = null;
+  let pageSettings = page.settings;
   try {
-    let settings = page.settings;
-    if (typeof settings === 'string') {
-      try { settings = JSON.parse(settings); } catch { settings = null; }
+    if (typeof pageSettings === 'string') {
+      try { pageSettings = JSON.parse(pageSettings); } catch { pageSettings = null; }
     }
-    const lm = settings && settings.listing_media;
+    const lm = pageSettings && pageSettings.listing_media;
     if (lm && typeof lm === 'object') {
       const photos = Array.isArray(lm.photos)
         ? lm.photos.filter(Boolean).map((u) => withListingWatermark(String(u)))
@@ -492,10 +519,13 @@ function sanitizeBlogListItem(page) {
     id: page.id,
     slug: page.slug,
     title: page.title,
+    display_title: listingDisplayTitle(page.title, seo),
     summary: page.summary,
     category: page.category,
     created_at: page.created_at,
     updated_at: page.updated_at,
+    /** Свежесть размещения для UI даты в ленте (не путать с created_at / updated_at). */
+    listing_fresh_at: page.listing_fresh_at || null,
     cover_url: coverUrl,
     cover_type: page.cover_type || null,
     og_image: ogRaw ? withListingWatermark(ogRaw) : null,
@@ -510,6 +540,10 @@ function sanitizeBlogListItem(page) {
     owner_user_id: Number.isInteger(ownerId) && ownerId > 0 ? ownerId : null,
     catalog_tags: tags,
     listing_media: listingMedia,
+    listing_price: listingPriceUtil.listingPriceForPublicRow(page, pageSettings),
+    // «О компании»: слайды карточки и позиция в разделе
+    info_slides: Array.isArray(pageSettings?.info_slides) ? pageSettings.info_slides : null,
+    order_index: page.order_index ?? 0,
   };
 }
 
@@ -693,7 +727,7 @@ async function generateUniqueSlug(title, pageId, tableName) {
 }
 
 /**
- * Проставляет уникальный slug страницам без slug (нужно для SEO URL и prerender).
+ * Проставляет уникальный slug страницам без slug (нужно для SEO URL).
  */
 async function ensureMissingSlugs(rows, tableName) {
   if (!Array.isArray(rows) || rows.length === 0) return rows;
@@ -727,36 +761,12 @@ async function ensureMissingSlugs(rows, tableName) {
   return rows;
 }
 
-/**
- * Публичные .md из Gitea Docs для sitemap (src/branch URL).
- */
-async function fetchGiteaDocsMarkdownPaths() {
-  const owner = GITEA_SITEMAP_OWNER;
-  const repo = GITEA_SITEMAP_REPO;
-  const branch = GITEA_SITEMAP_BRANCH;
-  const url = `${GITEA_INTERNAL_URL}/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(branch)}?recursive=1`;
-  try {
-    const { data } = await axios.get(url, { timeout: 15000, validateStatus: () => true });
-    if (!data || !Array.isArray(data.tree)) {
-      console.warn('[pages] Gitea Docs tree: неожиданный ответ', data && data.message);
-      return [];
-    }
-    return data.tree
-      .filter((t) => t && t.type === 'blob' && typeof t.path === 'string' && /\.md$/i.test(t.path))
-      .map((t) => t.path);
-  } catch (err) {
-    console.warn('[pages] Gitea Docs tree fetch failed:', err.message);
-    return [];
-  }
-}
-
 // Создать страницу (только для админа)
 router.post('/', legalFileUpload, async (req, res) => {
   console.log('[pages] POST /: Начало обработки запроса на создание страницы');
   console.log('[pages] POST /: Content-Type:', req.headers['content-type']);
   console.log('[pages] POST /: req.body тип:', typeof req.body);
   console.log('[pages] POST /: req.body ключи:', req.body ? Object.keys(req.body) : 'req.body пуст');
-  console.log('[pages] POST /: req.body содержимое:', JSON.stringify(req.body || {}, null, 2).substring(0, 500));
   console.log('[pages] POST /: req.file:', req.file ? { name: req.file.originalname, size: req.file.size } : 'нет файла');
   
   try {
@@ -865,11 +875,54 @@ router.post('/', legalFileUpload, async (req, res) => {
         allowPublished: true,
       });
     } else {
-      pageData.status = blogContentAccess.resolveAuthorWriteStatus(bodyRaw.status, { submitForReview });
+      pageData.status = blogContentAccess.resolveAuthorWriteStatus(bodyRaw.status, {
+        submitForReview,
+        allowDirectPublish: Boolean(bodyRaw.catalog_section_id),
+      });
       // Own-author public blog posts go through moderation
       if (pageData.visibility === 'public' && pageData.show_in_blog && submitForReview) {
         pageData.status = blogContentAccess.PAGE_STATUSES.PENDING;
       }
+    }
+
+    const infoSection = await infoSlides.resolveInfoSection(bodyRaw.catalog_section_id);
+    if (infoSection) {
+      if (!blogContentAccess.canPublishDirectly(access)) {
+        return res.status(403).json({ error: INFO_SECTION_EDITORS_ONLY, field: 'catalog_section_id' });
+      }
+      try {
+        const info = await infoSlides.applyInfoSlides(settingsValue);
+        settingsValue = info.settings;
+        Object.assign(pageData, { content: info.content, format: 'html', mime_type: 'text/html' });
+      } catch (slidesErr) {
+        return sendListingInputError(res, slidesErr);
+      }
+    }
+
+    try {
+      const termDays = infoSection
+        ? listingTerm.LISTING_TERM_PERMANENT
+        : listingTerm.resolveListingTerm(bodyRaw.listing_term_days, {
+          canSetPermanent: blogContentAccess.canPublishDirectly(access),
+        });
+      if (termDays !== undefined) pageData.listing_term_days = termDays;
+    } catch (termErr) {
+      return sendListingInputError(res, termErr);
+    }
+
+    const resolvedPrice = listingPriceUtil.resolveListingPriceInput(bodyRaw, settingsValue);
+    if (resolvedPrice !== undefined) pageData.listing_price = resolvedPrice;
+    if (settingsValue && typeof settingsValue === 'object') {
+      pageData.settings = listingPriceUtil.stripListingPriceFromSettings(settingsValue);
+    }
+
+    if (
+      pageData.visibility === 'public'
+      && pageData.show_in_blog
+      && LISTING_CHECK_STATUSES.includes(pageData.status)
+    ) {
+      const missing = await listingCatalogMissingFromBody(bodyRaw, settingsValue);
+      if (missing.length) return sendListingCatalogMissing(res, missing);
     }
 
     console.log('[pages] POST /: Создание страницы, данные:', {
@@ -936,14 +989,8 @@ router.post('/', legalFileUpload, async (req, res) => {
     // Индексация выполняется ТОЛЬКО вручную через кнопку "Индекс" (POST /:id/reindex)
     // Автоматическая индексация при создании отключена
 
-    // Pre-render SEO HTML синхронно до ответа Publish
-    let seo = { ready: false, skipped: true };
-    if (created.visibility === 'public' &&
-        created.status === 'published' &&
-        created.slug &&
-        typeof created.slug === 'string' &&
-        created.slug.trim() !== '') {
-      seo = await ensureSeoForPage(created);
+    if (created.status === 'published') {
+      Object.assign(created, await listingTerm.startListingTerm(created.id));
     }
 
     let feed_filter_ids = [];
@@ -994,7 +1041,6 @@ router.post('/', legalFileUpload, async (req, res) => {
 
     const createResponse = {
       ...created,
-      seoHtml: seo,
       feed_filter_ids,
       catalog_section_id: catalogMeta.catalog_section_id,
       catalog_section: catalogMeta.catalog_section || null,
@@ -1044,9 +1090,10 @@ router.post('/', legalFileUpload, async (req, res) => {
       errorMessage = 'Отсутствует обязательное поле: ' + (error.column || 'неизвестно');
     } else if (error.code === '42703') { // PostgreSQL undefined column
       statusCode = 400; // Bad Request
-      errorMessage = 'Неверное поле в запросе: ' + (error.message || 'неизвестно');
-    } else if (error.message) {
-      errorMessage = error.message;
+      errorMessage = 'Неверное поле в запросе';
+    } else if (errorStatus(error) < 500) {
+      statusCode = errorStatus(error);
+      errorMessage = publicErrorMessage(error, errorMessage, statusCode);
     }
     
     res.status(statusCode).json({
@@ -1088,7 +1135,12 @@ router.get('/', async (req, res) => {
   } else {
     const profileOwnerId = accessResolver.parseProfileOwnerId(req.query.owner);
     if (profileOwnerId) {
-      const gate = await accessResolver.assertCanAccessProfileOwnedData(req.session.userId, profileOwnerId);
+      const { requestWantsFreshAccess } = require('../middleware/permissions');
+      const gate = await accessResolver.assertCanAccessProfileOwnedData(
+        req.session.userId,
+        profileOwnerId,
+        { fresh: requestWantsFreshAccess(req) }
+      );
       if (!gate.ok) {
         return res.status(gate.status || 403).json({ error: gate.error || 'Forbidden' });
       }
@@ -1133,6 +1185,135 @@ router.get('/', async (req, res) => {
   }
 
   res.json(rows);
+});
+
+const LISTING_DRAFTS_PAGE_MAX = 100;
+const LISTING_DRAFTS_WHERE = `owner_user_id = $1 AND status = 'draft' AND show_in_blog = TRUE`;
+
+/** Черновики объявлений автора порциями; expired=1 — только с истёкшим сроком. */
+router.get('/listing-drafts', async (req, res) => {
+  try {
+    if (!req.session?.authenticated || !req.session?.userId) {
+      return res.status(401).json({ error: 'Требуется аутентификация' });
+    }
+    const blogContentAccess = require('../services/blogContentAccessService');
+    const access = await blogContentAccess.resolveViewerAccess(req);
+    if (!blogContentAccess.canCreatePage(access)) {
+      return res.status(403).json({ error: 'Недостаточно прав' });
+    }
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), LISTING_DRAFTS_PAGE_MAX);
+    const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
+    const expiredOnly = req.query.expired === '1' || req.query.expired === 'true';
+    const where = expiredOnly ? `${LISTING_DRAFTS_WHERE} AND expired_at IS NOT NULL` : LISTING_DRAFTS_WHERE;
+    const userId = req.session.userId;
+
+    const [list, counts] = await Promise.all([
+      db.getQuery()(
+        `SELECT id, title, slug, created_at, updated_at, listing_term_days, published_until, expired_at,
+                settings->'listing_media'->'photos'->>0 AS cover
+         FROM admin_pages_simple
+         WHERE ${where}
+         ORDER BY updated_at DESC, id DESC
+         LIMIT $2 OFFSET $3`,
+        [userId, limit, offset]
+      ),
+      db.getQuery()(
+        `SELECT count(*)::int AS total, count(*) FILTER (WHERE expired_at IS NOT NULL)::int AS expired
+         FROM admin_pages_simple
+         WHERE ${LISTING_DRAFTS_WHERE}`,
+        [userId]
+      ),
+    ]);
+    const { total, expired } = counts.rows[0] || { total: 0, expired: 0 };
+    res.json({
+      items: list.rows,
+      total: expiredOnly ? expired : total,
+      counts: { all: total, expired },
+      limit,
+      offset,
+    });
+  } catch (error) {
+    console.error('[pages] listing-drafts:', error);
+    res.status(500).json({ error: 'Ошибка загрузки черновиков' });
+  }
+});
+
+/** Статус фоновой массовой публикации (только владельцу задания). */
+router.get('/listing-drafts/publish-jobs/:id', async (req, res) => {
+  try {
+    if (!req.session?.authenticated || !req.session?.userId) {
+      return res.status(401).json({ error: 'Требуется аутентификация' });
+    }
+    const jobs = require('../services/listingDraftPublishJobService');
+    const job = await jobs.getOwnedJob(req.params.id, req.session.userId);
+    if (!job) return res.status(404).json({ error: 'Задание не найдено' });
+    res.set('Cache-Control', 'no-store');
+    return res.json({ success: true, job });
+  } catch (error) {
+    console.error('[pages] listing-drafts publish job:', error);
+    return res.status(500).json({ error: 'Ошибка получения задания публикации' });
+  }
+});
+
+/** Отмена останавливает следующие пакеты, но не откатывает уже обработанные объявления. */
+router.post('/listing-drafts/publish-jobs/:id/cancel', async (req, res) => {
+  try {
+    if (!req.session?.authenticated || !req.session?.userId) {
+      return res.status(401).json({ error: 'Требуется аутентификация' });
+    }
+    const jobs = require('../services/listingDraftPublishJobService');
+    const job = await jobs.cancelJob(req.params.id, req.session.userId);
+    if (!job) return res.status(404).json({ error: 'Задание не найдено' });
+    return res.json({ success: true, job });
+  } catch (error) {
+    console.error('[pages] listing-drafts cancel job:', error);
+    return res.status(500).json({ error: 'Ошибка отмены публикации' });
+  }
+});
+
+/**
+ * Зафиксировать выбор и запустить фоновую публикацию.
+ * selection_mode=all выбирает весь текущий фильтр на сервере, не передавая тысячи ID.
+ */
+router.post('/listing-drafts/publish', async (req, res) => {
+  try {
+    if (!req.session?.authenticated || !req.session?.userId) {
+      return res.status(401).json({ error: 'Требуется аутентификация' });
+    }
+    const blogContentAccess = require('../services/blogContentAccessService');
+    const access = await blogContentAccess.resolveViewerAccess(req);
+    if (!blogContentAccess.canCreatePage(access)) {
+      return res.status(403).json({ error: 'Недостаточно прав' });
+    }
+    const canPublish = blogContentAccess.canPublishDirectly(access);
+    let termDays;
+    try {
+      termDays = listingTerm.resolveListingTerm(req.body?.listing_term_days, { canSetPermanent: canPublish });
+    } catch (termErr) {
+      return sendListingInputError(res, termErr);
+    }
+    if (termDays === undefined) termDays = listingTerm.DEFAULT_LISTING_TERM_DAYS;
+    const jobs = require('../services/listingDraftPublishJobService');
+    const selectionMode = req.body?.selection_mode === 'all' || req.body?.select_all === true
+      ? 'all'
+      : 'explicit';
+    const job = await jobs.startJob({
+      ownerUserId: req.session.userId,
+      requestedBy: req.session.userId,
+      selectionMode,
+      ids: req.body?.ids,
+      excludedIds: req.body?.excluded_ids,
+      expiredOnly: req.body?.expired === true || req.body?.expired === 1 || req.body?.expired === '1',
+      listingTermDays: termDays,
+    });
+    return res.status(202).json({ success: true, job });
+  } catch (error) {
+    console.error('[pages] listing-drafts publish:', error);
+    const status = errorStatus(error);
+    return res.status(status).json({
+      error: status >= 500 ? 'Ошибка запуска публикации' : error.message,
+    });
+  }
 });
 
 // Создать категорию (global legal docs — platform editor)
@@ -1195,7 +1376,7 @@ router.post('/categories', async (req, res) => {
       console.warn('[pages] Таблица document_categories не существует, пропускаем создание');
       res.json({ name: req.body.name.trim().toLowerCase(), display_name: req.body.name.trim() });
     } else {
-      res.status(500).json({ error: 'Ошибка создания категории: ' + error.message });
+      res.status(500).json({ error: 'Ошибка создания категории' });
     }
   }
 });
@@ -1231,7 +1412,7 @@ router.delete('/categories/:name', async (req, res) => {
       console.warn('[pages] Таблица document_categories не существует, пропускаем удаление');
       res.json({ success: true });
     } else {
-      res.status(500).json({ error: 'Ошибка удаления категории: ' + error.message });
+      res.status(500).json({ error: 'Ошибка удаления категории' });
     }
   }
 });
@@ -1285,74 +1466,49 @@ router.get('/categories', async (req, res) => {
 // ========== КОНЕЦ РОУТОВ ДЛЯ КАТЕГОРИЙ ==========
 
 // Получить одну страницу по id (с проверкой прав доступа)
+/** Роль вошедшего для внутренних документов: из сессии, по токенам кошелька или из users.role */
+async function resolveDocsRole(req) {
+  if (req.session.userAccessLevel) {
+    return req.session.userAccessLevel.level;
+  }
+  if (req.session.address) {
+    const authService = require('../services/auth-service');
+    const userAccessLevel = await authService.getUserAccessLevel(req.session.address);
+    return userAccessLevel.level;
+  }
+  if (req.session.userId) {
+    const roleResult = await db.getQuery()('SELECT role FROM users WHERE id = $1', [
+      req.session.userId,
+    ]);
+    if (roleResult.rows.length > 0) return roleResult.rows[0].role;
+  }
+  return 'user';
+}
+
+/**
+ * Опубликованная внутренняя страница: null — можно, иначе текст отказа.
+ * VIEW_BASIC_DOCS — любой вошедший; VIEW_LEGAL_DOCS — readonly/editor; MANAGE_LEGAL_DOCS — editor.
+ */
+function internalDocPermissionError(role, requiredPermission) {
+  if (!requiredPermission) return null;
+  const { PERMISSIONS, hasPermission } = require('../shared/permissions');
+  if (requiredPermission === PERMISSIONS.VIEW_BASIC_DOCS && !hasPermission(role, PERMISSIONS.VIEW_BASIC_DOCS)) {
+    return 'Доступ запрещен: требуется авторизация';
+  }
+  if (requiredPermission === PERMISSIONS.VIEW_LEGAL_DOCS && !hasPermission(role, PERMISSIONS.VIEW_LEGAL_DOCS)) {
+    return 'Доступ запрещен: требуются права читателя';
+  }
+  if (requiredPermission === PERMISSIONS.MANAGE_LEGAL_DOCS && !hasPermission(role, PERMISSIONS.MANAGE_LEGAL_DOCS)) {
+    return 'Доступ запрещен: требуются права редактора';
+  }
+  return null;
+}
+
 router.get('/:id', async (req, res) => {
   try {
-    // Если пользователь не авторизован, проверяем параметры для автоматической авторизации
+    // Сессия создаётся только штатным входом; telegramId/email в query не авторизуют.
     if (!req.session || !req.session.authenticated) {
-      const telegramId = req.query.telegramId;
-      const email = req.query.email;
-      
-      // Пытаемся автоматически авторизовать пользователя через Telegram/Email
-      if (telegramId || email) {
-        const identityService = require('../services/identity-service');
-        const authService = require('../services/auth-service');
-        
-        let user = null;
-        if (telegramId) {
-          user = await identityService.findUserByIdentity('telegram', telegramId);
-        } else if (email) {
-          user = await identityService.findUserByIdentity('email', email);
-        }
-        
-        if (user) {
-          // Автоматически создаем сессию для пользователя
-          req.session.userId = user.id;
-          req.session.authenticated = true;
-          if (telegramId) {
-            req.session.telegramId = telegramId;
-            req.session.authType = 'telegram';
-          } else if (email) {
-            req.session.email = email;
-            req.session.authType = 'email';
-          }
-          
-          // Проверяем, есть ли у пользователя связанный кошелек
-          const { getLinkedWallet } = require('../services/wallet-service');
-          const linkedWallet = await getLinkedWallet(user.id);
-          
-          if (linkedWallet) {
-            // Если есть кошелек - проверяем токены и определяем роль по балансу
-            try {
-              req.session.address = linkedWallet;
-              const userAccessLevel = await authService.getUserAccessLevel(linkedWallet);
-              req.session.userAccessLevel = userAccessLevel;
-              logger.info(`[pages/:id] Автоматическая авторизация с кошельком: ${telegramId ? 'telegram' : 'email'}, user: ${user.id}, wallet: ${linkedWallet}, role: ${userAccessLevel.level}`);
-            } catch (walletError) {
-              // Если ошибка при проверке токенов, используем роль из БД
-              logger.warn(`[pages/:id] Ошибка проверки токенов для кошелька ${linkedWallet}, используем роль из БД:`, walletError);
-              req.session.userAccessLevel = { 
-                level: user.role || 'user', 
-                tokenCount: 0, 
-                hasAccess: true 
-              };
-            }
-          } else {
-            // Если кошелька нет - используем роль из БД
-            req.session.userAccessLevel = { 
-              level: user.role || 'user', 
-              tokenCount: 0, 
-              hasAccess: true 
-            };
-            logger.info(`[pages/:id] Автоматическая авторизация без кошелька: ${telegramId ? 'telegram' : 'email'}, user: ${user.id}, role: ${user.role || 'user'}`);
-          }
-          
-          await req.session.save();
-        } else {
-          return res.status(401).json({ error: 'Требуется аутентификация' });
-        }
-      } else {
-        return res.status(401).json({ error: 'Требуется аутентификация' });
-      }
+      return res.status(401).json({ error: 'Требуется аутентификация' });
     }
     
     const tableName = `admin_pages_simple`;
@@ -1389,38 +1545,7 @@ router.get('/:id', async (req, res) => {
     }
     
     // Проверяем доступ к странице в зависимости от её видимости
-    // authService уже объявлен выше при автоматической авторизации, используем его
-    let role = 'user';
-    let userAccessLevel = { level: 'user', tokenCount: 0, hasAccess: true };
-    
-    // Используем userAccessLevel из сессии, если он уже установлен (при автоматической авторизации)
-    if (req.session.userAccessLevel) {
-      userAccessLevel = req.session.userAccessLevel;
-      role = userAccessLevel.level;
-    } else if (req.session.address) {
-      // Для пользователей с кошельком проверяем токены
-      const authService = require('../services/auth-service');
-      userAccessLevel = await authService.getUserAccessLevel(req.session.address);
-      role = userAccessLevel.level;
-    } else if (req.session.userId) {
-      // Для Telegram/Email пользователей без кошелька используем роль из БД
-      const roleResult = await db.getQuery()('SELECT role FROM users WHERE id = $1', [
-        req.session.userId,
-      ]);
-      
-      if (roleResult.rows.length > 0) {
-        role = roleResult.rows[0].role;
-        // Преобразуем роль в формат userAccessLevel
-        if (role === 'editor') {
-          userAccessLevel = { level: 'editor', tokenCount: 5999998, hasAccess: true };
-        } else if (role === 'readonly') {
-          userAccessLevel = { level: 'readonly', tokenCount: 100, hasAccess: true };
-        } else {
-          // Для роли 'user' даем доступ к внутренним документам
-          userAccessLevel = { level: 'user', tokenCount: 0, hasAccess: true };
-        }
-      }
-    }
+    const role = await resolveDocsRole(req);
     
     // Публичные страницы доступны всем
     if (page.visibility === 'public' && page.status === 'published') {
@@ -1456,22 +1581,9 @@ router.get('/:id', async (req, res) => {
         return res.status(403).json({ error: 'Доступ запрещен: страница не опубликована' });
       }
       
-      // Если у страницы указан required_permission, проверяем права пользователя
-      if (page.required_permission) {
-        const { PERMISSIONS, hasPermission } = require('../shared/permissions');
-        // Проверяем права доступа пользователя
-        // VIEW_BASIC_DOCS доступно всем аутентифицированным пользователям (user, readonly, editor)
-        // VIEW_LEGAL_DOCS требует readonly или editor
-        // MANAGE_LEGAL_DOCS требует editor
-        if (page.required_permission === PERMISSIONS.VIEW_BASIC_DOCS && !hasPermission(role, PERMISSIONS.VIEW_BASIC_DOCS)) {
-          return res.status(403).json({ error: 'Доступ запрещен: требуется авторизация' });
-        }
-        if (page.required_permission === PERMISSIONS.VIEW_LEGAL_DOCS && !hasPermission(role, PERMISSIONS.VIEW_LEGAL_DOCS)) {
-          return res.status(403).json({ error: 'Доступ запрещен: требуются права читателя' });
-        }
-        if (page.required_permission === PERMISSIONS.MANAGE_LEGAL_DOCS && !hasPermission(role, PERMISSIONS.MANAGE_LEGAL_DOCS)) {
-          return res.status(403).json({ error: 'Доступ запрещен: требуются права редактора' });
-        }
+      const permissionError = internalDocPermissionError(role, page.required_permission);
+      if (permissionError) {
+        return res.status(403).json({ error: permissionError });
       }
       
       // Если required_permission не указан или права проверены, возвращаем страницу
@@ -1511,10 +1623,10 @@ router.post('/:id/approve', async (req, res) => {
     if (page.status !== blogContentAccess.PAGE_STATUSES.PENDING) {
       return res.status(409).json({ error: 'На публикацию можно отправить только материалы со статусом «на проверке»' });
     }
-
     const { rows } = await db.getQuery()(
       `UPDATE admin_pages_simple
-       SET status = $2, updated_at = NOW()
+       SET status = $2, updated_at = NOW(),
+           published_until = ${listingTerm.publishedUntilSql('listing_term_days')}, expired_at = NULL
        WHERE id = $1 AND status = $3
        RETURNING *`,
       [page.id, blogContentAccess.PAGE_STATUSES.PUBLISHED, blogContentAccess.PAGE_STATUSES.PENDING]
@@ -1523,11 +1635,6 @@ router.post('/:id/approve', async (req, res) => {
       return res.status(409).json({ error: 'Статус уже изменился — обновите очередь' });
     }
     const updated = rows[0];
-    try {
-      await ensureSeoForPage(updated);
-    } catch (seoErr) {
-      console.warn('[pages] approve SEO:', seoErr.message);
-    }
     try {
       const blogSubscriptionService = require('../services/blogSubscriptionService');
       blogSubscriptionService.enqueueNotifyForPage(updated.id).catch((e) => {
@@ -1539,7 +1646,7 @@ router.post('/:id/approve', async (req, res) => {
     res.json(updated);
   } catch (error) {
     console.error('[pages] approve:', error);
-    res.status(500).json({ error: error.message || 'Ошибка модерации' });
+    res.status(500).json({ error: 'Ошибка модерации' });
   }
 });
 
@@ -1577,7 +1684,7 @@ router.post('/:id/return', async (req, res) => {
     res.json(rows[0]);
   } catch (error) {
     console.error('[pages] return:', error);
-    res.status(500).json({ error: error.message || 'Ошибка модерации' });
+    res.status(500).json({ error: 'Ошибка модерации' });
   }
 });
 
@@ -1711,13 +1818,46 @@ router.patch('/:id', legalFileUpload, async (req, res) => {
         updateData.status = blogContentAccess.normalizePageStatus(incoming.status, { allowPublished: true });
       }
     } else if ('status' in incoming || submitForReview) {
-      updateData.status = blogContentAccess.resolveAuthorWriteStatus(incoming.status, { submitForReview });
+      updateData.status = blogContentAccess.resolveAuthorWriteStatus(incoming.status, {
+        submitForReview,
+        allowDirectPublish: Boolean(incoming.catalog_section_id),
+      });
     } else if (pageRow?.status === blogContentAccess.PAGE_STATUSES.PUBLISHED) {
       // Любая правка автором снимает с паблика → снова в очередь
       updateData.status = blogContentAccess.PAGE_STATUSES.PENDING;
     }
   }
-  
+
+  let currentSectionId = null;
+  try {
+    currentSectionId = (await require('../services/catalogFiltersService').getPageCatalog(req.params.id))
+      .catalog_section_id;
+  } catch {
+    currentSectionId = null;
+  }
+  const finalSectionId = 'catalog_section_id' in incoming ? incoming.catalog_section_id : currentSectionId;
+  const infoSection = await infoSlides.resolveInfoSection(finalSectionId);
+  if ((infoSection || await infoSlides.resolveInfoSection(currentSectionId))
+    && !blogContentAccess.canPublishDirectly(access)) {
+    return res.status(403).json({ error: INFO_SECTION_EDITORS_ONLY, field: 'catalog_section_id' });
+  }
+
+  if (infoSection) {
+    if (Number(pageRow?.listing_term_days) !== listingTerm.LISTING_TERM_PERMANENT) {
+      updateData.listing_term_days = listingTerm.LISTING_TERM_PERMANENT;
+    }
+  } else if ('listing_term_days' in incoming) {
+    try {
+      const termDays = listingTerm.resolveListingTerm(incoming.listing_term_days, {
+        canSetPermanent: blogContentAccess.canPublishDirectly(access),
+        current: pageRow?.listing_term_days,
+      });
+      if (termDays !== undefined) updateData.listing_term_days = termDays;
+    } catch (termErr) {
+      return sendListingInputError(res, termErr);
+    }
+  }
+
   console.log(`[pages] PATCH /:id (${req.params.id}): получены данные для обновления:`, JSON.stringify(incoming, null, 2));
   console.log(`[pages] PATCH /:id (${req.params.id}): тип req.body:`, typeof req.body);
   console.log(`[pages] PATCH /:id (${req.params.id}): ключи в req.body:`, Object.keys(incoming));
@@ -1740,11 +1880,19 @@ router.patch('/:id', legalFileUpload, async (req, res) => {
     if (FIELDS_TO_EXCLUDE.includes(k)) continue;
     if (k === 'required_permission') continue; // Уже обработано выше
     if (k === 'status') continue; // модерация выше
+    if (k === 'listing_term_days' || k === 'published_until' || k === 'expired_at') continue; // срок — выше и при публикации
+    if (k === 'listing_price') {
+      updateData.listing_price = listingPriceUtil.normalizeListingPrice(v);
+      continue;
+    }
     if (k === 'submit_for_review' || k === 'submitForReview') continue;
-    if (k === 'feed_filter_ids' || k === 'seoHtml' || k === 'catalog_terms' || k === 'catalog_term_ids'
+    if (k === 'feed_filter_ids' || k === 'catalog_terms' || k === 'catalog_term_ids'
       || k === 'catalog_category' || k === 'catalog_condition' || k === 'catalog_country'
-      || k === 'catalog_region' || k === 'catalog_city'
       || k === 'catalog_section_id' || k === 'catalog_attrs' || k === 'catalog_section') continue;
+    if (!PATCH_WRITABLE_FIELDS.has(k)) {
+      console.warn(`[pages] PATCH /:id (${req.params.id}): поле «${k}» не меняется через API — пропущено`);
+      continue;
+    }
     // Обрабатываем show_in_blog как boolean
     if (k === 'show_in_blog') {
       updateData[k] = v === true || v === 'true' || v === 1 || v === '1';
@@ -1803,21 +1951,22 @@ router.patch('/:id', legalFileUpload, async (req, res) => {
     }
     // Обрабатываем JSON поля (seo, settings) - могут прийти как строка из FormData
     else if (k === 'seo' || k === 'settings') {
+      let parsed = v;
       if (typeof v === 'string') {
         try {
-          // Если это строка JSON, пытаемся распарсить
-          const parsed = JSON.parse(v);
-          updateData[k] = parsed;
+          parsed = JSON.parse(v);
         } catch (e) {
-          // Если не JSON, сохраняем как строку или null
           updateData[k] = v && v.trim() ? v : null;
+          continue;
         }
-      } else if (typeof v === 'object' && v !== null) {
-        // Если это уже объект, сериализуем в JSON
-        updateData[k] = v;
-      } else {
-        updateData[k] = v || null;
       }
+      if (k === 'settings' && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        if (!('listing_price' in incoming) && Object.prototype.hasOwnProperty.call(parsed, 'listing_price')) {
+          updateData.listing_price = listingPriceUtil.normalizeListingPrice(parsed.listing_price);
+        }
+        parsed = listingPriceUtil.stripListingPriceFromSettings(parsed);
+      }
+      updateData[k] = parsed && typeof parsed === 'object' ? parsed : (parsed || null);
     }
     // Остальные поля
     else {
@@ -1833,6 +1982,29 @@ router.patch('/:id', legalFileUpload, async (req, res) => {
     updateData.file_path = path.join('/uploads', 'legal', path.basename(req.file.path));
     updateData.size_bytes = req.file.size;
   }
+
+  if (infoSection && updateData.settings && typeof updateData.settings === 'object') {
+    try {
+      const info = await infoSlides.applyInfoSlides(updateData.settings);
+      Object.assign(updateData, {
+        settings: info.settings, content: info.content, format: 'html', mime_type: 'text/html',
+      });
+    } catch (slidesErr) {
+      return sendListingInputError(res, slidesErr);
+    }
+  }
+
+  // Проверка только при сохранении формы (в теле есть каталог); смена одного статуса не блокируется.
+  if ('catalog_section_id' in incoming || 'catalog_attrs' in incoming) {
+    const finalStatus = updateData.status ?? pageRow?.status;
+    const finalVisibility = updateData.visibility ?? pageRow?.visibility;
+    const finalInBlog = 'show_in_blog' in updateData ? updateData.show_in_blog : pageRow?.show_in_blog === true;
+    if (finalVisibility === 'public' && finalInBlog && LISTING_CHECK_STATUSES.includes(finalStatus)) {
+      const missing = await listingCatalogMissingFromBody(incoming, updateData.settings ?? pageRow?.settings);
+      if (missing.length) return sendListingCatalogMissing(res, missing);
+    }
+  }
+
   const entries = Object.entries(updateData);
   if (!entries.length) return res.status(400).json({ error: 'No fields to update' });
 
@@ -1895,9 +2067,10 @@ router.patch('/:id', legalFileUpload, async (req, res) => {
       errorMessage = 'Отсутствует обязательное поле: ' + (dbError.column || 'неизвестно');
     } else if (dbError.code === '42703') { // PostgreSQL undefined column
       statusCode = 400; // Bad Request
-      errorMessage = 'Неверное поле в запросе: ' + (dbError.message || 'неизвестно');
-    } else if (dbError.message) {
-      errorMessage = dbError.message;
+      errorMessage = 'Неверное поле в запросе';
+    } else if (errorStatus(dbError) < 500) {
+      statusCode = errorStatus(dbError);
+      errorMessage = publicErrorMessage(dbError, errorMessage, statusCode);
     }
     
     return res.status(statusCode).json({
@@ -1913,6 +2086,12 @@ router.patch('/:id', legalFileUpload, async (req, res) => {
   }
   
   const updated = rows[0];
+
+  const termChanged = 'listing_term_days' in updateData
+    && Number(updateData.listing_term_days) !== Number(pageRow?.listing_term_days);
+  if (updated.status === 'published' && (pageRow?.status !== 'published' || termChanged)) {
+    Object.assign(updated, await listingTerm.startListingTerm(updated.id));
+  }
   
   console.log(`[pages] PATCH /:id (${req.params.id}): страница успешно обновлена:`, {
     id: updated.id,
@@ -1932,7 +2111,6 @@ router.patch('/:id', legalFileUpload, async (req, res) => {
   ) {
     try {
       await saveSlugAlias(updated.id, previousSlug);
-      await removePreRenderHtmlForSlug(previousSlug);
       // Удаляем alias нового slug у этой же страницы, если он был
       await db.getQuery()(
         `DELETE FROM admin_page_slug_aliases WHERE page_id = $1 AND slug = $2`,
@@ -1951,9 +2129,6 @@ router.patch('/:id', legalFileUpload, async (req, res) => {
 
   // Индексация выполняется ТОЛЬКО вручную через кнопку "Индекс" (POST /:id/reindex)
   // Автоматическая индексация при обновлении отключена
-
-  // Pre-render SEO HTML синхронно до ответа Publish (или cleanup)
-  const seo = await ensureSeoForPage(updated);
 
   let feed_filter_ids;
   let feed_filter_error;
@@ -1986,12 +2161,11 @@ router.patch('/:id', legalFileUpload, async (req, res) => {
   let catalogMeta = { catalog_section_id: null, catalog_attrs: [] };
   let catalog_terms_error;
   const body = req.body || {};
-  if (
-    Object.prototype.hasOwnProperty.call(body, 'catalog_section_id')
+  const catalogTouched = Object.prototype.hasOwnProperty.call(body, 'catalog_section_id')
     || Object.prototype.hasOwnProperty.call(body, 'catalog_attrs')
     || Object.prototype.hasOwnProperty.call(body, 'catalog_terms')
-    || Object.prototype.hasOwnProperty.call(body, 'catalog_term_ids')
-  ) {
+    || Object.prototype.hasOwnProperty.call(body, 'catalog_term_ids');
+  if (catalogTouched) {
     try {
       const catalogFilters = require('../services/catalogFiltersService');
       let attrs = body.catalog_attrs;
@@ -2018,7 +2192,6 @@ router.patch('/:id', legalFileUpload, async (req, res) => {
 
   const updateResponse = {
     ...updated,
-    seoHtml: seo,
     feed_filter_ids,
     catalog_section_id: catalogMeta.catalog_section_id,
     catalog_section: catalogMeta.catalog_section || null,
@@ -2069,8 +2242,9 @@ router.patch('/:id', legalFileUpload, async (req, res) => {
     } else if (error.code === '23505') { // PostgreSQL unique violation
       statusCode = 409; // Conflict
       errorMessage = 'Страница с такими данными уже существует';
-    } else if (error.message) {
-      errorMessage = error.message;
+    } else if (errorStatus(error) < 500) {
+      statusCode = errorStatus(error);
+      errorMessage = publicErrorMessage(error, errorMessage, statusCode);
     }
     
     res.status(statusCode).json({
@@ -2094,74 +2268,23 @@ router.delete('/:id', async (req, res) => {
   );
   if (!existsRes.rows[0].exists) return res.status(404).json({ error: 'Page table not found' });
   
-  // Сначала получаем информацию о странице перед удалением
-  const pageResult = await db.getQuery()(
-    `SELECT * FROM ${tableName} WHERE id = $1`, 
-    [pageId]
+  const pageDeleteService = require('../services/pageDeleteService');
+  const result = await pageDeleteService.deletePageFully(pageId);
+  if (!result.ok) {
+    if (result.reason === 'not_found') return res.status(404).json({ error: 'Page not found' });
+    return res.status(500).json({ error: 'Delete failed', detail: result });
+  }
+  console.log(
+    `[pages] deletePageFully id=${pageId} media=${result.media?.mediaDeleted || 0} ` +
+    `rag=${result.ragRemoved}`
   );
-  if (!pageResult.rows.length) return res.status(404).json({ error: 'Page not found' });
-  const pageToDelete = pageResult.rows[0];
-  
-  // Находим все медиа-файлы, связанные с этой страницей
-  try {
-    const mediaResult = await db.getQuery()(
-      `SELECT id FROM content_media WHERE page_id = $1`,
-      [pageId]
-    );
-    
-    const deletedMediaCount = mediaResult.rows.length;
-    console.log(`[pages] Найдено ${deletedMediaCount} медиа-файлов, связанных со страницей ${pageId}`);
-    
-    const contentMediaStore = require('../services/contentMediaStore');
-    for (const media of mediaResult.rows) {
-      await contentMediaStore.deleteMediaById(media.id);
-    }
-    
-    if (deletedMediaCount > 0) {
-      console.log(`[pages] Обработано ${deletedMediaCount} медиа-файлов при удалении страницы ${pageId}`);
-    }
-  } catch (mediaError) {
-    console.error('[pages] Ошибка при удалении медиа-файлов:', mediaError);
-    // Продолжаем удаление страницы даже если произошла ошибка с медиа-файлами
-  }
-  
-  // Удаляем страницу
-  const { rows } = await db.getQuery()(
-    `DELETE FROM ${tableName} WHERE id = $1 RETURNING *`, 
-    [pageId]
-  );
-  if (!rows.length) return res.status(404).json({ error: 'Page not found' });
-  const deleted = rows[0];
-
-  if (deleted?.slug) {
-    try {
-      removeHtmlForSlug(String(deleted.slug).trim());
-    } catch (e) {
-      console.warn('[pages] DELETE: не удалось удалить SEO HTML:', e.message);
-    }
-  }
-  
-  // Удаляем из векторного поиска
-  try {
-    if (deleted && deleted.format === 'html') {
-      // Удаляем документ и все его чанки
-      const rowIdsToDelete = [String(deleted.id)]; // Основной документ
-      // Удаляем возможные чанки (до 100 чанков на документ)
-      for (let i = 0; i < 100; i++) {
-        rowIdsToDelete.push(`${deleted.id}_chunk_${i}`);
-      }
-      await ragPgvectorService.removeDocument(deleted.id);
-      console.log(`[pages] Удалены документ ${deleted.id} и чанки из rag_chunks`);
-    }
-  } catch (e) {
-    console.error('[pages] vector remove error:', e.message);
-  }
-  
-  res.json(deleted);
+  res.json(result.page);
 });
 
 // Публичные маршруты для просмотра страниц (доступны всем пользователям)
 // Получить все опубликованные страницы
+const PUBLIC_ALL_LIMIT = 500;
+
 router.get('/public/all', async (req, res) => {
   try {
     const tableName = `admin_pages_simple`;
@@ -2175,9 +2298,12 @@ router.get('/public/all', async (req, res) => {
       return res.json([]);
     }
     
-    // Поддержка фильтрации по категории и родителю
+    // Поддержка фильтрации по категории и родителю.
+    // Только документы (без статей блога, как /public/structure) и жёсткий лимит:
+    // статей блога сотни тысяч — полная выборка роняет Node по памяти.
     const { category, parent_id, search } = req.query;
-    let whereClause = `WHERE visibility = 'public' AND status = 'published'`;
+    let whereClause = `WHERE visibility = 'public' AND status = 'published'
+      AND (show_in_blog IS NULL OR show_in_blog = FALSE)`;
     const params = [];
     let paramIndex = 1;
     
@@ -2208,12 +2334,14 @@ router.get('/public/all', async (req, res) => {
     
     // Сортировка: сначала по категории, затем по order_index, затем по created_at
     const { rows } = await db.getQuery()(`
-      SELECT * FROM ${tableName} 
+      SELECT id, title, summary, category, parent_id, order_index, slug, created_at
+      FROM ${tableName} 
       ${whereClause}
       ORDER BY 
         COALESCE(category, '') ASC,
         COALESCE(order_index, 0) ASC,
         created_at DESC
+      LIMIT ${PUBLIC_ALL_LIMIT}
     `, params);
     
     console.log(`[pages] GET /public/all: найдено ${rows.length} публичных документов`);
@@ -2234,6 +2362,29 @@ router.get('/public/all', async (req, res) => {
 // Получить все страницы блога (только с show_in_blog = true)
 router.get('/blog/all', async (req, res) => {
   try {
+    const paging = parseFeedPaging(req.query);
+    const compute = paging ? () => computeBlogFeedPage(req, paging) : () => computeBlogAll(req);
+    // Полная выборка без limit — не в ключ пагинированной ленты
+    if (!paging || BLOG_ALL_CACHE_TTL_MS <= 0) {
+      return res.json(await compute());
+    }
+    const key = feedCache.canonicalFeedPageKey(req);
+    const body = await feedCache.getCachedJson(
+      feedCache.NS.FEED_PAGE,
+      key,
+      async () => JSON.stringify(await compute())
+    );
+    res.type('application/json').send(body);
+  } catch (error) {
+    console.error('Ошибка получения страниц блога:', error);
+    const status = errorStatus(error);
+    res.status(status).json({
+      error: publicErrorMessage(error, 'Ошибка получения страниц блога', status),
+    });
+  }
+});
+
+async function computeBlogAll(req) {
     const tableName = `admin_pages_simple`;
 
     // Проверяем, есть ли таблица
@@ -2242,31 +2393,19 @@ router.get('/blog/all', async (req, res) => {
     );
 
     if (!existsRes.rows[0].exists) {
-      return res.json([]);
+      return [];
     }
 
     await ensurePageOwnerColumns();
     // Поддержка фильтрации по CMS-категории документа, поиску, sort-фильтру ленты и связанным фасетам каталога.
-    // for_seo=1 — полный список для prerender/sitemap, без подборки default-фильтра.
     const {
       category: cmsCategory,
       search,
       filter: filterSlug,
-      for_seo: forSeoRaw,
       owner: ownerRaw,
     } = req.query;
     const catalogSection = req.query.section || req.query.group || null;
-    const reservedFacetKeys = new Set([
-      'category', 'search', 'filter', 'for_seo', 'section', 'group',
-      'page', 'q', 'sort', 'only_used', 'scope', 'catalog_category',
-      'condition', 'country', 'region', 'city', 'owner',
-    ]);
-    const catalogAttrFacets = {};
-    for (const [k, v] of Object.entries(req.query || {})) {
-      if (reservedFacetKeys.has(k)) continue;
-      if (typeof v === 'string' && v.trim()) catalogAttrFacets[k] = v.trim();
-    }
-    const forSeo = forSeoRaw === '1' || forSeoRaw === 'true';
+    const catalogAttrFacets = blogCatalogAttrFacets(req.query);
     let whereClause = `WHERE visibility = 'public' AND status = 'published' AND show_in_blog = TRUE`;
     const params = [];
     let paramIndex = 1;
@@ -2293,17 +2432,345 @@ router.get('/blog/all', async (req, res) => {
       paramIndex++;
     }
     
-    // Базовый порядок; финальная сортировка — после engagement + pins
+    // Базовый порядок; финальная сортировка — после engagement + pins.
+    // Без limit — только последние BLOG_ALL_MAX_ROWS: полная выборка сотен тысяч карточек роняет процесс по памяти.
+    params.push(BLOG_ALL_MAX_ROWS);
     const { rows } = await db.getQuery()(`
       SELECT * FROM ${tableName} 
       ${whereClause}
       ORDER BY 
         created_at DESC,
         COALESCE(order_index, 0) ASC
+      LIMIT $${paramIndex}
     `, params);
     
     console.log(`[pages] GET /blog/all: найдено ${rows.length} страниц блога`);
-    
+
+    const withCatalogTags = await buildBlogListItems(rows, tableName);
+
+    let facetFiltered = withCatalogTags;
+    try {
+      const catalogFilters = require('../services/catalogFiltersService');
+      const catalogFacets = { section: catalogSection, ...catalogAttrFacets };
+      if (Object.values(catalogFacets).some(Boolean)) {
+        const allowed = await catalogFilters.filterPageIdsByFacets(catalogFacets);
+        if (allowed) {
+          facetFiltered = withCatalogTags.filter((p) => allowed.has(p.id));
+        }
+      }
+    } catch (facetErr) {
+      console.warn('[pages] GET /blog/all: catalog facet fallback:', facetErr.message);
+    }
+
+    let sorted = facetFiltered;
+    try {
+      const blogFeedService = require('../services/blogFeedService');
+      const pinnedMap = await blogFeedService.getPinnedMap();
+      const activeFilter = await blogFeedService.getFilterBySlug(
+        typeof filterSlug === 'string' ? filterSlug : null
+      );
+      const curatedIds = activeFilter?.id
+        ? await blogFeedService.getFilterPageIds(activeFilter.id)
+        : null;
+      // Важно: ограничение curated-фильтра идёт поверх уже отфильтрованных фасетов каталога
+      const restricted = blogFeedService.applyFilterPageRestriction(facetFiltered, curatedIds);
+      sorted = blogFeedService.sortFeedPages(restricted, {
+        sortBy: activeFilter?.sort_by || 'new',
+        pinnedMap,
+      }).map((page) => ({
+        ...page,
+        is_pinned: pinnedMap.has(page.id),
+        pin_position: pinnedMap.has(page.id) ? pinnedMap.get(page.id) : null,
+      }));
+    } catch (sortErr) {
+      console.warn('[pages] GET /blog/all: feed sort fallback:', sortErr.message);
+      sorted = facetFiltered;
+    }
+
+    const isGuest = !req.session?.authenticated;
+    if (isGuest) {
+      try {
+        const blogFeedService = require('../services/blogFeedService');
+        const guestLimit = await blogFeedService.getGuestLimit();
+        if (guestLimit != null && guestLimit >= 0) {
+          sorted = sorted.slice(0, guestLimit);
+        }
+      } catch (limitErr) {
+        console.warn('[pages] GET /blog/all: guest_limit fallback:', limitErr.message);
+      }
+    }
+
+    return sorted;
+}
+
+const BLOG_FEED_RESERVED_KEYS = new Set([
+  'category', 'search', 'filter', 'section', 'group',
+  'page', 'q', 'sort', 'only_used', 'scope', 'catalog_category',
+  'condition', 'country', 'region', 'city', 'owner', 'limit', 'offset', 'cursor',
+]);
+const BLOG_FEED_MAX_LIMIT = 60;
+/** /blog/all без limit (настройки ленты): потолок строк. */
+const BLOG_ALL_MAX_ROWS = 1000;
+
+/** Динамические фасеты каталога из query (Тип, Состояние и т.п.). */
+function blogCatalogAttrFacets(query = {}) {
+  const out = {};
+  for (const [k, v] of Object.entries(query || {})) {
+    if (BLOG_FEED_RESERVED_KEYS.has(k)) continue;
+    if (typeof v === 'string' && v.trim()) out[k] = v.trim();
+  }
+  return out;
+}
+
+/** С какого фасета начинать отбор: более узкий ключ — меньше строк до проверок остальных. */
+// Узкий бренд/тип раньше остальных: иначе CTE стартует с широкого поля (сотни тысяч строк) и EXISTS душит (cold ~30с).
+const BLOG_FEED_FACET_START_RANK = {
+  'Бренд': 0,
+  'Тип': 1,
+  'Состояние': 4,
+  'Наличие': 5,
+  'Сделка': 6,
+  'Местоположение': 7,
+};
+
+/**
+ * Плоские фасеты ленты — id объявлений с индекса атрибутов, материализованные до сортировки ленты.
+ * Иначе при ORDER BY created_at LIMIT планировщик идёт по всей ленте раздела и проверяет каждый ряд:
+ * на узком фильтре это секунды и для API, и для HTML бота.
+ * Старт — с более узкого ключа (бренд, тип), остальные — точечно по первичному ключу атрибутов.
+ * @returns {{ withSql: string, joinSql: string }}
+ */
+function blogFeedFacetClause(catalogFilters, attrFacets, params) {
+  const plain = [];
+  for (const [rawKey, raw] of Object.entries(attrFacets || {})) {
+    const key = rawKey.slice(0, 120);
+    const values = catalogFilters.facetValues(raw);
+    if (!values.length) continue;
+    plain.push({ key, values });
+  }
+  if (!plain.length) return { withSql: '', joinSql: '' };
+  plain.sort((a, b) => {
+    const ra = BLOG_FEED_FACET_START_RANK[a.key] ?? 8;
+    const rb = BLOG_FEED_FACET_START_RANK[b.key] ?? 8;
+    return ra - rb || a.key.localeCompare(b.key, 'ru');
+  });
+  const [first, ...rest] = plain;
+  params.push(first.key, first.values);
+  // DISTINCT: страховка — JOIN по полям не должен удваивать карточку и счётчик.
+  let sql = `SELECT DISTINCT a.page_id FROM page_catalog_attrs a WHERE a.attr_key = $${params.length - 1} AND a.attr_value = ANY($${params.length}::text[])`;
+  for (const facet of rest) {
+    params.push(facet.key, facet.values);
+    const keyParam = params.length - 1;
+    const valuesParam = params.length;
+    sql += ` AND EXISTS (SELECT 1 FROM page_catalog_attrs b WHERE b.page_id = a.page_id AND b.attr_key = $${keyParam} AND b.attr_value = ANY($${valuesParam}::text[]))`;
+  }
+  return {
+    withSql: `WITH facet_ids AS MATERIALIZED (${sql}) `,
+    joinSql: 'JOIN facet_ids ON facet_ids.page_id = p.id',
+  };
+}
+
+/** Новый клиент передаёт cursor=start; offset остаётся для совместимости со старыми клиентами. */
+function parseFeedPaging(query = {}) {
+  if (query.limit == null || query.limit === '') return null;
+  const limit = Math.min(Math.max(parseInt(query.limit, 10) || 0, 1), BLOG_FEED_MAX_LIMIT);
+  const cursorMode = Object.prototype.hasOwnProperty.call(query, 'cursor');
+  const cursor = cursorMode ? decodeBlogFeedCursor(query.cursor) : null;
+  const offset = cursorMode
+    ? (cursor?.n || 0)
+    : Math.max(parseInt(query.offset, 10) || 0, 0);
+  return { limit, offset, cursorMode, cursor };
+}
+
+/**
+ * Порция ленты: фильтры, подборка, закрепы и сортировка — в SQL; полные строки только для порции.
+ * Порядок совпадает с sortFeedPages (закреплённые → метрика/дата → order_index), id — для стабильных порций.
+ * @returns {Promise<{items:object[], total:number, offset:number, limit:number, has_more:boolean}>}
+ */
+async function computeBlogFeedPage(req, { limit, offset, cursorMode = false, cursor = null }) {
+  const tableName = 'admin_pages_simple';
+  const empty = { items: [], total: 0, offset, limit, has_more: false, next_cursor: null };
+  const existsRes = await db.getQuery()(`SELECT to_regclass($1) as exists`, [tableName]);
+  if (!existsRes.rows[0].exists) return empty;
+
+  await ensurePageOwnerColumns();
+  const blogFeedService = require('../services/blogFeedService');
+  const catalogFilters = require('../services/catalogFiltersService');
+  const { category: cmsCategory, search, filter: filterSlug, owner: ownerRaw } = req.query;
+  const catalogSection = req.query.section || req.query.group || null;
+  const attrFacets = blogCatalogAttrFacets(req.query);
+
+  const params = [];
+  const where = [`p.visibility = 'public'`, `p.status = 'published'`, `p.show_in_blog = TRUE`];
+  const ownerUserId = Number(ownerRaw);
+  if (Number.isInteger(ownerUserId) && ownerUserId > 0) {
+    params.push(ownerUserId);
+    where.push(`p.owner_user_id = $${params.length}`);
+  }
+  const hasCatalogFacets = Boolean(catalogSection || Object.keys(attrFacets).length);
+  if (cmsCategory && !hasCatalogFacets) {
+    params.push(cmsCategory);
+    where.push(`p.category = $${params.length}`);
+  }
+  if (search) {
+    params.push(`%${search}%`);
+    where.push(`(p.title ILIKE $${params.length} OR p.summary ILIKE $${params.length})`);
+  }
+  if (catalogSection) {
+    const section = await catalogFilters.getSectionByIdOrSlug(catalogSection);
+    if (section?.id) {
+      params.push(section.id);
+      where.push(`p.catalog_section_id = $${params.length}`);
+    }
+  } else {
+    where.push(notInfoSectionSql());
+  }
+  const facet = blogFeedFacetClause(catalogFilters, attrFacets, params);
+  const facetWith = facet.withSql;
+  const facetJoin = facet.joinSql;
+
+  const activeFilter = await blogFeedService.getFilterBySlug(
+    typeof filterSlug === 'string' ? filterSlug : null
+  );
+  const curatedIds = activeFilter?.id ? await blogFeedService.getFilterPageIds(activeFilter.id) : null;
+  if (curatedIds && curatedIds.length) {
+    params.push(curatedIds);
+    where.push(`p.id = ANY($${params.length}::int[])`);
+  }
+
+  const whereSql = where.join(' AND ');
+  let guestLimit = null;
+  if (!req.session?.authenticated) {
+    const gl = await blogFeedService.getGuestLimit();
+    if (gl != null && gl >= 0) {
+      guestLimit = gl;
+      limit = Math.max(Math.min(limit, gl - offset), 0);
+    }
+  }
+  // Счёт и порция — параллельно. Узкий фильтр сначала пересекает атрибуты, а не ленту по дате.
+  const countSql = `${facetWith}SELECT count(*)::int AS n FROM ${tableName} p ${facetJoin} WHERE ${whereSql}`;
+  const countRows = () => db.getQuery()(countSql, params).then((res) => res.rows[0]?.n || 0);
+  const countKey = feedCache.canonicalFeedCountKey(countSql, params);
+  const countPromise = (BLOG_ALL_CACHE_TTL_MS > 0
+    ? feedCache.getCachedJson(feedCache.NS.FEED_COUNT, countKey, async () => JSON.stringify(await countRows()))
+      .then((raw) => Number(JSON.parse(raw)) || 0)
+    : countRows()
+  ).then((n) => (guestLimit != null ? Math.min(n, guestLimit) : n));
+  countPromise.catch(() => {});
+  if (!limit) return { ...empty, total: await countPromise };
+
+  // Лента «Лизинг» (?sort=oldest): с ранних, без закреплённых наверху — отличается от раздела каталога
+  const oldestFirst = req.query.sort === 'oldest';
+  const pinnedMap = oldestFirst ? new Map() : await blogFeedService.getPinnedMap();
+  const pinnedIds = [...pinnedMap.entries()]
+    .sort((a, b) => (a[1] ?? 0) - (b[1] ?? 0))
+    .map(([id]) => Number(id));
+  const sortBy = activeFilter?.sort_by || 'new';
+  const metricSql = {
+    views: `COALESCE(p.views_count, 0)`,
+    likes: `(SELECT count(*) FROM blog_reactions r WHERE r.page_id = p.id AND r.type IN ('heart', 'like'))`,
+    comments: `(SELECT count(*) FROM blog_comments c WHERE c.page_id = p.id AND c.is_hidden = FALSE)`,
+  };
+  metricSql.popular = `(${metricSql.views} + ${metricSql.likes} + ${metricSql.comments})`;
+  const activeMetricSql = oldestFirst ? null : (metricSql[sortBy] || null);
+  // _fresh_v1: сортировка по listing_fresh_at; старые курсоры сбрасываются (400 → клиент с начала)
+  const sortSignature = oldestFirst ? 'oldest_fresh_v1' : `${sortBy}_fresh_v1`;
+  if (cursor && cursor.s !== sortSignature) {
+    const error = new Error('Указатель страницы относится к другой сортировке');
+    error.status = 400;
+    error.expose = true;
+    throw error;
+  }
+
+  const restOrder = oldestFirst
+    ? [`${BLOG_FEED_FRESH_AT_SQL} ASC`, 'COALESCE(p.order_index, 0) ASC', 'p.id ASC']
+    : [
+      ...(activeMetricSql ? [`${activeMetricSql} DESC`] : []),
+      `${BLOG_FEED_FRESH_AT_SQL} DESC`,
+      '-COALESCE(p.order_index, 0) DESC',
+      'p.id DESC',
+    ];
+  const iPinned = params.length + 1;
+  // Закреплённые — отдельным запросом: array_position в ORDER BY не даёт индекс по дате свежести
+  let pinnedMatched = [];
+  if (pinnedIds.length) {
+    const { rows: pinRows } = await db.getQuery()(
+      `${facetWith}SELECT p.id FROM ${tableName} p ${facetJoin} WHERE ${whereSql} AND p.id = ANY($${iPinned}::int[])`,
+      [...params, pinnedIds]
+    );
+    const matched = new Set(pinRows.map((r) => r.id));
+    pinnedMatched = [...new Set(pinnedIds)].filter((id) => matched.has(id));
+  }
+  const pinnedOffset = cursorMode ? (cursor?.p || 0) : offset;
+  const ids = pinnedMatched.slice(pinnedOffset, pinnedOffset + limit);
+  const consumedPinned = Math.min(pinnedOffset + ids.length, pinnedMatched.length);
+  const restLimit = limit - ids.length;
+  let lastRestRow = null;
+  if (restLimit > 0) {
+    const restParams = [...params, pinnedIds];
+    let keysetSql = '';
+    if (cursorMode && cursor?.k) {
+      keysetSql = ` AND ${buildBlogFeedKeyset({
+        key: cursor.k,
+        metricSql: activeMetricSql,
+        oldestFirst,
+        params: restParams,
+      })}`;
+    }
+    restParams.push(restLimit);
+    const limitPlaceholder = `$${restParams.length}`;
+    const offsetSql = cursorMode ? '' : ` OFFSET $${restParams.length + 1}`;
+    if (!cursorMode) restParams.push(Math.max(0, offset - pinnedMatched.length));
+    const { rows: restRows } = await db.getQuery()(
+      `${facetWith}SELECT p.id,
+              to_char(${BLOG_FEED_FRESH_AT_SQL}, 'YYYY-MM-DD"T"HH24:MI:SS.US') AS sort_created_at,
+              COALESCE(p.order_index, 0)::int AS sort_order,
+              ${activeMetricSql ? `${activeMetricSql}::bigint` : 'NULL::bigint'} AS sort_metric
+       FROM ${tableName} p
+       ${facetJoin}
+       WHERE ${whereSql} AND NOT (p.id = ANY($${iPinned}::int[]))${keysetSql}
+       ORDER BY ${restOrder.join(', ')}
+       LIMIT ${limitPlaceholder}${offsetSql}`,
+      restParams
+    );
+    ids.push(...restRows.map((r) => r.id));
+    lastRestRow = restRows[restRows.length - 1] || null;
+  }
+  const total = await countPromise;
+  if (offset >= total) return { ...empty, total };
+  if (ids.length > total - offset) ids.length = Math.max(total - offset, 0);
+  if (!ids.length) return { ...empty, total };
+
+  const { rows } = await db.getQuery()(`SELECT * FROM ${tableName} WHERE id = ANY($1::int[])`, [ids]);
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const ordered = ids.map((id) => byId.get(id)).filter(Boolean);
+  const items = (await buildBlogListItems(ordered, tableName)).map((page) => ({
+    ...page,
+    is_pinned: pinnedMap.has(page.id),
+    pin_position: pinnedMap.has(page.id) ? pinnedMap.get(page.id) : null,
+  }));
+
+  const hasMore = offset + items.length < total;
+  const nextCursor = cursorMode && hasMore
+    ? encodeBlogFeedCursor({
+      s: sortSignature,
+      p: consumedPinned,
+      n: offset + items.length,
+      k: lastRestRow ? rowToBlogFeedKey(lastRestRow, activeMetricSql) : (cursor?.k || null),
+    })
+    : null;
+  return {
+    items,
+    total,
+    offset,
+    limit,
+    has_more: hasMore,
+    next_cursor: nextCursor,
+  };
+}
+
+/** Строки admin_pages_simple → элементы ленты: расшифровка, slug, обложка, реакции, превью комментариев, теги каталога. */
+async function buildBlogListItems(rows, tableName) {
     // Обрабатываем результаты: генерируем slug + расшифровываем title/summary для SEO и UI
     const processedRows = await Promise.all(rows.map(async (row) => {
       try {
@@ -2356,79 +2823,39 @@ router.get('/blog/all', async (req, res) => {
       console.warn('[pages] GET /blog/all: catalog tags fallback:', tagsErr.message);
     }
 
-    let facetFiltered = withCatalogTags;
-    try {
-      const catalogFilters = require('../services/catalogFiltersService');
-      const catalogFacets = { section: catalogSection, ...catalogAttrFacets };
-      if (Object.values(catalogFacets).some(Boolean)) {
-        const allowed = await catalogFilters.filterPageIdsByFacets(catalogFacets);
-        if (allowed) {
-          facetFiltered = withCatalogTags.filter((p) => allowed.has(p.id));
-        }
-      }
-    } catch (facetErr) {
-      console.warn('[pages] GET /blog/all: catalog facet fallback:', facetErr.message);
-    }
+    return withCatalogTags;
+}
 
-    let sorted = facetFiltered;
-    try {
-      const blogFeedService = require('../services/blogFeedService');
-      const pinnedMap = await blogFeedService.getPinnedMap();
-      if (forSeo) {
-        sorted = blogFeedService.sortFeedPages(facetFiltered, {
-          sortBy: 'new',
-          pinnedMap,
-        }).map((page) => ({
-          ...page,
-          is_pinned: pinnedMap.has(page.id),
-          pin_position: pinnedMap.has(page.id) ? pinnedMap.get(page.id) : null,
-        }));
-      } else {
-        const activeFilter = await blogFeedService.getFilterBySlug(
-          typeof filterSlug === 'string' ? filterSlug : null
-        );
-        const curatedIds = activeFilter?.id
-          ? await blogFeedService.getFilterPageIds(activeFilter.id)
-          : null;
-        // Важно: ограничение curated-фильтра идёт поверх уже отфильтрованных фасетов каталога
-        const restricted = blogFeedService.applyFilterPageRestriction(facetFiltered, curatedIds);
-        sorted = blogFeedService.sortFeedPages(restricted, {
-          sortBy: activeFilter?.sort_by || 'new',
-          pinnedMap,
-        }).map((page) => ({
-          ...page,
-          is_pinned: pinnedMap.has(page.id),
-          pin_position: pinnedMap.has(page.id) ? pinnedMap.get(page.id) : null,
-        }));
-      }
-    } catch (sortErr) {
-      console.warn('[pages] GET /blog/all: feed sort fallback:', sortErr.message);
-      sorted = facetFiltered;
-    }
-
-    const isGuest = !req.session?.authenticated;
-    if (isGuest && !forSeo) {
-      try {
-        const blogFeedService = require('../services/blogFeedService');
-        const guestLimit = await blogFeedService.getGuestLimit();
-        if (guestLimit != null && guestLimit >= 0) {
-          sorted = sorted.slice(0, guestLimit);
-        }
-      } catch (limitErr) {
-        console.warn('[pages] GET /blog/all: guest_limit fallback:', limitErr.message);
-      }
-    }
-
-    res.json(sorted);
+/** Хвост карусели объявлений: слайды about-карточек с settings.listing_carousel_tail. */
+router.get('/blog/listing-carousel-tail', async (req, res) => {
+  try {
+    const slides = await infoSlides.listListingCarouselTailSlides(decryptPageRow);
+    res.json({ slides });
   } catch (error) {
-    console.error('Ошибка получения страниц блога:', error);
-    res.status(500).json({
-      error: error.message || 'Ошибка получения страниц блога',
-    });
+    console.error('[pages] GET /blog/listing-carousel-tail:', error);
+    res.status(500).json({ slides: [] });
   }
 });
 
-// Получить страницу блога по slug
+// Похожая техника (тот же «Тип») для карточки блога
+router.get('/blog/:slug/similar', async (req, res) => {
+  try {
+    const slug = String(req.params.slug || '').trim();
+    if (!slug) return res.json([]);
+    const { rows } = await db.getQuery()(
+      `SELECT id FROM admin_pages_simple
+       WHERE slug = $1 AND visibility = 'public' AND status = 'published' AND show_in_blog = TRUE
+       LIMIT 1`,
+      [slug]
+    );
+    if (!rows.length) return res.json([]);
+    res.json(await getSimilarBlogPages(rows[0].id, req.query.limit));
+  } catch (error) {
+    console.error('Ошибка подбора похожих карточек:', error);
+    res.status(500).json([]);
+  }
+});
+
 router.get('/blog/:slug', async (req, res) => {
   try {
     const tableName = `admin_pages_simple`;
@@ -2471,16 +2898,17 @@ router.get('/blog/:slug', async (req, res) => {
     
     console.log(`[pages] GET /blog/:slug: поиск по slug "${slug}", найдено строк: ${rows.length}`);
     
-    if (rows.length === 0) {
-      // Пробуем найти страницу без учета регистра и пробелов
+    const lowerSlug = slug.toLowerCase();
+    if (rows.length === 0 && lowerSlug !== slug) {
+      // Slug в БД хранится в нижнем регистре; LOWER(slug) в WHERE — полный перебор >1M строк (бот получал 504 вместо 404)
       const { rows: rowsCaseInsensitive } = await db.getQuery()(
         `SELECT * FROM ${tableName} 
-         WHERE LOWER(TRIM(slug)) = LOWER(TRIM($1))
+         WHERE slug = $1
          AND visibility = 'public' 
          AND status = 'published' 
          AND show_in_blog = TRUE
          LIMIT 1`,
-        [slug]
+        [lowerSlug]
       );
       
       if (rowsCaseInsensitive.length > 0) {
@@ -2505,7 +2933,7 @@ router.get('/blog/:slug', async (req, res) => {
           );
           if (aliasPages.length > 0) {
             const decrypted = attachCoverToPage(await decryptPageRow(aliasPages[0]));
-            const redirectPath = `/blog/${encodeURIComponent(alias.canonical_slug)}`;
+            const redirectPath = listingPath(alias.canonical_slug);
             res.set('X-Canonical-Slug', alias.canonical_slug);
             res.set('X-Redirected-From', slug);
             res.set('Location', redirectPath);
@@ -2542,6 +2970,42 @@ router.get('/blog/:slug', async (req, res) => {
     const decryptedPage = applyListingWatermarksToPage(
       attachCoverToPage(await decryptPageRow(rows[0]))
     );
+    try {
+      const catalogFilters = require('../services/catalogFiltersService');
+      const cat = await catalogFilters.getPageCatalog(decryptedPage.id);
+      const attr = (key) => (cat.catalog_attrs.find((a) => a.key === key) || {}).value || '';
+      decryptedPage.catalog_crumbs = cat.catalog_section
+        ? {
+          section_slug: cat.catalog_section.slug,
+          section_label: cat.catalog_section.label_ru,
+          type: attr('Тип'),
+        }
+        : null;
+      // Данные каталога для шапки карточки объявления (название, год выпуска, параллельный импорт)
+      decryptedPage.catalog_listing = cat.catalog_section
+        ? {
+          section_slug: cat.catalog_section.slug,
+          name: String(decryptedPage.settings?.listing_title_base || '').trim(),
+          type: attr('Тип'),
+          brand: attr('Бренд'),
+          condition: attr('Состояние'),
+          availability: attr('Наличие'),
+        }
+        : null;
+      // Плашки ленты над объявлением при входе не из ленты: все теги, как в адресе ленты (?section=…&Тип=…)
+      const selection = {};
+      for (const a of cat.catalog_attrs) {
+        if (!a.key || !a.value) continue;
+        selection[a.key] = selection[a.key] ? `${selection[a.key]},${a.value}` : a.value;
+      }
+      decryptedPage.catalog_selection = cat.catalog_section
+        ? { section: cat.catalog_section.slug, ...selection }
+        : null;
+    } catch (e) {
+      decryptedPage.catalog_crumbs = null;
+      decryptedPage.catalog_listing = null;
+      decryptedPage.catalog_selection = null;
+    }
     res.json(decryptedPage);
   } catch (error) {
     console.error('Ошибка получения страницы блога по slug:', error);
@@ -2549,7 +3013,26 @@ router.get('/blog/:slug', async (req, res) => {
   }
 });
 
-// Список публичных страниц (не блог) для SEO / pre-render / UI /content/published
+function publicDocumentProjection(page) {
+  if (!page) return null;
+  return {
+    id: page.id,
+    slug: page.slug,
+    title: page.title,
+    summary: page.summary || '',
+    content: page.content || '',
+    category: page.category || null,
+    parent_id: page.parent_id || null,
+    order_index: Number(page.order_index || 0),
+    nav_path: page.nav_path || null,
+    is_index_page: Boolean(page.is_index_page),
+    format: page.format || 'html',
+    created_at: page.created_at || null,
+    updated_at: page.updated_at || null,
+  };
+}
+
+// Список публичных страниц (не блог) для UI /content/published
 router.get('/published/all', async (req, res) => {
   try {
     const tableName = `admin_pages_simple`;
@@ -2560,7 +3043,8 @@ router.get('/published/all', async (req, res) => {
       return res.json([]);
     }
     const { rows } = await db.getQuery()(`
-      SELECT *
+      SELECT id, slug, title, summary, category, parent_id, order_index,
+             nav_path, is_index_page, format, created_at, updated_at
       FROM ${tableName}
       WHERE status = 'published' AND visibility = 'public'
         AND (show_in_blog IS NULL OR show_in_blog = FALSE)
@@ -2570,7 +3054,11 @@ router.get('/published/all', async (req, res) => {
         created_at DESC
     `);
     await ensureMissingSlugs(rows, tableName);
-    res.json(rows.filter((r) => r.slug && String(r.slug).trim()));
+    res.json(
+      rows
+        .filter((r) => r.slug && String(r.slug).trim())
+        .map(publicDocumentProjection)
+    );
   } catch (error) {
     console.error('Ошибка получения списка published:', error);
     res.status(500).json([]);
@@ -2657,7 +3145,7 @@ router.get('/published/:slug', async (req, res) => {
               redirect: true,
               redirectSlug: alias.canonical_slug,
               redirectPath,
-              page: decrypted
+              page: publicDocumentProjection(decrypted)
             });
           }
         }
@@ -2671,25 +3159,25 @@ router.get('/published/:slug', async (req, res) => {
 
     const decryptedPage = await decryptPageRow(rows[0]);
 
-    // Blog-статьи канонически живут на /blog/:slug — не отдаём второй indexable URL
+    // Blog-статьи канонически живут на /obyavleniya/:slug — не отдаём второй indexable URL
     const showInBlog = decryptedPage.show_in_blog === true
       || decryptedPage.show_in_blog === 'true'
       || decryptedPage.show_in_blog === 1
       || decryptedPage.show_in_blog === '1';
     if (showInBlog && decryptedPage.slug) {
       const redirectSlug = String(decryptedPage.slug).trim();
-      const redirectPath = `/blog/${encodeURIComponent(redirectSlug)}`;
+      const redirectPath = listingPath(redirectSlug);
       res.set('X-Canonical-Slug', redirectSlug);
       res.set('Location', redirectPath);
       return res.status(301).json({
         redirect: true,
         redirectSlug,
         redirectPath,
-        page: decryptedPage,
+        page: publicDocumentProjection(decryptedPage),
       });
     }
 
-    res.json(decryptedPage);
+    res.json(publicDocumentProjection(decryptedPage));
   } catch (error) {
     console.error('Ошибка получения публичной страницы по slug:', error);
     res.status(500).json({ error: 'Ошибка получения страницы' });
@@ -2987,12 +3475,9 @@ router.get('/internal/all', async (req, res) => {
       return res.json([]);
     }
 
-    const authService = require('../services/auth-service');
-    const userAccessLevel = await authService.getUserAccessLevel(req.session.address);
-    
     // Все аутентифицированные пользователи с подключенным кошельком могут видеть внутренние страницы
     // EDITOR может видеть все (включая черновики), обычные пользователи - только опубликованные
-    const role = userAccessLevel.level; // 'user' | 'readonly' | 'editor'
+    const role = await resolveDocsRole(req); // 'user' | 'readonly' | 'editor'
     let sql;
     if (role === 'editor') {
       // Редактор видит все внутренние страницы, включая черновики
@@ -3002,7 +3487,12 @@ router.get('/internal/all', async (req, res) => {
       sql = `SELECT * FROM ${tableName} WHERE visibility = 'internal' AND status = 'published' ORDER BY created_at DESC`;
     }
     const { rows } = await db.getQuery()(sql);
-    res.json(rows);
+    if (role === 'editor') {
+      return res.json(rows);
+    }
+    return res.json(rows.filter(
+      (page) => !internalDocPermissionError(role, page.required_permission)
+    ));
   } catch (error) {
     console.error('Ошибка получения внутренних страниц:', error);
     res.status(500).json({ error: 'Внутренняя ошибка сервера' });
@@ -3012,7 +3502,7 @@ router.get('/internal/all', async (req, res) => {
 // Получить одну опубликованную страницу по id
 router.get('/public/:id', async (req, res, next) => {
   // Пропускаем специальные endpoints
-  if (req.params.id === 'robots.txt' || req.params.id === 'sitemap.xml') {
+  if (req.params.id === 'robots.txt') {
     return next();
   }
   
@@ -3034,8 +3524,22 @@ router.get('/public/:id', async (req, res, next) => {
       WHERE id = $1 AND status = 'published'
     `, [req.params.id]);
     
-    if (rows.length > 0) {
-      return res.json(rows[0]);
+    const page = rows[0];
+    if (page && page.visibility !== 'public') {
+      // Внутренний документ — только вошедшему с правами (как GET /:id); остальным будто страницы нет
+      const allowed = page.visibility === 'internal'
+        && req.session?.authenticated
+        && !internalDocPermissionError(await resolveDocsRole(req), page.required_permission);
+      if (!allowed) {
+        return res.status(404).json({ error: 'Страница не найдена или не опубликована' });
+      }
+    }
+    if (page) {
+      const decrypted = await decryptPageRow(page);
+      if (page.visibility === 'public') {
+        return res.json(publicDocumentProjection(decrypted));
+      }
+      return res.json(decrypted);
     }
     
     res.status(404).json({ error: 'Страница не найдена или не опубликована' });
@@ -3046,229 +3550,9 @@ router.get('/public/:id', async (req, res, next) => {
 });
 
 // Endpoint для robots.txt
-router.get('/public/robots.txt', async (req, res) => {
-  try {
-    // Используем X-Forwarded-Host если доступен (от nginx), иначе обычный Host
-    const domain = req.get('x-forwarded-host') || req.get('host') || req.headers.host || 'localhost';
-    // Убираем порт если он есть (например, localhost:8000 -> localhost)
-    const cleanDomain = domain.split(':')[0];
-    // Используем X-Forwarded-Proto если доступен (от nginx), иначе req.protocol
-    const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
-    const baseUrl = `${protocol}://${cleanDomain}`;
-    
-    const robotsContent = `User-agent: *
-Allow: /
-Allow: /blog
-Allow: /blog/
-Allow: /content/published
-Allow: /content/published/
-
-# Gitea: ботам только markdown-файлы
-Disallow: /gitea/
-Allow: /gitea/*/src/branch/*.md
-Allow: /gitea/*/raw/branch/*.md
-Allow: /*.md$
-
-# Разрешаем Googlebot публичные API для рендера/проверки индексации
-Allow: /api/pages/blog/all
-Allow: /api/pages/blog/
-Allow: /api/pages/published/
-Allow: /api/settings/footer-dle
-Allow: /api/settings/region-urls
-Allow: /api/settings/sidebar-notice
-Allow: /api/pages/public/sitemap.xml
-Allow: /api/pages/public/robots.txt
-
-# Закрываем приватные и служебные API
-Disallow: /api/auth/
-Disallow: /api/admin/
-Disallow: /api/ws
-Disallow: /api/
-Disallow: /ws
-Disallow: /admin/
-Disallow: /content/create
-Disallow: /content/edit
-
-Sitemap: ${baseUrl}/sitemap.xml
-`;
-    
-    res.setHeader('Content-Type', 'text/plain');
-    res.send(robotsContent);
-  } catch (error) {
-    console.error('Ошибка генерации robots.txt:', error);
-    res.status(500).send('Error generating robots.txt');
-  }
-});
-
-// Endpoint для sitemap.xml
-router.get('/public/sitemap.xml', async (req, res) => {
-  try {
-    const tableName = `admin_pages_simple`;
-    // Используем X-Forwarded-Host если доступен (от nginx), иначе обычный Host
-    const domain = req.get('x-forwarded-host') || req.get('host') || req.headers.host || 'localhost';
-    // Убираем порт если он есть (например, localhost:8000 -> localhost)
-    const cleanDomain = domain.split(':')[0];
-    // Используем X-Forwarded-Proto если доступен (от nginx), иначе req.protocol
-    const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
-    const baseUrl = `${protocol}://${cleanDomain}`;
-    
-    // Проверяем, есть ли таблица
-    const existsRes = await db.getQuery()(
-      `SELECT to_regclass($1) as exists`, [tableName]
-    );
-    
-    // Генерируем XML sitemap (каждый <url> в одну строку — удобно для grep и без переносов внутри <loc>)
-    let sitemap = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n`;
-    // Без trailing slash у списков — как rel=canonical в prerender/Vue (иначе GSC: canonical mismatch)
-    sitemap += `  <url><loc>${escapeXml(baseUrl + '/')}</loc><changefreq>daily</changefreq><priority>1.0</priority></url>\n`;
-    sitemap += `  <url><loc>${escapeXml(baseUrl + '/blog')}</loc><changefreq>daily</changefreq><priority>0.9</priority></url>\n`;
-    sitemap += `  <url><loc>${escapeXml(baseUrl + '/content/published')}</loc><changefreq>daily</changefreq><priority>0.8</priority></url>\n`;
-    sitemap += `  <url><loc>${escapeXml(baseUrl + '/store')}</loc><changefreq>daily</changefreq><priority>0.8</priority></url>\n`;
-
-    try {
-      const { rows: storeSections } = await db.getQuery()(`
-        SELECT slug, updated_at FROM store_sections WHERE active = TRUE ORDER BY sort_order ASC, title ASC
-      `);
-      for (const s of storeSections || []) {
-        if (!s.slug) continue;
-        const lastmod = s.updated_at instanceof Date
-          ? s.updated_at.toISOString().split('T')[0]
-          : String(s.updated_at || '').split('T')[0];
-        const loc = `${baseUrl}/store/s/${encodeURIComponent(s.slug)}`;
-        sitemap += `  <url><loc>${escapeXml(loc)}</loc>${lastmod ? `<lastmod>${lastmod}</lastmod>` : ''}<changefreq>weekly</changefreq><priority>0.7</priority></url>\n`;
-      }
-      const { rows: storeProducts } = await db.getQuery()(`
-        SELECT id, updated_at FROM store_products WHERE published = TRUE ORDER BY sort_order ASC, created_at DESC
-      `);
-      for (const p of storeProducts || []) {
-        if (!p.id) continue;
-        const lastmod = p.updated_at instanceof Date
-          ? p.updated_at.toISOString().split('T')[0]
-          : String(p.updated_at || '').split('T')[0];
-        const loc = `${baseUrl}/store/${encodeURIComponent(p.id)}`;
-        sitemap += `  <url><loc>${escapeXml(loc)}</loc>${lastmod ? `<lastmod>${lastmod}</lastmod>` : ''}<changefreq>weekly</changefreq><priority>0.65</priority></url>\n`;
-      }
-    } catch (storeSitemapErr) {
-      console.warn('[sitemap] store urls skipped:', storeSitemapErr.message);
-    }
-
-    if (existsRes.rows[0].exists) {
-      const { rows: blogPages } = await db.getQuery()(`
-        SELECT id, slug, title, updated_at, created_at 
-        FROM ${tableName} 
-        WHERE status = 'published' AND visibility = 'public' AND show_in_blog = TRUE
-        ORDER BY created_at DESC
-      `);
-      await ensureMissingSlugs(blogPages, tableName);
-
-      for (const page of blogPages) {
-        if (!page.slug || typeof page.slug !== 'string' || page.slug.trim() === '') {
-          continue;
-        }
-        const dateObj = page.updated_at || page.created_at || new Date();
-        const lastmod = dateObj instanceof Date ? dateObj.toISOString() : String(dateObj);
-        const pageUrl = `${baseUrl}/blog/${encodeURIComponent(page.slug.trim())}`;
-        sitemap += `  <url><loc>${escapeXml(pageUrl)}</loc><lastmod>${lastmod.split('T')[0]}</lastmod><changefreq>weekly</changefreq><priority>0.8</priority></url>\n`;
-      }
-
-      const { rows: otherPages } = await db.getQuery()(`
-        SELECT id, slug, title, updated_at, created_at 
-        FROM ${tableName} 
-        WHERE status = 'published' AND visibility = 'public' AND (show_in_blog IS NULL OR show_in_blog = FALSE)
-        ORDER BY created_at DESC
-      `);
-      await ensureMissingSlugs(otherPages, tableName);
-
-      for (const page of otherPages) {
-        if (!page.slug || typeof page.slug !== 'string' || page.slug.trim() === '') {
-          continue;
-        }
-        const dateObj = page.updated_at || page.created_at || new Date();
-        const lastmod = dateObj instanceof Date ? dateObj.toISOString() : String(dateObj);
-        const pageUrl = `${baseUrl}/content/published/${encodeURIComponent(page.slug.trim())}`;
-        sitemap += `  <url><loc>${escapeXml(pageUrl)}</loc><lastmod>${lastmod.split('T')[0]}</lastmod><changefreq>weekly</changefreq><priority>0.7</priority></url>\n`;
-      }
-    }
-
-    // Markdown из публичного репозитория Docs в Gitea
-    const mdPaths = await fetchGiteaDocsMarkdownPaths();
-    for (const mdPath of mdPaths) {
-      const pageUrl = `${baseUrl}/gitea/${GITEA_SITEMAP_OWNER}/${GITEA_SITEMAP_REPO}/src/branch/${GITEA_SITEMAP_BRANCH}/${mdPath.split('/').map(encodeURIComponent).join('/')}`;
-      sitemap += `  <url><loc>${escapeXml(pageUrl)}</loc><changefreq>weekly</changefreq><priority>0.6</priority></url>\n`;
-    }
-
-    sitemap += `</urlset>`;
-    
-    res.setHeader('Content-Type', 'application/xml; charset=UTF-8');
-    res.send(sitemap);
-  } catch (error) {
-    console.error('Ошибка генерации sitemap.xml:', error);
-    res.status(500).send('Error generating sitemap.xml');
-  }
-});
-
-// Вспомогательная функция для экранирования XML
-function escapeXml(unsafe) {
-  return unsafe.replace(/[<>&'"]/g, (c) => {
-    switch (c) {
-      case '<': return '&lt;';
-      case '>': return '&gt;';
-      case '&': return '&amp;';
-      case '\'': return '&apos;';
-      case '"': return '&quot;';
-      default: return c;
-    }
-  });
-}
-
-// Endpoint для ручного запуска pre-rendering блога
-router.post('/blog/prerender', async (req, res) => {
-  try {
-    const legalCtx = await assertLegalGlobalAccess(req, res);
-    if (!legalCtx) return;
-    
-    // Парсим параметры
-    let { renderList = true, renderArticles = true, specificSlug = null } = req.body;
-    
-    // Валидация параметров
-    renderList = Boolean(renderList);
-    renderArticles = Boolean(renderArticles);
-    
-    // Валидация slug
-    if (specificSlug && (typeof specificSlug !== 'string' || specificSlug.trim() === '')) {
-      return res.status(400).json({ error: 'Невалидный slug' });
-    }
-    if (specificSlug) {
-      specificSlug = specificSlug.trim();
-    }
-    
-    console.log('[pages] POST /blog/prerender: Запуск pre-rendering...', {
-      renderList,
-      renderArticles,
-      specificSlug: specificSlug || 'all'
-    });
-    
-    preRenderBlog({
-      renderBlogList: renderList,
-      renderBlogArticles: renderArticles,
-      renderPublishedList: renderList,
-      renderPublishedArticles: renderArticles,
-      specificSlug,
-    }).then(() => {
-      console.log('[pages] POST /blog/prerender: Pre-rendering завершен успешно');
-    }).catch(err => {
-      console.error('[pages] POST /blog/prerender: Ошибка pre-rendering:', err);
-    });
-    
-    // Возвращаем ответ сразу, не дожидаясь завершения
-    res.json({ 
-      success: true, 
-      message: 'Pre-rendering запущен. Проверьте логи для деталей.' 
-    });
-  } catch (error) {
-    console.error('[pages] POST /blog/prerender: Ошибка:', error);
-    res.status(500).json({ error: 'Ошибка запуска pre-rendering' });
-  }
+router.get('/public/robots.txt', (req, res) => {
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.send('User-agent: *\nDisallow: /\n');
 });
 
 module.exports = router; 

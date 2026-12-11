@@ -230,7 +230,7 @@ router.post('/deploy-module-from-db', requireAuth, requirePermission(PERMISSIONS
     return router.handle(req, res);
     
   } catch (error) {
-    console.error(`[Module Deployment] Ошибка при деплое модуля ${moduleType}:`, error);
+    console.error(`[Module Deployment] Ошибка при деплое модуля ${req.body?.moduleType}:`, error);
     res.status(500).json({
       success: false,
       error: error.message
@@ -263,7 +263,7 @@ router.get('/status/:dleAddress/:moduleType', async (req, res) => {
     console.error(`[Module Deployment] Ошибка получения статуса: ${error.message}`);
     res.status(500).json({
       success: false,
-      error: error.message
+      error: 'Ошибка получения статуса модуля'
     });
   }
 });
@@ -292,7 +292,7 @@ router.get('/modules/:dleAddress', async (req, res) => {
     console.error(`[Module Deployment] Ошибка получения списка модулей: ${error.message}`);
     res.status(500).json({
       success: false,
-      error: error.message
+      error: 'Ошибка получения списка модулей'
     });
   }
 });

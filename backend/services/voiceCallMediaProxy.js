@@ -110,13 +110,13 @@ async function handleVoiceCallSocket(clientWs, ticket) {
     await sessionService.hangup(row.id, null, reason || 'user');
   };
 
-  const pushSessionUpdate = (instructions, { gateAudio = false } = {}) => {
+  const pushSessionUpdate = (instructions, { gateAudio = false, instructionsOnly = false } = {}) => {
     if (!upstream || upstream.readyState !== WebSocket.OPEN) return;
     lastInstructions = instructions;
     if (gateAudio) omniReady = false;
     upstream.send(JSON.stringify({
       type: 'session.update',
-      session: knowledge.buildOmniSession(instructions, { transcribe })
+      session: knowledge.buildOmniSession(instructions, { transcribe, instructionsOnly })
     }));
   };
 
@@ -155,7 +155,7 @@ async function handleVoiceCallSocket(clientWs, ticket) {
       selectedTopic = pack.selectedTopic || selectedTopic;
       usedFacts = (pack.usedFacts || []).slice(0, 6);
       explanationLevel = pack.explanationLevel || explanationLevel;
-      pushSessionUpdate(pack.instructions);
+      pushSessionUpdate(pack.instructions, { instructionsOnly: true });
       logger.info(`[voiceCall] RAG refresh snippets=${pack.snippetsCount} audience=${pack.audienceSlug} ask=${pack.allowAsk}`);
     } catch (error) {
       logger.warn('[voiceCall] RAG refresh:', error.message);
@@ -274,7 +274,8 @@ async function handleVoiceCallSocket(clientWs, ticket) {
         logger.warn('[voiceCall] upstream:', event.error?.message || event.message);
         if (transcribe && looksLikeTranscriptionError(event) && lastInstructions) {
           transcribe = false;
-          pushSessionUpdate(lastInstructions);
+          // Mid-call: не трогаем turn_detection/форматы — только instructions.
+          pushSessionUpdate(lastInstructions, { instructionsOnly: true });
           return;
         }
         sendJson(clientWs, { type: 'error', code: 'QWEN_REALTIME_ERROR', message: event.error?.message || 'Ошибка модели' });

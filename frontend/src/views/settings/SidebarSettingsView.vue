@@ -7,46 +7,50 @@
   <AdminPageShell
     :title="t('settings.sidebar.pageTitle')"
     :show-close="true"
-    fallback="/settings"
+    :fallback="demoMode ? '/management' : '/settings'"
   >
     <p class="sidebar-settings__intro">{{ t('settings.sidebar.intro') }}</p>
 
     <nav class="sidebar-settings__tabs">
       <router-link
-        :to="{ name: 'settings-sidebar-text' }"
+        :to="{ name: demoMode ? 'demo-sidebar-text' : 'settings-sidebar-text' }"
         class="sidebar-settings__tab"
         active-class="is-active"
       >
         {{ t('settings.sidebar.tabs.text') }}
       </router-link>
       <router-link
-        :to="{ name: 'settings-sidebar-languages' }"
+        :to="{ name: demoMode ? 'demo-sidebar-languages' : 'settings-sidebar-languages' }"
         class="sidebar-settings__tab"
         active-class="is-active"
       >
         {{ t('settings.sidebar.tabs.languages') }}
       </router-link>
       <router-link
-        :to="{ name: 'settings-sidebar-auth' }"
+        :to="{ name: demoMode ? 'demo-sidebar-auth' : 'settings-sidebar-auth' }"
         class="sidebar-settings__tab"
         active-class="is-active"
       >
         {{ t('settings.sidebar.tabs.auth') }}
       </router-link>
       <router-link
-        :to="{ name: 'settings-sidebar-buttons' }"
+        :to="{ name: demoMode ? 'demo-sidebar-buttons' : 'settings-sidebar-buttons' }"
         class="sidebar-settings__tab"
         active-class="is-active"
       >
         {{ t('settings.sidebar.tabs.buttons') }}
       </router-link>
       <router-link
+        v-if="canManageSettings"
         :to="{ name: 'settings-sidebar-regions' }"
         class="sidebar-settings__tab"
         active-class="is-active"
       >
         {{ t('settings.sidebar.tabs.regions') }}
       </router-link>
+      <span v-else-if="demoMode" class="sidebar-settings__tab sidebar-settings__tab--disabled">
+        {{ t('settings.sidebar.tabs.regions') }}
+      </span>
     </nav>
 
     <router-view />
@@ -56,8 +60,13 @@
 <script setup>
 import { useI18n } from 'vue-i18n';
 import AdminPageShell from '@/components/admin/AdminPageShell.vue';
+import { usePermissions } from '@/composables/usePermissions';
 
+defineProps({
+  demoMode: { type: Boolean, default: false },
+});
 const { t } = useI18n();
+const { canManageSettings } = usePermissions();
 </script>
 
 <style scoped>
@@ -95,5 +104,10 @@ const { t } = useI18n();
   color: var(--color-primary);
   background: var(--color-white);
   box-shadow: inset 0 -2px 0 var(--color-primary);
+}
+
+.sidebar-settings__tab--disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 </style>

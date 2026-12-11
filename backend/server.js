@@ -83,15 +83,80 @@ async function startServer() {
   } catch (error) {
     console.warn('[Server] voice call schema:', error.message);
   }
+  try {
+    await require('./services/inboundCallService').initialize();
+  } catch (error) {
+    console.warn('[Server] inbound calls:', error.message);
+  }
   
   // Настройка NO_PROXY для RPC провайдеров из базы данных
   await configureNoProxyFromRpcProviders();
+
+  // under5m — сразу после БД, до тяжёлых recover (те могут долго/виснуть)
+  try {
+    const under5mResume = require('./services/under5mDeleteJobService').resumeIfInterrupted();
+    if (under5mResume.resumed) {
+      console.log('[Server] ✅ under5m delete: продолжение прерванной сессии');
+    } else {
+      console.log(`[Server] under5m delete resume: ${under5mResume.reason || 'skip'}`);
+    }
+  } catch (error) {
+    console.warn('[Server] ❌ under5m delete resume:', error.message);
+  }
 
   try {
     const recovery = await require('./services/listingBatchService').resumeRecoverableJobs();
     console.log(`[Server] ✅ Оркестратор восстановил batch jobs: ${recovery.recovered}`);
   } catch (error) {
     console.warn('[Server] ❌ Не удалось восстановить batch jobs:', error.message);
+  }
+
+  try {
+    const lead = await require('./services/orchLeadLoop').recover();
+    console.log(`[Server] ✅ Ведущий агент продолжил задачи: ${lead.resumed}`);
+  } catch (error) {
+    console.warn('[Server] ❌ Не удалось продолжить задачи ведущего:', error.message);
+  }
+
+  try {
+    require('./services/listingTermService').startExpiryScheduler();
+    console.log('[Server] ✅ Снятие объявлений с истёкшим сроком запущено');
+  } catch (error) {
+    console.warn('[Server] ❌ Снятие объявлений с истёкшим сроком:', error.message);
+  }
+
+  try {
+    require('./services/listingDraftPublishJobService').initialize();
+    console.log('[Server] ✅ Очередь массовой публикации черновиков инициализирована');
+  } catch (error) {
+    console.warn('[Server] ❌ Очередь массовой публикации черновиков:', error.message);
+  }
+  try {
+    require('./services/orchSchedules').startScheduler();
+    console.log('[Server] ✅ Задачи ведущего по расписанию: проверка раз в минуту');
+  } catch (error) {
+    console.warn('[Server] ❌ Задачи ведущего по расписанию:', error.message);
+  }
+
+  try {
+    require('./services/orchJobRefs').startSweepScheduler();
+    console.log('[Server] ✅ Уборка старых образцов агента запущена');
+  } catch (error) {
+    console.warn('[Server] ❌ Уборка старых образцов агента:', error.message);
+  }
+
+  try {
+    require('./services/conferenceLivekitService').startEmptyRoomSweeper();
+    console.log('[Server] ✅ Автозавершение пустых конференций: проверка раз в минуту');
+  } catch (error) {
+    console.warn('[Server] ❌ Автозавершение пустых конференций:', error.message);
+  }
+
+  try {
+    require('./services/catalogAttrProfilesService').startProfilesScheduler();
+    console.log('[Server] ✅ Сводка каскада фильтров: обновление раз в час');
+  } catch (error) {
+    console.warn('[Server] ❌ Сводка каскада фильтров:', error.message);
   }
   
   // Инициализация AI ассистента В ФОНЕ (неблокирующая)
@@ -141,6 +206,13 @@ async function startServer() {
       } catch (error) {
         console.error('[Server] ❌ Ошибка запуска планировщика парсера сайтов:', error.message);
         logger.error('[App] Ошибка планировщика парсера сайтов:', error);
+      }
+
+      try {
+        require('./services/contactParseProposeService').initialize();
+        console.log('[Server] ✅ Прогоны парсера контактов: продолжение после перезапуска');
+      } catch (error) {
+        console.warn('[Server] ❌ Прогоны парсера контактов:', error.message);
       }
 
       try {
@@ -216,13 +288,129 @@ async function startServer() {
   console.log(`✅ Server is running on port ${PORT}`);
 }
 
+/** Совпадает с FEED_PAGE_SIZE в BlogView.vue — иначе прогретый ключ кеша не попадёт в запрос ленты. */
+const FEED_WARM_PAGE_SIZE = 24;
+/** BlogView / боты на /obyavleniya: limit + cursor=start, без section. */
+const FEED_WARM_MAIN_PATH = `/api/pages/blog/all?limit=${FEED_WARM_PAGE_SIZE}&cursor=start`;
+
+function warmHttpGet(path, timeoutMs = 120000) {
+  return new Promise((resolve) => {
+    const req = http.get({ host: '127.0.0.1', port: PORT, path, timeout: timeoutMs }, (res) => {
+      res.resume();
+      res.on('end', resolve);
+    });
+    req.on('error', resolve);
+    req.on('timeout', () => {
+      req.destroy();
+      resolve();
+    });
+  });
+}
+
+/** Параллельный прогрев без очереди «по одному» (разделы — только в фоне). */
+async function warmHttpPool(paths, concurrency = 8) {
+  const list = paths.filter(Boolean);
+  if (!list.length) return 0;
+  let index = 0;
+  const workers = Array.from({ length: Math.min(concurrency, list.length) }, async () => {
+    while (index < list.length) {
+      const path = list[index];
+      index += 1;
+      await warmHttpGet(path);
+    }
+  });
+  await Promise.all(workers);
+  return list.length;
+}
+
+/** Сразу после listen: одна тяжёлая порция «Все разделы» в SWR-кеш (боты / главная лента). */
+async function warmFeedCritical() {
+  // До прогрева каруселей: иначе slow-path по сырым таблицам, пока scheduler ещё не стартовал
+  try {
+    const flags = await require('./services/catalogAttrProfilesService').syncFlagsFromDb();
+    console.log(
+      `[Server] catalogProfiles flags: ready=${flags.ready} countsReady=${flags.countsReady}`
+    );
+  } catch (error) {
+    logger.warn('[Server] catalogProfiles sync:', error.message);
+  }
+  const t0 = Date.now();
+  await warmHttpGet(FEED_WARM_MAIN_PATH);
+  const ms = Date.now() - t0;
+  console.log(`[Server] Критический прогрев ленты (${FEED_WARM_MAIN_PATH}): ${ms}ms`);
+  await Promise.all([
+    warmHttpGet('/api/catalog/feed-carousels'),
+    warmHttpGet('/api/catalog/filters?scope=blog&only_used=1'),
+    warmHttpGet('/api/catalog/filters/available?scope=blog'),
+    warmHttpGet('/api/settings/sidebar-notice'),
+  ]);
+  return ms;
+}
+
+/** Разделы каталога — не блокируют первый ответ ленты. */
+async function warmFeedSectionsBackground() {
+  const paths = [];
+  try {
+    const catalogFilters = require('./services/catalogFiltersService');
+    const { FEED_CAROUSEL_TYPE_SECTIONS } = require('./constants/feedCarousels');
+    const sections = await catalogFilters.listSections({ activeOnly: true });
+    paths.push('/api/catalog/feed-carousels?sections_only=1');
+    for (const typeSlug of FEED_CAROUSEL_TYPE_SECTIONS) {
+      paths.push(`/api/catalog/feed-carousels?section=${encodeURIComponent(typeSlug)}`);
+    }
+    for (const s of sections) {
+      if (!s.slug) continue;
+      const slug = encodeURIComponent(s.slug);
+      paths.push(`/api/pages/blog/all?section=${slug}&limit=${FEED_WARM_PAGE_SIZE}&cursor=start`);
+      paths.push(`/api/catalog/filters?scope=blog&only_used=1&section=${slug}`);
+      paths.push(`/api/catalog/filters/available?scope=blog&section=${slug}`);
+    }
+    // Типичная deep-посадка (баг cold-start): прогрев L2, не полный перебор комбинаций
+    const deep = new URLSearchParams({
+      section: 'auto',
+      Тип: 'Минивен',
+      Сделка: 'Купить',
+      Состояние: 'Новые',
+      Наличие: 'В наличии',
+      Местоположение: 'Россия',
+      Бренд: '*',
+      limit: String(FEED_WARM_PAGE_SIZE),
+      cursor: 'start',
+    });
+    paths.push(`/api/pages/blog/all?${deep.toString()}`);
+    paths.push('/api/catalog/filters?scope=blog&only_used=1&section=auto');
+  } catch (error) {
+    logger.warn('[Server] warm sections:', error.message);
+    return 0;
+  }
+  const n = await warmHttpPool(paths, 8);
+  console.log(`[Server] Фоновый прогрев каталога: ${n} URL`);
+  return n;
+}
+
 server.listen(PORT, '0.0.0.0', async () => {
+  // До прогрева ленты: иначе under5m ждёт 8s+ и при зависании recover не стартует
+  try {
+    await initDbPool();
+    const under5mResume = require('./services/under5mDeleteJobService').resumeIfInterrupted();
+    if (under5mResume.resumed) {
+      console.log('[Server] ✅ under5m delete: продолжение прерванной сессии (pre-warm)');
+    }
+  } catch (error) {
+    console.warn('[Server] ❌ under5m delete pre-warm resume:', error.message);
+  }
+
+  try {
+    await warmFeedCritical();
+  } catch (error) {
+    logger.warn('[Server] critical feed warm:', error.message);
+  }
   try {
     await startServer();
   } catch (error) {
-    // console.error('Error starting server:', error);
     process.exit(1);
   }
+  warmFeedSectionsBackground().catch((error) => logger.warn('[Server] section warm:', error.message));
 });
 
 // Обработка ошибок

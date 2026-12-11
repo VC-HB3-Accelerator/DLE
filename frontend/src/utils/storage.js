@@ -63,3 +63,50 @@ export const removeFromStorage = (key) => {
     return false;
   }
 }; 
+
+const sessionStorageAvailable = () => {
+  try {
+    const test = '__session_storage_test__';
+    window.sessionStorage.setItem(test, test);
+    window.sessionStorage.removeItem(test);
+    return true;
+  } catch (_) {
+    return false;
+  }
+};
+
+export const getFromSessionStorage = (key, defaultValue = null) => {
+  if (!sessionStorageAvailable()) return defaultValue;
+  try {
+    const item = window.sessionStorage.getItem(key);
+    if (item == null) return defaultValue;
+    try {
+      return JSON.parse(item);
+    } catch (_) {
+      return item;
+    }
+  } catch (_) {
+    return defaultValue;
+  }
+};
+
+export const setToSessionStorage = (key, value) => {
+  if (!sessionStorageAvailable()) return false;
+  try {
+    const valueToStore = typeof value === 'object' ? JSON.stringify(value) : value;
+    window.sessionStorage.setItem(key, valueToStore);
+    return true;
+  } catch (_) {
+    return false;
+  }
+};
+
+export const removeFromSessionStorage = (key) => {
+  if (!sessionStorageAvailable()) return false;
+  try {
+    window.sessionStorage.removeItem(key);
+    return true;
+  } catch (_) {
+    return false;
+  }
+};

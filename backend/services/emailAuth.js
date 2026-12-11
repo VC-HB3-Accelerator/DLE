@@ -18,6 +18,20 @@ const authService = require('./auth-service');
 const { broadcastContactsUpdate } = require('../wsHub');
 const nodemailer = require('nodemailer');
 const db = require('../db');
+const { httpError } = require('../utils/publicError');
+
+function mapSendMailError(error) {
+  const responseCode = Number(error?.responseCode);
+  const text = `${error?.response || ''} ${error?.message || ''}`.toLowerCase();
+  const recipientRejected =
+    error?.code === 'EENVELOPE' ||
+    responseCode === 554 ||
+    /user unknown|recipient address rejected|mailbox unavailable|no such user/.test(text);
+  if (recipientRejected) {
+    return httpError(400, 'Неверный email', { code: 'EMAIL_UNKNOWN' });
+  }
+  return error;
+}
 
 class EmailAuth {
   constructor() {
@@ -49,7 +63,7 @@ class EmailAuth {
       
       const settings = rows[0];
       
-      // Создаем временный transporter
+      // Создаем временный transporter (таймауты: иначе UI «Отправка…» висит минутами при мёртвом SMTP)
       const transporter = nodemailer.createTransport({
         host: settings.smtp_host,
         port: 465,
@@ -58,7 +72,10 @@ class EmailAuth {
           user: settings.smtp_user,
           pass: settings.smtp_password,
         },
-        tls: { rejectUnauthorized: false }
+        tls: { rejectUnauthorized: false },
+        connectionTimeout: 15_000,
+        greetingTimeout: 15_000,
+        socketTimeout: 30_000,
       });
       
       // Отправляем письмо
@@ -82,79 +99,62 @@ class EmailAuth {
       
     } catch (error) {
       logger.error('[EmailAuth] Error sending verification code:', error);
-      throw error;
+      throw mapSendMailError(error);
     }
   }
 
   async initEmailAuth(session, email) {
     try {
       if (!email || !email.match(/^[^\s@]+@[^\s@]+\.[^\s@]+$/)) {
-        throw new Error('Некорректный формат email');
+        const err = new Error('Некорректный формат email');
+        err.status = 400;
+        err.expose = true;
+        throw err;
       }
 
       const normalizedEmail = email.toLowerCase();
 
-      // Проверяем, существует ли пользователь с таким email
-      const existingEmailUsers = await encryptedDb.getData('user_identities', {
-        provider: 'email',
-        provider_id: normalizedEmail
-      }, 1);
+      await verificationService.assertCanRequestCode('email', normalizedEmail);
 
-      if (existingEmailUsers.length === 0) {
-        const authDomainRulesService = require('./authDomainRulesService');
-        await authDomainRulesService.assertNewEmailAllowed(normalizedEmail);
-      }
+      // Владелец — только по основной почте: неосновная для входа считается новой
+      const identityService = require('./identity-service');
+      const primaryOwnerId = await identityService.findUserIdByPrimaryEmail(normalizedEmail);
 
-      // Создаем или получаем ID пользователя
-      let userId;
+      // Corp-gate снят (TZ_EMAIL_INN_LOGIN_APPROVAL). User не создаём до verify.
+      let userId = null;
 
       if (session.authenticated && session.userId) {
         userId = session.userId;
-        if (existingEmailUsers.length > 0) {
-          const ownerId = Number(existingEmailUsers[0].user_id);
+        if (primaryOwnerId) {
+          const ownerId = Number(primaryOwnerId);
           if (ownerId !== Number(userId)) {
             const err = new Error('Этот email уже привязан к другому аккаунту');
             err.status = 400;
+            err.expose = true;
             throw err;
           }
         }
         logger.info(
           `[initEmailAuth] Using existing authenticated user ${userId} for email ${normalizedEmail}`
         );
-      } else if (existingEmailUsers.length > 0) {
-        // Если найден пользователь с таким email, используем его ID
-        userId = existingEmailUsers[0].user_id;
+      } else if (primaryOwnerId) {
+        userId = primaryOwnerId;
         logger.info(`[initEmailAuth] Found existing user ${userId} with email ${normalizedEmail}`);
-      } else {
-        // Создаем временного пользователя, если нужно будет создать нового
-        const { ROLES } = require('/app/shared/permissions');
-        const newUser = await encryptedDb.saveData('users', {
-          role: ROLES.USER
-        });
-        userId = newUser.id;
-        session.tempUserId = userId;
-        logger.info(`[initEmailAuth] Created temporary user ${userId} for email ${normalizedEmail}`);
       }
 
-      // Сохраняем email в сессии
       session.pendingEmail = normalizedEmail;
 
-      // Создаем код через сервис верификации
       const verificationCode = await verificationService.createVerificationCode(
         'email',
         normalizedEmail,
         userId
       );
 
-      // Отправляем код на email
       await this.sendVerificationCode(normalizedEmail, verificationCode);
 
       logger.info(
         `Email verification code sent for ${normalizedEmail.replace(/^(.{1}).*(@.*)$/, '$1***$2')}`
       );
-
-      // После каждого успешного создания пользователя:
-      broadcastContactsUpdate();
 
       return { success: true };
     } catch (error) {
@@ -188,10 +188,7 @@ class EmailAuth {
         provider: 'email',
         provider_id: email
       }, 1);
-      if (existingIdentity.length === 0) {
-        const authDomainRulesService = require('./authDomainRulesService');
-        await authDomainRulesService.assertNewEmailAllowed(email);
-      }
+      // TZ_EMAIL_INN_LOGIN_APPROVAL: corp-gate assertNewEmailAllowed снят
 
       // Если пользователь уже авторизован, используем его ID
       if (session.authenticated && session.userId) {

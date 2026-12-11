@@ -16,7 +16,7 @@
         <input
           type="checkbox"
           :checked="selected[code]"
-          :disabled="isSaving || isLastSelected(code)"
+          :disabled="demoMode || isSaving || !canManageSettings || isLastSelected(code)"
           @change="toggleLocale(code, $event.target.checked)"
         />
         <span>
@@ -30,8 +30,8 @@
       <p v-if="saveError" class="alert alert-danger">{{ saveError }}</p>
       <p v-if="saveSuccess" class="alert alert-success">{{ saveSuccess }}</p>
 
-      <div class="form-actions">
-        <button type="submit" class="btn btn-primary" :disabled="isSaving">
+      <div v-if="canManageSettings || demoMode" class="form-actions">
+        <button type="submit" class="btn btn-primary" :disabled="demoMode || isSaving">
           {{ isSaving ? t('common.saving') : t('common.save') }}
         </button>
       </div>
@@ -45,8 +45,13 @@ import { useI18n } from 'vue-i18n';
 import { useAuthContext } from '@/composables/useAuth';
 import { SUPPORTED } from '@/locales';
 import { fetchSidebarNav, saveSidebarLocales } from '@/services/sidebarNavService';
+import { usePermissions } from '@/composables/usePermissions';
 
 const { t } = useI18n();
+const props = defineProps({
+  demoMode: { type: Boolean, default: false },
+});
+const { canManageSettings } = usePermissions();
 const { checkAuth, checkUserAccessLevel, address, isAuthenticated } = useAuthContext();
 
 const knownLocales = ref([...SUPPORTED]);
@@ -103,6 +108,7 @@ async function loadSettings() {
 }
 
 async function handleSave() {
+  if (props.demoMode || !canManageSettings.value) return;
   isSaving.value = true;
   saveError.value = '';
   saveSuccess.value = '';
@@ -119,6 +125,7 @@ async function handleSave() {
 }
 
 async function initPage() {
+  if (props.demoMode) return;
   await checkAuth();
   if (isAuthenticated.value && address.value) {
     await checkUserAccessLevel(address.value);
@@ -129,6 +136,7 @@ async function initPage() {
 watch(
   () => isAuthenticated.value,
   (authenticated) => {
+    if (props.demoMode) return;
     if (authenticated) loadSettings();
   }
 );

@@ -78,6 +78,22 @@ export default {
     const res = await api.delete(`/users/${id}/identities/${identityId}`);
     return res.data;
   },
+  async requestOwnPrimaryEmailCode(identityId) {
+    const res = await api.post('/users/me/primary-email/request', { identityId });
+    return res.data;
+  },
+  async verifyOwnPrimaryEmail(code) {
+    const res = await api.post('/users/me/primary-email/verify', { code });
+    return res.data;
+  },
+  async setNotifyMessagesEmail(enabled) {
+    const res = await api.post('/users/me/notify-messages-email', { enabled: Boolean(enabled) });
+    return res.data;
+  },
+  async getIdentityChanges(id) {
+    const res = await api.get(`/users/${id}/identity-changes`);
+    return res.data;
+  },
   async createContact(data) {
     const res = await api.post('/users/create', data);
     return res.data;
@@ -86,10 +102,9 @@ export default {
     // legacy alias → фоновый job
     return this.createImportJob(contacts);
   },
-  async createImportJob(contacts, { addCorpAuthDomains = false } = {}) {
+  async createImportJob(contacts) {
     const res = await api.post('/users/import-jobs', {
-      contacts,
-      addCorpAuthDomains: Boolean(addCorpAuthDomains)
+      contacts
     }, {
       timeout: 10 * 60 * 1000
     });

@@ -293,31 +293,6 @@ class NonceManager {
   }
 
   /**
-   * Принудительно обновляет nonce из сети (для обработки race conditions)
-   * @param {string} address - Адрес кошелька
-   * @param {string} rpcUrl - RPC URL сети
-   * @param {number} chainId - ID сети
-   * @returns {Promise<number>} - Актуальный nonce
-   */
-  async forceRefreshNonce(address, rpcUrl, chainId) {
-    const cacheKey = `${address}-${chainId}`;
-    
-    try {
-      const provider = new ethers.JsonRpcProvider(await rpcService.getRpcUrlByChainId(chainId));
-      const networkNonce = await provider.getTransactionCount(address, 'pending');
-      
-      // Принудительно обновляем кэш
-      this.nonceCache.set(cacheKey, networkNonce);
-      
-      console.log(`[NonceManager] Force refreshed nonce for ${address}:${chainId} = ${networkNonce}`);
-      return networkNonce;
-    } catch (error) {
-      console.error(`[NonceManager] Force refresh failed for ${address}:${chainId}:`, error.message);
-      throw error;
-    }
-  }
-
-  /**
    * latest + pending: если pending > latest — в mempool застрявшие tx.
    * Filler/replacement без bump fee жгут газ (replacement underpriced).
    */

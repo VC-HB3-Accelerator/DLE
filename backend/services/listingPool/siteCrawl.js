@@ -1,5 +1,7 @@
 'use strict';
 
+const { safeFetchText } = require('../../utils/safeHttpFetch');
+
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
 
@@ -45,23 +47,21 @@ function extractUrls(html, pageUrl) {
   };
 }
 
-async function crawlPages(urls, { limit = 3 } = {}) {
+async function crawlPages(urls, { limit = 3, fetchPage = safeFetchText } = {}) {
   const pages = Array.isArray(urls) ? urls.filter(Boolean).slice(0, limit) : [];
   const images = [];
   const videos = [];
   for (const pageUrl of pages) {
     const allowHost = hostOf(pageUrl);
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 12000);
     try {
-      const res = await fetch(pageUrl, {
-        signal: ctrl.signal,
+      const res = await fetchPage(pageUrl, {
+        timeoutMs: 12000,
+        maxBytes: 2 * 1024 * 1024,
+        maxRedirects: 3,
         headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
-        redirect: 'follow',
       });
-      if (!res.ok) continue;
-      const html = await res.text();
-      const found = extractUrls(html, pageUrl);
+      if (!sameHost(res.url, allowHost)) continue;
+      const found = extractUrls(res.body, res.url);
       for (const url of found.images) {
         if (sameHost(url, allowHost)) images.push(url);
       }
@@ -70,8 +70,6 @@ async function crawlPages(urls, { limit = 3 } = {}) {
       }
     } catch {
       /* skip page */
-    } finally {
-      clearTimeout(timer);
     }
   }
   return {

@@ -13,6 +13,11 @@ import {
   hasActionPermission
 } from '@/shared/roleActionCaps.js';
 import { hasPermission as hasPermissionDefault } from '@/shared/permissions.js';
+import {
+  userId as sessionUserId,
+  isAuthenticated as sessionAuthenticated,
+  userAccessLevel as sessionAccessLevel
+} from '@/composables/useAuth';
 
 const actions = ref(null);
 const role = ref('guest');
@@ -20,17 +25,10 @@ const loaded = ref(false);
 let inflight = null;
 
 function sessionFallbackRole() {
-  try {
-    // eslint-disable-next-line global-require, import/no-cycle
-    const auth = require('./useAuth.js');
-    if (!auth.isAuthenticated?.value) return 'guest';
-    const level = String(auth.userAccessLevel?.value?.level || '').toLowerCase();
-    if (level === 'editor' || level === 'readonly' || level === 'user') return level;
-    if (auth.userId?.value) return 'user';
-    return 'guest';
-  } catch {
-    return 'guest';
-  }
+  if (!sessionAuthenticated?.value) return 'guest';
+  const level = String(sessionAccessLevel?.value?.level || '').toLowerCase();
+  if (level === 'editor' || level === 'readonly' || level === 'user') return level;
+  return sessionUserId?.value ? 'user' : 'guest';
 }
 
 export function invalidateActionAccess() {
@@ -47,8 +45,10 @@ export async function ensureActionAccessLoaded(force = false) {
 
   inflight = (async () => {
     try {
+      // Ждёт guard роутера: при подвисшем API — дефолты роли, а не бесконечная загрузка
       const { data } = await api.get('/settings/my-action-access', {
-        headers: { 'Cache-Control': 'no-store' }
+        headers: { 'Cache-Control': 'no-store' },
+        timeout: 5000
       });
       if (data?.success && data.data?.actions) {
         role.value = roleKeyForActions(data.data.role);

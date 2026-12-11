@@ -14,13 +14,14 @@ const {
   normalizeAddress,
   getSettings,
   getProduct,
-  countWalletSlots,
+  countWalletReservations,
+  lockWalletProduct,
+  assertWalletCapacity,
+  expireAwaitingReservations,
   assertPayTokenErc20,
+  verifyPaymentTransfer,
 } = require('./storeService');
 const {
-  TRANSFER_TOPIC,
-  transferToTopic,
-  parseTransferLog,
   fromUnits,
 } = require('./voiceCallAmount');
 const rpcProviderService = require('./rpcProviderService');
@@ -45,37 +46,6 @@ async function listUsedPayTxHashes({ chainId, payTokenAddress }) {
     ...orderTx.map((r) => r.h).filter(Boolean),
     ...checkoutTx.map((r) => r.h).filter(Boolean),
   ]);
-}
-
-/**
- * Сколько более ранних awaiting с тем же buyer+token+суммой —
- * чтобы N-й платёж закрывал N-ю по времени заявку.
- */
-async function countOlderAwaitingSameAmount({
-  table,
-  id,
-  buyer,
-  payTokenAddress,
-  chainId,
-  amountUnits,
-  createdAt,
-}) {
-  const allowed = table === 'store_checkouts' ? 'store_checkouts' : null;
-  if (!allowed) {
-    throw new Error('invalid table');
-  }
-  const { rows } = await db.getQuery()(
-    `SELECT COUNT(*)::int AS c FROM store_checkouts
-     WHERE status = 'awaiting_payment'
-       AND lower(buyer) = lower($1)
-       AND lower(pay_token_address) = lower($2)
-       AND chain_id = $3
-       AND amount_unique_units = $4::numeric
-       AND created_at < $5
-       AND id <> $6`,
-    [buyer, payTokenAddress, chainId, String(amountUnits), createdAt, id]
-  );
-  return Number(rows[0]?.c || 0);
 }
 
 function slugify(title) {
@@ -120,6 +90,7 @@ async function getSectionBySlug(slug) {
   if (!rows[0] || !rows[0].active) {
     const err = new Error('Раздел не найден');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
   return mapSection(rows[0]);
@@ -130,6 +101,7 @@ async function createSection(payload) {
   if (!title) {
     const err = new Error('Укажите название раздела');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   let slug = String(payload.slug || '').trim() || slugify(title);
@@ -155,6 +127,7 @@ async function updateSection(id, payload) {
   if (!title) {
     const err = new Error('Укажите название раздела');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   let slug = String(payload.slug || '').trim() || slugify(title);
@@ -177,6 +150,7 @@ async function updateSection(id, payload) {
   if (!rows[0]) {
     const err = new Error('Раздел не найден');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
   return mapSection(rows[0]);
@@ -220,6 +194,7 @@ async function createCheckout({ items, buyerAddress, userId }) {
   if (!settings.treasury_address || !settings.primary_chain_id || !settings.primary_dle_address) {
     const err = new Error('Магазин не настроен');
     err.status = 400;
+    err.expose = true;
     err.code = 'STORE_NOT_CONFIGURED';
     throw err;
   }
@@ -228,6 +203,7 @@ async function createCheckout({ items, buyerAddress, userId }) {
   if (!list.length) {
     const err = new Error('Корзина пуста');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -240,19 +216,14 @@ async function createCheckout({ items, buyerAddress, userId }) {
     if (!product.published) {
       const err = new Error(`Товар не опубликован: ${product.title}`);
       err.status = 400;
+      err.expose = true;
       throw err;
     }
     let qty = Math.max(1, Number(raw.qty || 1));
     if (qty > Number(product.max_qty || 1)) {
       const err = new Error(`Максимум ${product.max_qty} шт. для «${product.title}»`);
       err.status = 400;
-      throw err;
-    }
-    const usedSlots = await countWalletSlots(null, product.id, buyer);
-    if (usedSlots >= product.max_payments_per_wallet) {
-      const err = new Error(`Лимит покупок для «${product.title}»`);
-      err.status = 409;
-      err.code = 'WALLET_LIMIT';
+      err.expose = true;
       throw err;
     }
     assertPayTokenErc20(product.pay_token_address);
@@ -260,6 +231,7 @@ async function createCheckout({ items, buyerAddress, userId }) {
     if (String(product.pay_token_address).toLowerCase() !== String(payToken).toLowerCase()) {
       const err = new Error('В одной оплате только один pay-токен. Разделите корзину.');
       err.status = 400;
+      err.expose = true;
       err.code = 'MIXED_PAY_TOKEN';
       throw err;
     }
@@ -286,6 +258,24 @@ async function createCheckout({ items, buyerAddress, userId }) {
   const client = await getPool().connect();
   try {
     await client.query('BEGIN');
+    await expireAwaitingReservations(client);
+    const byProduct = new Map();
+    for (const item of resolved) {
+      const key = String(item.product.id);
+      if (!byProduct.has(key)) byProduct.set(key, []);
+      byProduct.get(key).push(item);
+    }
+    for (const [productId, productItems] of [...byProduct.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      await lockWalletProduct(client, productId, buyer);
+      const { rows: productRows } = await client.query(
+        `SELECT max_payments_per_wallet, title FROM store_products WHERE id = $1 FOR UPDATE`,
+        [productId]
+      );
+      const lockedProduct = productRows[0];
+      const max = Number(lockedProduct?.max_payments_per_wallet || 1);
+      const used = await countWalletReservations(client, productId, buyer);
+      assertWalletCapacity(used, productItems.length, max, lockedProduct?.title);
+    }
     const { rows: checkoutRows } = await client.query(
       `INSERT INTO store_checkouts (
          buyer, user_id, status,
@@ -387,6 +377,7 @@ async function getCheckout(id) {
   if (!rows[0]) {
     const err = new Error('Checkout не найден');
     err.status = 404;
+    err.expose = true;
     throw err;
   }
   const { rows: items } = await db.getQuery()(
@@ -415,76 +406,42 @@ async function listCheckoutsCrm() {
   return out;
 }
 
-function parseTransferFrom(log) {
-  const base = parseTransferLog(log);
-  if (!base) return null;
-  const from = log.topics && log.topics[1]
-    ? ethers.getAddress(ethers.dataSlice(log.topics[1], 12))
-    : null;
-  return { ...base, from, logIndex: log.index != null ? Number(log.index) : null };
-}
-
 async function checkCheckoutPayment(checkoutId, { txHashHint = null } = {}) {
+  await expireAwaitingReservations();
   const checkout = await getCheckout(checkoutId);
   if (checkout.status === 'paid') return checkout;
-  if (checkout.status !== 'awaiting_payment') return checkout;
+  if (!['awaiting_payment', 'expired'].includes(checkout.status)) return checkout;
 
   const url = await rpcProviderService.getRpcUrlByChainId(Number(checkout.chain_id));
   if (!url) {
     const err = new Error('Нет RPC');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   const provider = new ethers.JsonRpcProvider(url, Number(checkout.chain_id));
   const currentBlock = await provider.getBlockNumber();
-  const logs = await provider.getLogs({
-    address: checkout.pay_token_address,
-    fromBlock: Math.max(currentBlock - 8000, 0),
-    toBlock: currentBlock,
-    topics: [TRANSFER_TOPIC, null, transferToTopic(checkout.treasury_address)],
-  });
-  const want = BigInt(checkout.amount_unique_units || checkout.sticker_units);
-  const buyer = String(checkout.buyer).toLowerCase();
-  const treasury = String(checkout.treasury_address).toLowerCase();
   const usedTx = await listUsedPayTxHashes({
     chainId: checkout.chain_id,
     payTokenAddress: checkout.pay_token_address,
   });
-  const older = await countOlderAwaitingSameAmount({
-    table: 'store_checkouts',
-    id: checkout.id,
-    buyer: checkout.buyer,
-    payTokenAddress: checkout.pay_token_address,
-    chainId: checkout.chain_id,
-    amountUnits: want.toString(),
-    createdAt: checkout.created_at,
-  });
-
-  const candidates = [];
-  for (const log of logs) {
-    if (txHashHint && String(log.transactionHash).toLowerCase() !== String(txHashHint).toLowerCase()) continue;
-    const parsed = parseTransferFrom(log);
-    if (!parsed || parsed.value !== want) continue;
-    if (String(parsed.to || '').toLowerCase() !== treasury) continue;
-    if (String(parsed.from || '').toLowerCase() !== buyer) continue;
-    const h = String(parsed.txHash || '').toLowerCase();
-    if (h && usedTx.has(h)) continue;
-    candidates.push(parsed);
+  const normalizedHint = String(txHashHint || '').trim().toLowerCase();
+  if (normalizedHint && usedTx.has(normalizedHint)) {
+    const err = new Error('Транзакция уже привязана к другому заказу');
+    err.status = 409;
+    err.expose = true;
+    err.code = 'TX_REPLAY';
+    throw err;
   }
-  // старейшие логи → старейшие заявки; явный txHash с страницы оплаты — эта заявка
-  candidates.sort((a, b) => {
-    const ba = Number(a.blockNumber || 0) - Number(b.blockNumber || 0);
-    if (ba !== 0) return ba;
-    return Number(a.logIndex || 0) - Number(b.logIndex || 0);
+  const matched = await verifyPaymentTransfer({
+    provider,
+    txHash: txHashHint,
+    row: checkout,
+    currentBlock,
   });
-  const matched = (txHashHint && candidates.length)
-    ? candidates[0]
-    : (candidates[older] || null);
   logger.info('[store] checkCheckoutPayment', {
     id: checkoutId,
-    older,
-    candidates: candidates.length,
-    hinted: Boolean(txHashHint),
+    hinted: true,
     matched: matched?.txHash || null,
   });
   if (!matched) return checkout;
@@ -496,10 +453,38 @@ async function checkCheckoutPayment(checkoutId, { txHashHint = null } = {}) {
       `SELECT * FROM store_checkouts WHERE id = $1 FOR UPDATE`,
       [checkoutId]
     );
-    if (!locked[0] || locked[0].status !== 'awaiting_payment') {
+    if (!locked[0] || !['awaiting_payment', 'expired'].includes(locked[0].status)) {
       await client.query('COMMIT');
       return getCheckout(checkoutId);
     }
+    const { rows: currentOrders } = await client.query(
+      `SELECT * FROM store_orders WHERE checkout_id = $1 ORDER BY product_id, id FOR UPDATE`,
+      [checkoutId]
+    );
+    await expireAwaitingReservations(client);
+    const orderIds = currentOrders.map((item) => item.id);
+    const byProduct = new Map();
+    for (const item of currentOrders) {
+      const key = String(item.product_id);
+      if (!byProduct.has(key)) byProduct.set(key, []);
+      byProduct.get(key).push(item);
+    }
+    for (const [productId, productOrders] of [...byProduct.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      await lockWalletProduct(client, productId, locked[0].buyer);
+      const { rows: productRows } = await client.query(
+        `SELECT max_payments_per_wallet, title FROM store_products WHERE id = $1 FOR UPDATE`,
+        [productId]
+      );
+      const product = productRows[0];
+      const max = Number(product?.max_payments_per_wallet || 1);
+      const used = await countWalletReservations(client, productId, locked[0].buyer, orderIds);
+      assertWalletCapacity(used, productOrders.length, max, product?.title);
+    }
+    // Сериализуем привязку одного tx hash между параллельными checkout/order.
+    await client.query(
+      `SELECT pg_advisory_xact_lock(hashtextextended(lower($1), 0))`,
+      [matched.txHash]
+    );
     const { rows: replay } = await client.query(
       `SELECT id FROM store_checkouts WHERE lower(tx_hash) = lower($1) AND id <> $2
        UNION ALL
@@ -513,14 +498,14 @@ async function checkCheckoutPayment(checkoutId, { txHashHint = null } = {}) {
     await client.query(
       `UPDATE store_checkouts
        SET status = 'paid', tx_hash = $2, tx_log_index = $3, paid_at = NOW(), updated_at = NOW()
-       WHERE id = $1`,
-      [checkoutId, matched.txHash, matched.logIndex]
+       WHERE id = $1 AND status = ANY($4::text[])`,
+      [checkoutId, matched.txHash, matched.logIndex, ['awaiting_payment', 'expired']]
     );
     await client.query(
       `UPDATE store_orders
        SET status = 'paid', tx_hash = $2, tx_log_index = $3, paid_at = NOW(), updated_at = NOW()
-       WHERE checkout_id = $1 AND status = 'awaiting_payment'`,
-      [checkoutId, matched.txHash, matched.logIndex]
+       WHERE checkout_id = $1 AND status = ANY($4::text[])`,
+      [checkoutId, matched.txHash, matched.logIndex, ['awaiting_payment', 'expired']]
     );
     await client.query('COMMIT');
     try {

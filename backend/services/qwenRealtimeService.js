@@ -10,7 +10,7 @@
 const WebSocket = require('ws');
 const logger = require('../utils/logger');
 
-/** DashScope intl: HTTP Omni = `qwen3.5-omni-*`; WS = `*-realtime`. Старый MaaS `qwen-audio-3.0-realtime-plus` на новом ключе 404. */
+/** Fallback env only — UI/save берут модели из каталога ключа. */
 const QWEN_AUDIO_REALTIME_MODEL = process.env.QWEN_AUDIO_REALTIME_MODEL || 'qwen3.5-omni-flash-realtime';
 const QWEN_INTERPRET_REALTIME_MODELS = Object.freeze([
   'qwen3.8-livetranslate-flash-realtime',
@@ -25,13 +25,98 @@ function isQwenRealtimeModelName(modelName) {
   return n.includes('realtime');
 }
 
-/** Для трубки: разговорная Omni. Не перевод, не ASR, не TTS. */
+/**
+ * Кандидат для трубки: realtime-диалог (Omni или legacy audio-realtime).
+ * Не перевод, не ASR, не TTS. Конкретные id не зашиваем — доступность по ключу.
+ */
 function isVoiceCallRealtimeModel(modelName) {
   const n = String(modelName || '').trim().toLowerCase();
   if (!isQwenRealtimeModelName(n)) return false;
-  if (!n.includes('omni')) return false;
   if (n.includes('livetranslate') || n.includes('asr') || n.includes('tts')) return false;
-  return true;
+  if (n.includes('omni')) return true;
+  return n.includes('audio');
+}
+
+function parseRealtimeProbeEvent(raw) {
+  try {
+    return JSON.parse(String(raw));
+  } catch {
+    return null;
+  }
+}
+
+function isRealtimeProbeSuccess(event) {
+  if (!event || typeof event !== 'object') return false;
+  const t = String(event.type || '');
+  return t === 'session.created' || t === 'session.updated';
+}
+
+function isRealtimeProbeFailure(event) {
+  if (!event || typeof event !== 'object') return false;
+  if (String(event.type || '') === 'error') return true;
+  const code = String(event.code || '');
+  return Boolean(code) && !event.type;
+}
+
+function checkVoiceCallRealtimeModel(settings, model, timeoutMs = 10000) {
+  return new Promise((resolve) => {
+    if (!settings?.api_key || !isVoiceCallRealtimeModel(model)) {
+      resolve(false);
+      return;
+    }
+
+    let settled = false;
+    let ws;
+    const finish = (available) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        ws?.close();
+      } catch {
+        /* ignore */
+      }
+      resolve(available);
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+
+    try {
+      ws = new WebSocket(realtimeWsUrlFromCompatibleBase(settings.base_url, model), {
+        headers: {
+          Authorization: `Bearer ${settings.api_key}`,
+          'x-dashscope-dataInspection': 'disable'
+        }
+      });
+      ws.on('open', () => {
+        /* session.created часто приходит сам; session.update не обязателен для probe */
+      });
+      ws.on('message', (raw) => {
+        const event = parseRealtimeProbeEvent(raw);
+        if (isRealtimeProbeSuccess(event)) finish(true);
+        else if (isRealtimeProbeFailure(event)) finish(false);
+      });
+      ws.on('error', () => finish(false));
+      ws.on('unexpected-response', () => finish(false));
+      ws.on('close', () => finish(false));
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+async function getAvailableVoiceCallRealtimeModels(settings, candidates = []) {
+  const modelIds = [...new Set(
+    candidates
+      .map((item) => String(item?.id || item || '').trim())
+      .filter(isVoiceCallRealtimeModel)
+  )];
+  const checks = await Promise.all(
+    modelIds.map(async (id) => ({
+      id,
+      available: await checkVoiceCallRealtimeModel(settings, id)
+    }))
+  );
+  return checks.filter((item) => item.available).map(({ id }) => ({ id }));
 }
 
 function isInterpretationRealtimeModel(modelName) {
@@ -322,6 +407,8 @@ module.exports = {
   getAvailableInterpretationRealtimeModels,
   isQwenRealtimeModelName,
   isVoiceCallRealtimeModel,
+  checkVoiceCallRealtimeModel,
+  getAvailableVoiceCallRealtimeModels,
   realtimeWsUrlFromCompatibleBase,
   pcm16leFromWav,
   extractEventText,

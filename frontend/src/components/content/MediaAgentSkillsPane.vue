@@ -157,6 +157,7 @@ const categoryChips = computed(() => ([
   { id: 'data', label: t('content.media.agent.catData') },
   { id: 'research', label: t('content.media.agent.catResearch') },
   { id: 'productivity', label: t('content.media.agent.catProductivity') },
+  { id: 'orchestrator', label: t('content.media.agent.catOrchestrator') },
 ]));
 
 const source = computed(() => (tab.value === 'mine' ? mine.value : marketplace.value));

@@ -15,6 +15,10 @@ const updatesHubSettingsService = require('./updatesHubSettingsService');
 const updatesEntitlementAuditService = require('./updatesEntitlementAuditService');
 const { MODULE_IDS } = require('../constants/moduleIds');
 const { resolveBookSlot } = require('../utils/bookModuleSlot');
+const {
+  withEphemeralJsonRpcProvider,
+  withRpcTimeout,
+} = require('../utils/ephemeralJsonRpc');
 
 const ZERO = ethers.ZeroAddress;
 const TOKEN_DECIMALS = 18;
@@ -29,6 +33,9 @@ const ERC20_ABI = ['function balanceOf(address owner) view returns (uint256)'];
 
 /** @type {Map<string, { expiresAt: number, value: object }>} */
 const entitlementCache = new Map();
+/** @type {Map<string, Promise<object>>} */
+const entitlementInflight = new Map();
+let entitlementGeneration = 0;
 
 function normalizeDleContract(dleContract) {
   return String(dleContract || '').trim().toLowerCase();
@@ -42,17 +49,10 @@ function deny(reason, details = {}) {
   logger.warn('updates.entitlement.deny', { reason, ...details });
   const err = new Error('Not entitled to updates');
   err.status = 403;
+  err.expose = true;
   err.code = reason;
   err.details = details;
   return err;
-}
-
-function withTimeout(promise, ms, label = 'RPC') {
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${label} timeout after ${ms}ms`)), ms);
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 async function withRetries(fn, retries = RPC_RETRIES) {
@@ -68,19 +68,6 @@ async function withRetries(fn, retries = RPC_RETRIES) {
     }
   }
   throw lastError;
-}
-
-function createProvider(rpcUrl) {
-  const provider = new ethers.JsonRpcProvider(rpcUrl, undefined, {
-    polling: false,
-    staticNetwork: true,
-  });
-  try {
-    provider._getConnection().timeout = RPC_TIMEOUT_MS;
-  } catch {
-    // ignore — не все версии ethers дают _getConnection
-  }
-  return provider;
 }
 
 async function buildNetworkMap() {
@@ -106,20 +93,15 @@ async function resolveTreasuryAddress(dleContract, chainId) {
   return withRetries(async () => {
     return rpcProviderService.withRpcFailover(
       { chainId, rpcUrls },
-      async (rpcUrl) => {
-        const provider = createProvider(rpcUrl);
-        try {
-          const dle = new ethers.Contract(dleContract, DLE_ABI, provider);
-          const slot = await withTimeout(
-            resolveBookSlot(dle, 'treasury'),
-            RPC_TIMEOUT_MS,
-            'getModuleAddress'
-          );
-          return String(slot.moduleAddress);
-        } finally {
-          if (typeof provider.destroy === 'function') provider.destroy();
-        }
-      }
+      (rpcUrl) => withEphemeralJsonRpcProvider(rpcUrl, chainId, RPC_TIMEOUT_MS, async (provider) => {
+        const dle = new ethers.Contract(dleContract, DLE_ABI, provider);
+        const slot = await withRpcTimeout(
+          resolveBookSlot(dle, 'treasury'),
+          RPC_TIMEOUT_MS,
+          'getModuleAddress'
+        );
+        return String(slot.moduleAddress);
+      })
     );
   });
 }
@@ -145,19 +127,15 @@ async function readTokenBalance(tokenAddress, holder, chainId) {
   return withRetries(async () => {
     const balance = await rpcProviderService.withRpcFailover(
       { chainId, rpcUrls },
-      async (rpcUrl) => {
-        const provider = createProvider(rpcUrl);
-        try {
+      (rpcUrl) => withEphemeralJsonRpcProvider(
+        rpcUrl,
+        chainId,
+        RPC_TIMEOUT_MS,
+        async (provider) => {
           const token = new ethers.Contract(tokenAddress, ERC20_ABI, provider);
-          return await withTimeout(
-            token.balanceOf(holder),
-            RPC_TIMEOUT_MS,
-            'balanceOf'
-          );
-        } finally {
-          if (typeof provider.destroy === 'function') provider.destroy();
+          return withRpcTimeout(token.balanceOf(holder), RPC_TIMEOUT_MS, 'balanceOf');
         }
-      }
+      )
     );
     return BigInt(balance.toString());
   });
@@ -173,13 +151,16 @@ function cacheGet(key) {
   return hit.value;
 }
 
-function cacheSet(key, value) {
+function cacheSet(key, value, generation = entitlementGeneration) {
+  if (generation !== entitlementGeneration) return;
   if (!CACHE_TTL_MS || CACHE_TTL_MS <= 0) return;
   entitlementCache.set(key, { value, expiresAt: Date.now() + CACHE_TTL_MS });
 }
 
 function clearEntitlementCache() {
+  entitlementGeneration += 1;
   entitlementCache.clear();
+  entitlementInflight.clear();
 }
 
 function shouldCacheDeny(reason) {
@@ -216,6 +197,7 @@ async function assertEntitled(
   if (!isValidAddress(contract)) {
     const err = new Error('Invalid dleContract');
     err.status = 400;
+    err.expose = true;
     err.code = 'invalid_dle';
     logger.warn('updates.entitlement.deny', { reason: 'invalid_dle', dleContract });
     await writeAudit({
@@ -281,9 +263,33 @@ async function assertEntitled(
     });
   }
 
+  const existingFlight = entitlementInflight.get(cacheKey);
+  if (existingFlight) {
+    try {
+      await existingFlight;
+    } catch (error) {
+      // Кэшируемые отказы ниже пройдут через cache path. Транзиентную
+      // rpc_error не повторяем каскадом, но аудитируем отдельно для caller.
+      if (!cacheGet(cacheKey)) {
+        await writeAudit({
+          dleContract: contract,
+          result: 'deny',
+          reason: error.code || 'rpc_error',
+          userId,
+          walletAddress,
+          requestId,
+        }, deps);
+        throw error;
+      }
+    }
+    return assertEntitled({ dleContract, userId, walletAddress, requestId }, deps);
+  }
+
+  const generation = entitlementGeneration;
+  const computation = (async () => {
   const tokens = await getAllAuthTokens();
   if (!tokens.length) {
-    cacheSet(cacheKey, { ok: false, reason: 'no_auth_tokens' });
+    cacheSet(cacheKey, { ok: false, reason: 'no_auth_tokens' }, generation);
     await writeAudit({
       dleContract: contract,
       result: 'deny',
@@ -406,7 +412,7 @@ async function assertEntitled(
         balance: balanceHuman,
         min_balance: minHuman,
       });
-      cacheSet(cacheKey, ok);
+      cacheSet(cacheKey, ok, generation);
       await writeAudit({
         dleContract: contract,
         result: 'ok',
@@ -443,7 +449,7 @@ async function assertEntitled(
       : 'below_min';
 
   if (shouldCacheDeny(reason)) {
-    cacheSet(cacheKey, { ok: false, reason });
+    cacheSet(cacheKey, { ok: false, reason }, generation);
   }
 
   await writeAudit({
@@ -462,6 +468,15 @@ async function assertEntitled(
   }, deps);
 
   throw deny(reason, { dleContract: contract });
+  })();
+  entitlementInflight.set(cacheKey, computation);
+  try {
+    return await computation;
+  } finally {
+    if (entitlementInflight.get(cacheKey) === computation) {
+      entitlementInflight.delete(cacheKey);
+    }
+  }
 }
 
 module.exports = {

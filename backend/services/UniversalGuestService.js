@@ -179,6 +179,13 @@ class UniversalGuestService {
       
       logger.info(`[UniversalGuestService] Сохранено сообщение гостя: ${identifier}, id: ${messageId}, тип: ${processedContent ? processedContent.type : 'text'}`);
 
+      try {
+        const { broadcastGuestChatUpdate } = require('../wsHub');
+        broadcastGuestChatUpdate(identifier);
+      } catch (wsErr) {
+        logger.warn(`[UniversalGuestService] guest live notify: ${wsErr.message}`);
+      }
+
       return {
         success: true,
         messageId: messageId,
@@ -288,6 +295,13 @@ class UniversalGuestService {
 
       logger.info(`[UniversalGuestService] Сохранен AI ответ для гостя: ${identifier}, id: ${rows[0].id}`);
 
+      try {
+        const { broadcastGuestChatUpdate } = require('../wsHub');
+        broadcastGuestChatUpdate(identifier);
+      } catch (wsErr) {
+        logger.warn(`[UniversalGuestService] guest live notify: ${wsErr.message}`);
+      }
+
       return {
         success: true,
         messageId: rows[0].id,
@@ -335,6 +349,61 @@ class UniversalGuestService {
       logger.error('[UniversalGuestService] Ошибка получения истории:', error);
       throw error;
     }
+  }
+
+  /**
+   * История для UI web-гостя (лайв reload).
+   * @param {string} identifier — web:guest_…
+   * @param {string} guestId — guest_… для URL вложений
+   */
+  async getUiHistory(identifier, guestId) {
+    const encryptionKey = encryptionUtils.getEncryptionKey();
+    const { rows } = await db.getQuery()(
+      `SELECT
+         id,
+         decrypt_text(content_encrypted, $2) AS content,
+         is_ai,
+         metadata,
+         channel,
+         created_at,
+         decrypt_text(attachment_filename_encrypted, $2) AS attachment_filename,
+         decrypt_text(attachment_mimetype_encrypted, $2) AS attachment_mimetype,
+         attachment_size
+       FROM unified_guest_messages
+       WHERE decrypt_text(identifier_encrypted, $2) = $1
+       ORDER BY created_at ASC`,
+      [identifier, encryptionKey]
+    );
+
+    const gid = String(guestId || '').trim();
+    return rows.map((row) => {
+      let metadata = row.metadata || {};
+      if (typeof metadata === 'string') {
+        try { metadata = JSON.parse(metadata); } catch { metadata = {}; }
+      }
+      const isAi = Boolean(row.is_ai);
+      const attachments = row.attachment_filename
+        ? [{
+          originalname: row.attachment_filename,
+          mimetype: row.attachment_mimetype,
+          size: row.attachment_size,
+          url: `/api/chat/guest-attachment/${row.id}${gid ? `?guestId=${encodeURIComponent(gid)}` : ''}`
+        }]
+        : null;
+      return {
+        id: row.id,
+        content: row.content,
+        sender_type: isAi ? 'assistant' : 'user',
+        role: isAi ? 'assistant' : 'user',
+        isGuest: true,
+        isLocal: false,
+        channel: row.channel,
+        metadata,
+        timestamp: row.created_at,
+        created_at: row.created_at,
+        attachments
+      };
+    });
   }
 
   /**

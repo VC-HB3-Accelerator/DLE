@@ -17,6 +17,10 @@
 const { ethers } = require('ethers');
 const db = require('../db');
 const logger = require('../utils/logger');
+const {
+  withEphemeralJsonRpcProvider,
+  withRpcTimeout,
+} = require('../utils/ephemeralJsonRpc');
 
 async function getUserTokenBalances(address) {
   if (!address) return [];
@@ -73,45 +77,32 @@ async function getUserTokenBalances(address) {
     logger.info(`[tokenBalanceService] Найдено RPC URL для ${token.network}: ${rpcUrls.length}`);
 
     let balance = '0';
-    
+
     try {
       logger.info(`[tokenBalanceService] Получение баланса для ${token.name} (${token.address}) в сети ${token.network} для адреса ${address}`);
-      
+
       const rawBalance = await rpcService.withRpcFailover(
         { chainId, rpcUrls },
-        async (rpcUrl) => {
-          const provider = new ethers.JsonRpcProvider(rpcUrl, undefined, {
-            polling: false,
-            staticNetwork: true
-          });
-          provider._getConnection().timeout = 10000; // 10 секунд
-          try {
-            const tokenContract = new ethers.Contract(token.address, ERC20_ABI, provider);
-            const balancePromise = tokenContract.balanceOf(address);
-            const timeoutPromise = new Promise((_, reject) =>
-              setTimeout(() => reject(new Error('Request timeout')), 10000)
-            );
-            return await Promise.race([balancePromise, timeoutPromise]);
-          } finally {
-            if (typeof provider.destroy === 'function') provider.destroy();
-          }
-        }
+        (rpcUrl) => withEphemeralJsonRpcProvider(rpcUrl, chainId, 10000, async (provider) => {
+          const tokenContract = new ethers.Contract(token.address, ERC20_ABI, provider);
+          return withRpcTimeout(tokenContract.balanceOf(address), 10000, 'balanceOf');
+        })
       );
       balance = ethers.formatUnits(rawBalance, 18);
-      
+
       if (!balance || isNaN(Number(balance))) balance = '0';
-      
+
       logger.info(`[tokenBalanceService] Баланс получен для ${token.name}: ${balance}`);
     } catch (e) {
       logger.error(
         `[tokenBalanceService] Ошибка получения баланса для ${token.name} (${token.address}) в сети ${token.network}:`,
         e.message || e
       );
-      
+
       // Проверяем тип ошибки для лучшей диагностики
       const errorMessage = e.message || e.toString();
       let errorType = 'Неизвестная ошибка';
-      
+
       if (errorMessage.includes('timeout') || errorMessage.includes('TIMEOUT')) {
         errorType = 'Таймаут соединения - возможно, нужен VPN';
       } else if (errorMessage.includes('ECONNREFUSED') || errorMessage.includes('ENOTFOUND')) {
@@ -119,9 +110,9 @@ async function getUserTokenBalances(address) {
       } else if (errorMessage.includes('NETWORK_ERROR')) {
         errorType = 'Ошибка сети - проверьте интернет-соединение';
       }
-      
+
       balance = '0';
-      
+
       // Добавляем информацию об ошибке в результат
       results.push({
         network: displayNetwork,
@@ -137,7 +128,7 @@ async function getUserTokenBalances(address) {
       });
       continue;
     }
-    
+
     // Добавляем успешный результат
     results.push({
       network: displayNetwork,

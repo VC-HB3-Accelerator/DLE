@@ -9,6 +9,7 @@
 const axios = require('axios');
 const WebSocket = require('ws');
 const logger = require('../utils/logger');
+const { safeFetchBuffer } = require('../utils/safeHttpFetch');
 const {
   realtimeWsUrlFromCompatibleBase,
   pcm16leFromWav,
@@ -84,13 +85,19 @@ async function synthesizeHttp(providerSettings, text, language) {
     return { pcm: audio.data };
   }
   if (audio.url) {
-    const file = await axios.get(audio.url, { responseType: 'arraybuffer', timeout: 20000 });
-    const buf = Buffer.from(file.data);
+    const file = await safeFetchBuffer(audio.url, {
+      timeoutMs: 20000,
+      maxBytes: 20 * 1024 * 1024,
+      maxRedirects: 3,
+      allowedContentTypes: ['audio/', 'application/octet-stream'],
+      headers: { Accept: 'audio/*' },
+    });
+    const buf = file.body;
     const pcm = pcm16leFromWav(buf);
     if (pcm && pcm !== buf) {
       return { pcm: pcm.toString('base64') };
     }
-    const mime = String(file.headers?.['content-type'] || 'audio/wav');
+    const mime = String(file.contentType || 'audio/wav');
     return { file: buf.toString('base64'), mime };
   }
   throw new Error('TTS HTTP: пустой ответ');

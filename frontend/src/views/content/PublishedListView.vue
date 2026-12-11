@@ -21,6 +21,7 @@
 
       <!-- Список документов -->
       <div v-else class="published-page__list-wrap">
+        <h1 class="semantic-page-title">{{ t('content.publishedList.pageTitle') }}</h1>
         <BlogFeedToolbar v-model="activeFilter" :filters="sectionFilters">
           <button
             v-if="canCreatePage"
@@ -48,7 +49,7 @@
             :key="page.id"
             class="published-page__item"
           >
-            <button type="button" class="published-page__item-main" @click="openPublic(page.id)">
+            <button type="button" class="published-page__item-main" @click="openPublic(page)">
               <span class="published-page__item-title">{{ page.title }}</span>
               <span
                 v-if="page.summary && page.summary.trim() !== (page.title || '').trim()"
@@ -350,12 +351,15 @@ watch(activeFilter, (slug) => {
   syncSectionToRoute(slug);
 });
 
-function openPublic(id) {
-  const query = { page: id };
-  if (activeFilter.value && activeFilter.value !== ALL_FILTER) {
-    query.section = activeFilter.value;
+function openPublic(page) {
+  if (page?.slug) {
+    router.push({
+      name: 'content-published-slug',
+      params: { slug: page.slug },
+    }).catch(() => {});
+    return;
   }
-  router.push({ name: 'content-published', query }).catch(() => {});
+  router.push({ name: 'content-published', query: { page: page?.id } }).catch(() => {});
 }
 
 function goToIndex() {
@@ -402,6 +406,26 @@ function formatDate(date) {
     month: 'short',
     day: 'numeric',
   });
+}
+
+function applyPublishedSeo() {
+  const title = t('content.publishedList.pageTitle');
+  const description = t('content.publishedList.pageSubtitle');
+  document.title = title;
+  let meta = document.querySelector('meta[name="description"]');
+  if (!meta) {
+    meta = document.createElement('meta');
+    meta.setAttribute('name', 'description');
+    document.head.appendChild(meta);
+  }
+  meta.setAttribute('content', description);
+  let canonical = document.querySelector('link[rel="canonical"]');
+  if (!canonical) {
+    canonical = document.createElement('link');
+    canonical.setAttribute('rel', 'canonical');
+    document.head.appendChild(canonical);
+  }
+  canonical.setAttribute('href', `${window.location.origin}/content/published`);
 }
 
 function editPageStructure(page) {
@@ -470,7 +494,7 @@ async function loadPages() {
   try {
     isLoading.value = true;
     const [loadedPages, active] = await Promise.all([
-      pagesService.getPublishedPagesList(),
+      pagesService.getPublicPages(),
       legalPacksService.getActivePack().catch(() => null),
     ]);
     pages.value = Array.isArray(loadedPages) ? loadedPages : [];
@@ -484,6 +508,7 @@ async function loadPages() {
 }
 
 onMounted(async () => {
+  applyPublishedSeo();
   await ensureScreenAccessLoaded();
   applySectionFromRoute();
   await loadPages();
@@ -505,6 +530,18 @@ onBeforeUnmount(() => {
   flex-direction: column;
   min-height: calc(100vh - 40px);
   background: transparent;
+}
+
+.semantic-page-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .published-page__toolbar {

@@ -133,7 +133,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, defineProps, defineEmits } from 'vue';
+import { ref, computed, onMounted, onUnmounted, defineProps, defineEmits } from 'vue';
 import { useI18n } from 'vue-i18n';
 import BaseLayout from '../../components/BaseLayout.vue';
 import PageCloseButton from '@/components/PageCloseButton.vue';
@@ -256,16 +256,18 @@ function loadDlesFromStorage() {
   }
 }
 
-onMounted(() => {
-  window.addEventListener('clear-application-data', () => {
-    dles.value = [];
-  });
-  
-  window.addEventListener('refresh-application-data', () => {
-    loadDlesFromStorage();
-  });
+const clearApplicationData = () => { dles.value = []; };
+const refreshApplicationData = () => { loadDlesFromStorage(); };
 
+onMounted(() => {
+  window.addEventListener('clear-application-data', clearApplicationData);
+  window.addEventListener('refresh-application-data', refreshApplicationData);
   loadDlesFromStorage();
+});
+
+onUnmounted(() => {
+  window.removeEventListener('clear-application-data', clearApplicationData);
+  window.removeEventListener('refresh-application-data', refreshApplicationData);
 });
 </script>
 

@@ -207,7 +207,7 @@ function updatePublicPagesMetaTags() {
   updateOrCreateMeta('og:url', canonicalUrl, 'property');
   
   // Robots meta
-  updateOrCreateMeta('robots', 'index, follow');
+  updateOrCreateMeta('robots', 'noindex, follow');
 }
 
 // Загрузка данных

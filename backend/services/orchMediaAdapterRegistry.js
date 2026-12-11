@@ -32,6 +32,7 @@ function adapterError(role, model) {
   const error = new Error(`Нет adapter для role=${role}, model=${model}`);
   error.code = 'ADAPTER_UNAVAILABLE';
   error.status = 400;
+  error.expose = true;
   return error;
 }
 
@@ -45,7 +46,8 @@ function resolveAdapter({ role, model }) {
   }
   if (role !== 'image_gen') throw adapterError(role, model);
 
-  if (/^qwen-image-3(?:[.-]|$)/.test(id)) return ADAPTERS.images_generations;
+  // token-plan / qwencloud: /images/generations → 404; multimodal-generation — ок (probe 2026-11-01).
+  if (/^qwen-image-3(?:[.-]|$)/.test(id)) return ADAPTERS.multimodal_image;
   if (/t2i|wanx/.test(id)) return ADAPTERS.async_t2i;
   if (/wan.*image|i2i|image/.test(id)) return ADAPTERS.multimodal_image;
   throw adapterError(role, model);

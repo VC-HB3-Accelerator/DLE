@@ -59,6 +59,8 @@
   --color-primary-light: color-mix(in srgb, var(--theme-primary) 14%, white);
   --color-success: var(--theme-primary);
   --color-success-hover: var(--theme-primary-hover);
+  /* Фирменный жёлтый (лента, карусели, фильтры, плавающие кнопки) */
+  --color-brand-yellow: #ffff00;
 
   /* ========================================================================
    * B. КАРКАС (не редактор)
@@ -112,6 +114,10 @@
   --button-gap: var(--spacing-md);
 
   --form-gap: var(--spacing-md);
+  --feed-form-width: 640px;
+  --segmented-control-height: 32px;
+  --segmented-control-min-width: 56px;
+  --segmented-control-padding-x: 14px;
 
   --block-padding: 24px;
   --block-padding-mobile: 16px;
@@ -138,8 +144,9 @@
    * D. ФИЧА-СПЕЦИФИКА
    * ======================================================================== */
   --color-telegram: #4a6d82;
-  --color-user-message: #f3f4f6;
-  --color-ai-message: #f8f8f8;
+  /* Свои справа — чуть плотнее; чужие/ИИ слева — светлее (иначе пузыри неразличимы) */
+  --color-user-message: #e8eef5;
+  --color-ai-message: #f3f4f6;
   --color-system-message: #f5f3ef;
   --color-system-text: #8a6a4a;
 

@@ -74,6 +74,7 @@ async function createInvoice(owner, packageId) {
   if (!settings.enabled) {
     const err = new Error('Звонки выключены');
     err.status = 403;
+    err.expose = true;
     err.code = 'CALLS_DISABLED';
     throw err;
   }
@@ -81,12 +82,14 @@ async function createInvoice(owner, packageId) {
   if (!pkg) {
     const err = new Error('Пакет не найден');
     err.status = 400;
+    err.expose = true;
     err.code = 'PACKAGE_NOT_FOUND';
     throw err;
   }
   if (!settingsService.packageNeedsPayment(settings, pkg)) {
     const err = new Error('Этот пакет бесплатный, оплата не нужна');
     err.status = 400;
+    err.expose = true;
     err.code = 'PACKAGE_FREE';
     throw err;
   }
@@ -95,6 +98,7 @@ async function createInvoice(owner, packageId) {
   if (stickerUnits <= 0n) {
     const err = new Error('У пакета нулевая цена');
     err.status = 400;
+    err.expose = true;
     err.code = 'PACKAGE_FREE';
     throw err;
   }
@@ -160,18 +164,21 @@ async function getInvoice(id, owner) {
   if (!row) {
     const err = new Error('Счёт не найден');
     err.status = 404;
+    err.expose = true;
     err.code = 'INVOICE_NOT_FOUND';
     throw err;
   }
   if (owner && row.owner_type === 'user' && Number(row.owner_user_id) !== Number(owner.ownerUserId)) {
     const err = new Error('Нет доступа к счёту');
     err.status = 403;
+    err.expose = true;
     err.code = 'INVOICE_FORBIDDEN';
     throw err;
   }
   if (owner && row.owner_type === 'guest' && String(row.owner_guest_id) !== String(owner.ownerGuestId || '')) {
     const err = new Error('Нет доступа к счёту');
     err.status = 403;
+    err.expose = true;
     err.code = 'INVOICE_FORBIDDEN';
     throw err;
   }
@@ -184,6 +191,7 @@ async function getProvider(chainId) {
   if (!url) {
     const err = new Error('Для этой сети нет RPC. Добавьте его в таблицу провайдеров.');
     err.status = 400;
+    err.expose = true;
     err.code = 'RPC_MISSING';
     throw err;
   }
@@ -257,6 +265,7 @@ async function checkInvoice(id, owner) {
     );
     const err = new Error('Эта транзакция уже привязана к другому счёту');
     err.status = 409;
+    err.expose = true;
     err.code = 'TX_REPLAY';
     throw err;
   }
@@ -310,6 +319,7 @@ async function debitCredit(owner, seconds) {
   if (!key || !need) {
     const err = new Error('Нечего списывать');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   const { rows } = await db.getQuery()(
@@ -322,6 +332,7 @@ async function debitCredit(owner, seconds) {
   if (!rows[0]) {
     const err = new Error('Недостаточно оплаченных минут');
     err.status = 403;
+    err.expose = true;
     err.code = 'CALL_PAYMENT_REQUIRED';
     throw err;
   }

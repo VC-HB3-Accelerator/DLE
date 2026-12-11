@@ -12,6 +12,21 @@
   >
     <template v-if="iconOnly">
       <button
+        v-if="showChat"
+        type="button"
+        class="listing-contact__icon-btn"
+        :disabled="busy"
+        :title="t('blog.listingContact.chat')"
+        :aria-label="t('blog.listingContact.chat')"
+        @click="onChat"
+      >
+        <span class="listing-contact__icon-wrap">
+          <BlogGlyph name="messages" />
+        </span>
+        <span class="listing-contact__text">{{ t('blog.listingContact.chat') }}</span>
+      </button>
+      <button
+        v-if="showCall"
         type="button"
         class="listing-contact__icon-btn"
         :disabled="busy"
@@ -27,6 +42,16 @@
     </template>
     <template v-else>
       <button
+        v-if="showChat"
+        type="button"
+        class="btn btn-outline btn-sm listing-contact__btn"
+        :disabled="busy"
+        @click="onChat"
+      >
+        {{ t('blog.listingContact.chat') }}
+      </button>
+      <button
+        v-if="showCall"
         type="button"
         class="btn btn-outline btn-sm listing-contact__btn"
         :disabled="busy"
@@ -42,15 +67,16 @@
 <script setup>
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import eventBus from '../../utils/eventBus';
 import { useAuthContext } from '../../composables/useAuth';
+import { useNotifications } from '../../composables/useNotifications';
 import listingContactService from '../../services/listingContactService';
 import {
-  saveListingIntent,
   loadListingIntent,
   clearListingIntent,
 } from '../../utils/listingIntent';
+import { listingPath } from '../../constants/listingsPath';
 import BlogGlyph from './BlogGlyph.vue';
 
 const props = defineProps({
@@ -59,15 +85,22 @@ const props = defineProps({
   ownerUserId: { type: [Number, String], default: null },
   isAuthenticated: { type: Boolean, default: false },
   compact: { type: Boolean, default: false },
-  /** Иконка телефона в стиле ряда лайк/шара/просмотры (карточка ленты) */
+  /** Иконки в стиле ряда лайк/шара/просмотры (карточка ленты) */
   iconOnly: { type: Boolean, default: false },
 });
 
 const { t } = useI18n();
+const route = useRoute();
 const router = useRouter();
+
+function consultPrefix() {
+  return t('blog.listingContact.consultPrefix');
+}
 const auth = useAuthContext();
+const { showErrorMessage } = useNotifications();
 
 const editorConfigured = ref(false);
+const bookingEditorUserId = ref(null);
 const busy = ref(false);
 const message = ref('');
 const intentHandled = ref(false);
@@ -77,56 +110,108 @@ const currentUserId = computed(() => {
   return Number.isInteger(id) && id > 0 ? id : null;
 });
 
-const isOwnListing = computed(() => {
+const ownerId = computed(() => {
   const owner = Number(props.ownerUserId);
-  if (!Number.isInteger(owner) || owner <= 0 || !currentUserId.value) return false;
-  return owner === currentUserId.value;
+  return Number.isInteger(owner) && owner > 0 ? owner : null;
 });
 
-const visible = computed(
+const isOwnListing = computed(() => {
+  if (!ownerId.value || !currentUserId.value) return false;
+  return ownerId.value === currentUserId.value;
+});
+
+/** Гость: нужен редактор. Вошедший: нужен автор. Не себе. */
+const showChat = computed(() => {
+  if (!props.pageId || isOwnListing.value) return false;
+  if (props.isAuthenticated) return Boolean(ownerId.value);
+  return Boolean(editorConfigured.value && bookingEditorUserId.value);
+});
+
+const showCall = computed(
   () => editorConfigured.value && props.pageId && !isOwnListing.value
 );
+
+const visible = computed(() => showChat.value || showCall.value);
 
 async function loadStatus() {
   try {
     const data = await listingContactService.getStatus();
     editorConfigured.value = Boolean(data?.editor_configured);
+    const ed = Number(data?.booking_editor_user_id);
+    bookingEditorUserId.value = Number.isInteger(ed) && ed > 0 ? ed : null;
   } catch {
     editorConfigured.value = false;
+    bookingEditorUserId.value = null;
   }
 }
 
-function bookCallUrl() {
-  const q = { page: String(props.pageId) };
-  return { path: '/book-call', query: q };
-}
-
-function goToBookCall() {
-  router.push(bookCallUrl());
+function openVoiceCallModal() {
+  eventBus.emit('open-voice-call', { pageId: props.pageId });
 }
 
 function onCall() {
-  if (!props.isAuthenticated) {
-    saveListingIntent({
-      page_id: props.pageId,
-      slug: props.pageSlug,
-      action: 'call',
-    });
-  } else {
+  clearListingIntent();
+  openVoiceCallModal();
+}
+
+function buildConsultText(slug) {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const path = listingPath(slug || props.pageSlug || props.pageId);
+  return `${consultPrefix()} ${origin}${path}`;
+}
+
+async function onChat() {
+  if (busy.value || !showChat.value) return;
+  busy.value = true;
+  message.value = '';
+  try {
     clearListingIntent();
+
+    // Гость → главная `/` (гостевой чат → редактор). Вошедший → public автора.
+    if (!props.isAuthenticated) {
+      const ask = buildConsultText(props.pageSlug);
+      await router.push({
+        path: '/',
+        query: { ask, sendAsk: '1' },
+      });
+      return;
+    }
+
+    const result = await listingContactService.consult({
+      pageId: props.pageId,
+      messagePrefix: consultPrefix(),
+      isAuthenticated: true,
+    });
+    const targetId = Number(result?.targetUserId);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      throw new Error(t('blog.listingContact.sendError'));
+    }
+    await router.push({
+      name: 'contact-details',
+      params: { id: String(targetId) },
+      query: {
+        listingAsk: String(props.pageId),
+        listingSlug: props.pageSlug || result?.slug || '',
+        listingAskDone: '1',
+      },
+    });
+  } catch (e) {
+    const errText = e?.response?.data?.error || e?.message || t('blog.listingContact.sendError');
+    showErrorMessage(errText);
+    message.value = errText;
+  } finally {
+    busy.value = false;
   }
-  goToBookCall();
 }
 
 async function resumeIntent() {
-  if (!props.isAuthenticated || intentHandled.value || !visible.value) return;
+  if (!props.isAuthenticated || intentHandled.value || !showCall.value) return;
   const intent = loadListingIntent();
   if (!intent || Number(intent.page_id) !== Number(props.pageId)) return;
   intentHandled.value = true;
   clearListingIntent();
-  // «Написать» с карточки убрано — старый intent write игнорируем
   if (intent.action === 'call') {
-    goToBookCall();
+    openVoiceCallModal();
   }
 }
 
@@ -146,7 +231,7 @@ onBeforeUnmount(() => {
 });
 
 watch(
-  () => [props.isAuthenticated, props.pageId, editorConfigured.value],
+  () => [props.isAuthenticated, props.pageId, editorConfigured.value, showCall.value],
   () => {
     resumeIntent();
   }

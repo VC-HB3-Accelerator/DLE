@@ -13,6 +13,7 @@
 import api from '../api/axios';
 
 export const CONTACTS_FILTERS_PREFERENCE_KEY = 'contacts_filters';
+export const CONTACT_TABLE_COLUMNS_PREFERENCE_KEY = 'contact_table_columns';
 
 export async function getPreference(key) {
   const { data } = await api.get(`/users/me/preferences/${encodeURIComponent(key)}`);
@@ -36,6 +37,7 @@ export async function setPreference(key, value, metadata) {
 
 export default {
   CONTACTS_FILTERS_PREFERENCE_KEY,
+  CONTACT_TABLE_COLUMNS_PREFERENCE_KEY,
   getPreference,
   setPreference
 };

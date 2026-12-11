@@ -185,9 +185,7 @@ async function onOpenBot() {
 .tg-waiting {
   margin: 0;
   font-size: 0.85rem;
-  color: var(--color-text-light, #6c757d);
-  font-style: italic;
-}
+  color: var(--color-text-light, #6c757d);}
 
 .tg-error {
   margin: 0;

@@ -12,25 +12,30 @@
 
 <script setup>
 /**
- * Регистрация закрытия страницы для крестика в Header (рядом с бургером).
+ * Регистрация страницы для стрелки «назад» в PageNavWidget (правый нижний угол).
  * UI не рендерит — кнопка живёт в Header.vue.
- * По умолчанию: явный parent (fallback). history.back — только preferBack (TZ UR1).
+ * Стрелка всегда: history.back по SPA, иначе главная (см. usePageClose).
  */
 import { watch, onBeforeUnmount } from 'vue';
 import { usePageClose } from '@/composables/usePageClose';
 
 const props = defineProps({
-  /** Маршрут-parent (строка пути или объект vue-router) */
+  /** Побочные действия перед шагом назад; получает { backPath } */
+  beforeClose: {
+    type: Function,
+    default: null,
+  },
+  /** Устарело: стрелка не использует (оставлено для совместимости разметки) */
   fallback: {
     type: [String, Object],
     default: '/',
   },
-  /** Кастомный обработчик вместо fallback/back */
+  /** Устарело: стрелка не использует */
   onNavigate: {
     type: Function,
     default: null,
   },
-  /** Opt-in: сначала history.back(), иначе fallback */
+  /** Устарело: стрелка не использует */
   preferBack: {
     type: Boolean,
     default: false,
@@ -48,15 +53,13 @@ function syncRegistration() {
     unregister = null;
   }
   unregister = registerPageClose({
-    fallback: props.fallback,
-    onNavigate: typeof props.onNavigate === 'function' ? props.onNavigate : null,
-    preferBack: props.preferBack,
+    beforeClose: typeof props.beforeClose === 'function' ? props.beforeClose : null,
     onClose: () => emit('close'),
   });
 }
 
 watch(
-  () => [props.fallback, props.onNavigate, props.preferBack],
+  () => props.beforeClose,
   () => {
     syncRegistration();
   },
@@ -72,5 +75,5 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <!-- Крестик перенесён в Header рядом с бургером -->
+  <span v-if="false" aria-hidden="true"></span>
 </template>

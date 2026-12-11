@@ -7,13 +7,11 @@
   <AdminPageShell
     :title="t('settings.updates.pageTitle')"
     :show-close="true"
-    fallback="/settings"
+    :fallback="demoMode ? '/management' : '/settings'"
   >
-    <p class="updates-settings__intro">{{ t('settings.updates.intro') }}</p>
-
     <div v-if="loadError" class="alert alert-danger">{{ loadError }}</div>
 
-    <section class="updates-settings__card panel">
+    <section v-if="canManageSettings || demoMode" class="updates-settings__card panel">
       <h3>{{ t('settings.updates.versionsTitle') }}</h3>
       <dl class="updates-settings__meta">
         <div>
@@ -29,7 +27,6 @@
           <dd>{{ latest.minFrom }}</dd>
         </div>
       </dl>
-      <p v-if="latest?.changelog" class="updates-settings__changelog">{{ latest.changelog }}</p>
       <p v-if="status.hubUrl" class="form-hint">
         {{ t('settings.updates.hubLabel') }}: {{ status.hubUrl }}
       </p>
@@ -44,12 +41,12 @@
           type="text"
           class="form-control"
           :placeholder="t('settings.updates.dleContractPlaceholder')"
-          :disabled="isApplying || applyPhase === 'ready'"
+          :disabled="demoMode || isApplying || applyPhase === 'ready'"
         />
       </label>
       <p class="form-hint">{{ t('settings.updates.dleContractHint') }}</p>
       <p class="form-hint">{{ t('settings.updates.applyHint') }}</p>
-      <p v-if="!status.appRootReady" class="alert alert-warning">
+      <p v-if="!demoMode && !status.appRootReady" class="alert alert-warning">
         {{ t('settings.updates.appRootMissing') }}
       </p>
       <p v-if="applyError" class="alert alert-danger">{{ applyError }}</p>
@@ -91,7 +88,7 @@
         v-else
         type="button"
         class="btn btn-primary"
-        :disabled="isApplying || !latest || !status.appRootReady"
+        :disabled="demoMode || isApplying || !latest || !status.appRootReady"
         @click="handleApplyHere"
       >
         {{ isApplying ? t('settings.updates.applying') : t('settings.updates.applyHere') }}
@@ -105,17 +102,24 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import AdminPageShell from '@/components/admin/AdminPageShell.vue';
 import { useAuthContext } from '@/composables/useAuth';
+import { usePermissions } from '@/composables/usePermissions';
 import { getAllDLEs } from '@/services/dleV2Service';
 import {
   fetchUpdatesStatus,
   fetchLatestUpdate,
+  fetchPublicUpdateInfo,
   applyUpdateHere,
   fetchApplyJob,
   fetchInstanceHealth,
 } from '@/services/updatesService';
+import { createGovernanceActionProposal } from '@/services/governanceActionService';
 
 const { t } = useI18n();
+const props = defineProps({
+  demoMode: { type: Boolean, default: false },
+});
 const { checkAuth, checkUserAccessLevel, address, isAuthenticated } = useAuthContext();
+const { canManageSettings } = usePermissions();
 
 const status = ref({});
 const latest = ref(null);
@@ -128,6 +132,7 @@ const applyPhase = ref('idle');
 const jobDetail = ref('');
 const applyJobId = ref('');
 const applyVersion = ref('');
+const governanceProposalActionId = ref('');
 
 const APPLY_STORAGE_KEY = 'dle-updates-apply-job';
 const APPLY_STORAGE_MAX_MS = 45 * 60 * 1000;
@@ -138,6 +143,7 @@ const UP_STREAK_TO_READY = 2;
 
 const applySteps = [
   { id: 'downloading', labelKey: 'settings.updates.phaseDownloading' },
+  { id: 'governance', labelKey: 'settings.updates.phaseGovernance' },
   { id: 'applying', labelKey: 'settings.updates.phaseUpdateSh' },
   { id: 'rebuilding', labelKey: 'settings.updates.phaseRebuild' },
 ];
@@ -152,6 +158,8 @@ const liveStatusText = computed(() => {
       return t('settings.updates.phaseDownloadingHint');
     case 'applying':
       return t('settings.updates.phaseUpdateShHint');
+    case 'awaiting_governance':
+      return t('settings.updates.phaseGovernanceHint');
     case 'started':
       return t('settings.updates.phaseUpdateShHint');
     case 'rebuilding':
@@ -171,9 +179,34 @@ let upStreak = 0;
 async function loadPage() {
   loadError.value = '';
   try {
+    if (props.demoMode) {
+      const info = await fetchPublicUpdateInfo();
+      status.value = { currentVersion: info.currentVersion || null };
+      latest.value = info.latestVersion
+        ? {
+            version: info.latestVersion,
+            publishedAt: info.publishedAt || null,
+            changelog: info.changelog || null,
+          }
+        : null;
+      return;
+    }
     await checkAuth();
     if (isAuthenticated.value && address.value) {
       await checkUserAccessLevel(address.value);
+    }
+
+    if (!canManageSettings.value) {
+      const info = await fetchPublicUpdateInfo();
+      status.value = { currentVersion: info.currentVersion || null };
+      latest.value = info.latestVersion
+        ? {
+            version: info.latestVersion,
+            publishedAt: info.publishedAt || null,
+            changelog: info.changelog || null,
+          }
+        : null;
+      return;
     }
 
     status.value = await fetchUpdatesStatus();
@@ -183,8 +216,8 @@ async function loadPage() {
       const dles = await getAllDLEs();
       const list = dles?.data || dles || [];
       const first = Array.isArray(list) ? list[0] : null;
-      const addr = first?.dleAddress
-        || first?.deployedNetworks?.[0]?.address
+      const addr = first?.address
+        || first?.supportedChains?.[0]?.address
         || '';
       if (addr && !dleContract.value) {
         dleContract.value = addr;
@@ -199,14 +232,15 @@ async function loadPage() {
 
 function stepIndex(phase) {
   if (phase === 'downloading') return 0;
-  if (phase === 'applying') return 1;
-  if (phase === 'started' || phase === 'rebuilding') return 2;
-  if (phase === 'ready') return 3;
+  if (phase === 'awaiting_governance') return 1;
+  if (phase === 'applying') return 2;
+  if (phase === 'started' || phase === 'rebuilding') return 3;
+  if (phase === 'ready') return 4;
   return -1;
 }
 
 function stepClass(stepId) {
-  const order = { downloading: 0, applying: 1, rebuilding: 2 };
+  const order = { downloading: 0, governance: 1, applying: 2, rebuilding: 3 };
   const current = stepIndex(applyPhase.value);
   const idx = order[stepId];
   if (current > idx) return 'updates-settings__step--done';
@@ -237,6 +271,7 @@ function persistApplyJob(phaseOverride) {
       jobId: applyJobId.value,
       version: applyVersion.value,
       phase: phaseOverride || applyPhase.value,
+      governanceActionId: governanceProposalActionId.value || '',
       startedAt: Date.now(),
     }));
   } catch {
@@ -281,6 +316,8 @@ function isUnavailableError(error) {
 
 function applyJobStatusToPhase(status) {
   if (status === 'downloading') return 'downloading';
+  if (status === 'verifying') return 'downloading';
+  if (status === 'awaiting_governance') return 'awaiting_governance';
   if (status === 'applying') return 'applying';
   if (status === 'started') return 'started';
   if (status === 'error') return 'error';
@@ -336,6 +373,20 @@ async function tickApplyProgress() {
     downStreak = 0;
     jobDetail.value = job?.message || '';
     const nextPhase = applyJobStatusToPhase(job?.status);
+    if (nextPhase === 'awaiting_governance' && job?.governance?.actionId) {
+      applyPhase.value = nextPhase;
+      if (governanceProposalActionId.value !== job.governance.actionId) {
+        governanceProposalActionId.value = job.governance.actionId;
+        try {
+          const proposal = await createGovernanceActionProposal(job.governance);
+          jobDetail.value = t('settings.updates.governanceProposalCreated', {
+            id: proposal?.proposalId || '—',
+          });
+        } catch (proposalError) {
+          applyError.value = proposalError.message || t('settings.updates.governanceProposalError');
+        }
+      }
+    }
     if (nextPhase === 'error') {
       applyPhase.value = 'error';
       isApplying.value = false;
@@ -409,6 +460,7 @@ async function resumeApplyIfNeeded() {
   if (!stored?.jobId) return;
   applyJobId.value = stored.jobId;
   applyVersion.value = stored.version || latest.value?.version || '';
+  governanceProposalActionId.value = stored.governanceActionId || '';
   applyError.value = '';
   applySuccess.value = '';
   if (stored.phase === 'ready') {
@@ -422,6 +474,7 @@ async function resumeApplyIfNeeded() {
 }
 
 async function handleApplyHere() {
+  if (props.demoMode) return;
   applyError.value = '';
   applySuccess.value = '';
   jobDetail.value = '';
@@ -477,12 +530,13 @@ function handleReloadPage() {
 }
 
 watch(isAuthenticated, (ok) => {
+  if (props.demoMode) return;
   if (ok) loadPage();
 });
 
 onMounted(async () => {
   await loadPage();
-  await resumeApplyIfNeeded();
+  if (!props.demoMode && canManageSettings.value) await resumeApplyIfNeeded();
 });
 
 onUnmounted(() => {
@@ -491,13 +545,6 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.updates-settings__intro {
-  margin: 0 0 var(--spacing-lg);
-  color: var(--theme-text-muted);
-  line-height: 1.5;
-  max-width: 720px;
-}
-
 .updates-settings__card {
   max-width: 720px;
   margin-bottom: var(--spacing-md);

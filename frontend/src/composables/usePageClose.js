@@ -1,16 +1,18 @@
 /**
- * Крестик закрытия страницы в Header (рядом с бургером).
- * Источники: route.meta.closeFallback и стек регистраций из PageCloseButton.
+ * Стрелка «назад» в PageNavWidget (правый нижний угол).
+ * Поведение одно для всех ролей: шаг назад по истории SPA, иначе — главная
+ * (`home`: гость остаётся на `/`, вошедший перенаправляется роутером на свою карточку).
+ * На самой главной стрелка скрыта.
+ * Страницы могут зарегистрировать beforeClose через PageCloseButton (побочные действия перед уходом).
  */
-import { computed, ref, unref } from 'vue';
+import { computed, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { useAuthContext } from '@/composables/useAuth';
 
 /**
  * @typedef {{
  *   id: symbol,
- *   fallback?: string|object|null,
- *   onNavigate?: Function|null,
- *   preferBack?: boolean,
+ *   beforeClose?: ((ctx: { backPath: string|null }) => void|Promise<void>)|null,
  *   onClose?: Function|null,
  * }} PageCloseEntry
  */
@@ -18,41 +20,42 @@ import { useRoute, useRouter } from 'vue-router';
 /** @type {import('vue').Ref<PageCloseEntry[]>} */
 const stack = ref([]);
 
-function resolveMetaTarget(metaValue) {
-  if (metaValue == null || metaValue === '') return null;
-  if (typeof metaValue === 'string' && !metaValue.startsWith('/')) {
-    return { name: metaValue };
-  }
-  return metaValue;
-}
+/** Окно, в котором повторное нажатие считается случайным двойным тапом. */
+const DOUBLE_TAP_GUARD_MS = 500;
+let closeLocked = false;
 
-function hasHistoryBack() {
+/** Предыдущий путь внутри SPA (vue-router history.state.back) или null. */
+function getBackPath() {
   try {
-    const state = window.history.state;
-    if (state && state.back != null) return true;
+    const back = window.history.state?.back;
+    return typeof back === 'string' && back !== '' ? back : null;
   } catch {
-    /* ignore */
+    return null;
   }
-  return window.history.length > 1;
 }
 
 export function usePageClose() {
   const route = useRoute();
   const router = useRouter();
-
-  const metaFallback = computed(() => {
-    return resolveMetaTarget(route.meta?.closeFallback);
-  });
+  const { userId } = useAuthContext();
 
   const active = computed(() => {
     const list = stack.value;
     return list.length ? list[list.length - 1] : null;
   });
 
-  const showClose = computed(() => {
-    if (active.value) return true;
-    return metaFallback.value != null;
+  const isHomeScreen = computed(() => {
+    if (route.name === 'home') return true;
+    const me = userId?.value;
+    return (
+      route.name === 'contact-details'
+      && me != null
+      && me !== ''
+      && String(route.params.id) === String(me)
+    );
   });
+
+  const showClose = computed(() => !isHomeScreen.value);
 
   /**
    * @param {Omit<PageCloseEntry, 'id'>} config
@@ -66,39 +69,35 @@ export function usePageClose() {
     };
   }
 
-  function goFallback(target) {
-    const dest = target != null && target !== '' ? target : '/';
-    router.push(unref(dest));
-  }
+  async function closePage() {
+    if (closeLocked) return;
+    closeLocked = true;
+    setTimeout(() => {
+      closeLocked = false;
+    }, DOUBLE_TAP_GUARD_MS);
 
-  function closePage() {
     const cfg = active.value;
+    const backPath = getBackPath();
     if (typeof cfg?.onClose === 'function') {
       cfg.onClose();
     }
-    if (typeof cfg?.onNavigate === 'function') {
-      cfg.onNavigate();
-      return;
+    if (typeof cfg?.beforeClose === 'function') {
+      try {
+        await cfg.beforeClose({ backPath });
+      } catch (error) {
+        console.error('[usePageClose] beforeClose failed:', error);
+      }
     }
-    if (cfg?.preferBack && hasHistoryBack()) {
+    if (backPath) {
       router.back();
       return;
     }
-    if (cfg?.fallback != null && cfg.fallback !== '') {
-      goFallback(cfg.fallback);
-      return;
-    }
-    if (metaFallback.value != null) {
-      goFallback(metaFallback.value);
-      return;
-    }
-    goFallback('/');
+    router.push({ name: 'home' });
   }
 
   return {
     showClose,
     closePage,
     registerPageClose,
-    metaFallback,
   };
 }

@@ -308,10 +308,17 @@ const maxAgeHours = computed({
 
 const isEdit = computed(() => Boolean(props.messageId));
 
+watch(
+  activeLocale,
+  (locale) => {
+    if (!form.i18n[locale]) {
+      form.i18n[locale] = emptyI18nBlock();
+    }
+  },
+  { immediate: true }
+);
+
 const currentI18n = computed(() => {
-  if (!form.i18n[activeLocale.value]) {
-    form.i18n[activeLocale.value] = emptyI18nBlock();
-  }
   return form.i18n[activeLocale.value];
 });
 

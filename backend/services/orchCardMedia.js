@@ -11,6 +11,8 @@ const {
   looksLikeNamedEquipment,
   referenceQuestion,
 } = require('./mediaImagePolicy');
+const ownerGuard = require('./orchOwnerGuard');
+const { safeFetchBuffer } = require('../utils/safeHttpFetch');
 
 const ASPECTS = new Set(['1:1', '4:3', '3:4', '16:9', '9:16']);
 
@@ -183,6 +185,7 @@ function applyAnswers(params, answers = {}) {
 function fail(code, message, status = 400, extra = {}) {
   const error = new Error(message);
   error.status = status;
+  error.expose = status < 500;
   error.code = code;
   Object.assign(error, extra);
   return error;
@@ -193,13 +196,30 @@ async function generateSlot({
   plan,
   slotId,
   hasReference = false,
+  reference = null,
   text = '',
 }, hooks = {}) {
-  const planned = plan && plan.slots ? plan : planMedia({ brief, text, hasReference });
+  // Байты образца важнее флага модели: устаревший plan.need_reference=true при живом ref — не стоп.
+  const hasRefBytes = Boolean(reference);
+  const hasRef = hasRefBytes || Boolean(hasReference);
+  let planned = plan && Array.isArray(plan.slots) && plan.slots.length
+    ? { ...plan, slots: plan.slots }
+    : planMedia({ brief, text, hasReference: hasRef });
+  if (hasRefBytes && planned.need_reference) {
+    planned = { ...planned, need_reference: false };
+  }
   if (planned.need_reference) {
     throw fail('NEED_INPUT', 'Именованная техника без исходника не рисуется с нуля.', 400, {
-      questions: planned.questions,
+      questions: planned.questions || planMedia({ brief, text, hasReference: false }).questions,
     });
+  }
+  if (!hasRefBytes) {
+    const gate = planMedia({ brief, text, hasReference: false });
+    if (gate.need_reference) {
+      throw fail('NEED_INPUT', 'Именованная техника без исходника не рисуется с нуля.', 400, {
+        questions: gate.questions,
+      });
+    }
   }
   if (!planned.ready) {
     throw fail('MEDIA_PARAMS_REQUIRED', 'Сначала число, кадр и видео.', 400, {
@@ -221,6 +241,7 @@ async function generateSlot({
     kind: slot.kind,
     slot_id: slot.id,
     model,
+    reference: slot.kind === 'image' ? reference : null,
   });
   const critic = hooks.critic
     ? await hooks.critic({ slot, generated, brief })
@@ -266,15 +287,28 @@ async function liveGenerateFrame({
   slot_id,
   ownerUserId,
   idempotencyKey,
-}) {
-  const router = require('./orchModelRouter');
-  const media = require('./mediaAgentService');
+  reference = null,
+}, deps = {}) {
+  const router = deps.router || require('./orchModelRouter');
+  const media = deps.media || require('./mediaAgentService');
+  const { resolveAdapter } = deps.adapters || require('./orchMediaAdapterRegistry');
   const role = kind === 'video' ? 'video_gen' : 'image_gen';
   const route = await router.resolveRole(role);
-  if (model) route.model = model;
+  if (model) {
+    route.model = model;
+    route.adapter = resolveAdapter({ role, model });
+    route.endpoint = route.adapter.endpoint;
+  }
+  if (kind !== 'video' && reference && route.adapter?.id === 'async_t2i') {
+    throw fail(
+      'MODEL_NO_REFERENCE',
+      `Модель ${route.model} рисует только по тексту, образец ей не передать. Выберите другую модель фото.`,
+      400
+    );
+  }
   const gen = kind === 'video'
     ? await media.generateVideo({ route, prompt, duration: 5 })
-    : await media.generateImage({ route, prompt, size: aspectSize(aspect) });
+    : await media.generateImage({ route, prompt, size: aspectSize(aspect), reference: reference || undefined });
   return {
     url: gen.url,
     media_id: null,
@@ -292,14 +326,15 @@ async function liveCriticFrame({ generated, brief } = {}) {
   let imageUrl = url;
   if (!url.startsWith('data:')) {
     try {
-      const axios = require('axios');
-      const res = await axios.get(url, {
-        responseType: 'arraybuffer',
-        timeout: 60000,
-        maxContentLength: 12 * 1024 * 1024,
+      const res = await safeFetchBuffer(url, {
+        timeoutMs: 60000,
+        maxBytes: 12 * 1024 * 1024,
+        maxRedirects: 3,
+        allowedContentTypes: ['image/'],
+        headers: { Accept: 'image/*' },
       });
-      const mime = String(res.headers['content-type'] || 'image/jpeg').split(';')[0].trim();
-      imageUrl = `data:${mime};base64,${Buffer.from(res.data).toString('base64')}`;
+      const mime = String(res.contentType || 'image/jpeg').split(';')[0].trim();
+      imageUrl = `data:${mime};base64,${res.body.toString('base64')}`;
     } catch {
       return { accepted: false, reason: 'image_unreadable' };
     }
@@ -335,16 +370,45 @@ function attachable(slots) {
   return (slots || []).filter((row) => row.status === 'accepted' && (row.media_id || row.url));
 }
 
+async function loadCardOwner({ pageId, productId }) {
+  const db = require('../db');
+  try {
+    if (productId) {
+      const { rows } = await db.getQuery()(
+        'SELECT created_by AS owner_user_id FROM store_products WHERE id = $1 LIMIT 1',
+        [productId]
+      );
+      return rows[0] || null;
+    }
+    const { rows } = await db.getQuery()(
+      'SELECT owner_user_id FROM admin_pages_simple WHERE id = $1 LIMIT 1',
+      [pageId]
+    );
+    return rows[0] || null;
+  } catch (error) {
+    if (error.code === '22P02') return null;
+    throw error;
+  }
+}
+
+async function loadOwnedMediaIds(ids, ownerUserId) {
+  const db = require('../db');
+  const { rows } = await db.getQuery()(
+    'SELECT id FROM content_media WHERE id = ANY($1::int[]) AND owner_user_id = $2',
+    [ids, ownerUserId]
+  );
+  const owned = new Set(rows.map((row) => Number(row.id)));
+  return ids.filter((id) => owned.has(id));
+}
+
 async function writeAccepted({ pageId, productId, ids, ownerUserId }) {
   const db = require('../db');
-  const owner = Number(ownerUserId);
   if (pageId) {
     await db.getQuery()(
       `UPDATE content_media
        SET page_id = $1, updated_at = CURRENT_TIMESTAMP
-       WHERE id = ANY($2::int[])
-         AND ($3::int IS NULL OR owner_user_id IS NULL OR owner_user_id = $3)`,
-      [pageId, ids, Number.isInteger(owner) ? owner : null]
+       WHERE id = ANY($2::int[]) AND owner_user_id = $3`,
+      [pageId, ids, ownerUserId]
     );
   }
   if (productId) {
@@ -368,6 +432,7 @@ async function attachPendingCardMedia({
   } catch {
     return null;
   }
+  if (!ownerGuard.isOwnedBy(job, ownerUserId)) return null;
   const slots = job?.plan?.media_plan?.slots;
   if (!Array.isArray(slots) || !attachable(slots).length) return null;
   try {
@@ -375,7 +440,7 @@ async function attachPendingCardMedia({
       pageId,
       productId,
       slots,
-      ownerUserId: ownerUserId || job.owner_user_id,
+      ownerUserId,
     }, hooks);
   } catch (error) {
     if (error.code === 'NOTHING_ACCEPTED') return null;
@@ -396,11 +461,23 @@ async function attachMedia({
   if (hooks.attach) {
     return hooks.attach({ pageId, productId, slots: accepted, ownerUserId });
   }
-  const ids = accepted.map((row) => Number(row.media_id)).filter((n) => n > 0);
+  let ids = accepted.map((row) => Number(row.media_id)).filter((n) => n > 0);
   let written = false;
-  if ((pageId || productId) && ids.length && !process.env.NODE_TEST_CONTEXT) {
+  const live = !process.env.NODE_TEST_CONTEXT || Boolean(hooks.loadCardOwner);
+  if ((pageId || productId) && ids.length && live) {
+    const owner = ownerGuard.sessionIdOf(ownerUserId);
+    const card = await (hooks.loadCardOwner || loadCardOwner)({ pageId, productId });
+    ownerGuard.assertOwned(
+      { owner_user_id: card?.owner_user_id },
+      owner,
+      'Карточка не найдена'
+    );
+    ids = await (hooks.loadOwnedMediaIds || loadOwnedMediaIds)(ids, owner);
+    if (!ids.length) {
+      throw fail('NOTHING_ACCEPTED', 'Своих принятых кадров нет — в карточку не кладу.');
+    }
     try {
-      await writeAccepted({ pageId, productId, ids, ownerUserId });
+      await (hooks.writeAccepted || writeAccepted)({ pageId, productId, ids, ownerUserId: owner });
       written = true;
     } catch {
       written = false;

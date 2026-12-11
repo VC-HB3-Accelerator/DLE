@@ -35,6 +35,7 @@ async function createPending({ session, sessionId, privacyAccepted = false }) {
   if (!privacyAccepted) {
     const err = new Error('Privacy consent required');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -44,6 +45,7 @@ async function createPending({ session, sessionId, privacyAccepted = false }) {
     if (tg) {
       const err = new Error('Telegram уже привязан к этому аккаунту');
       err.status = 400;
+      err.expose = true;
       throw err;
     }
   }

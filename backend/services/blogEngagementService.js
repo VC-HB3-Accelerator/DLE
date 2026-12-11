@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const db = require('../db');
 const botManager = require('./botManager');
 const encryptionUtils = require('../utils/encryptionUtils');
+const { httpError } = require('../utils/publicError');
 
 const encryptionKey = encryptionUtils.getEncryptionKey();
 
@@ -134,6 +135,57 @@ async function getEngagement(pageId, currentUserId = null) {
 }
 
 /**
+ * Счётчики карточек ленты одним запросом на страницу: реакции, просмотры, комментарии, своя реакция.
+ * Без списков комментариев — они нужны только на странице объявления.
+ * @returns {Promise<Record<number, {reactions, viewsCount, commentsCount, myReaction}>>}
+ */
+async function getEngagementSummaries(pageIds, currentUserId = null) {
+  const { emptyReactionCounts, normalizeReactionType } = require('../utils/blogReactions');
+  const ids = [...new Set((pageIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  const out = {};
+  if (!ids.length) return out;
+  const query = db.getQuery();
+
+  const [{ rows: pages }, { rows: reactionRows }, { rows: commentRows }, { rows: myRows }] = await Promise.all([
+    query(
+      `SELECT id, COALESCE(views_count, 0)::int AS views FROM admin_pages_simple WHERE id = ANY($1::int[])`,
+      [ids]
+    ),
+    query(
+      `SELECT page_id, type, COUNT(*)::int AS cnt FROM blog_reactions
+       WHERE page_id = ANY($1::int[]) GROUP BY page_id, type`,
+      [ids]
+    ),
+    query(
+      `SELECT page_id, COUNT(*)::int AS cnt FROM blog_comments
+       WHERE page_id = ANY($1::int[]) AND is_hidden = FALSE GROUP BY page_id`,
+      [ids]
+    ),
+    currentUserId
+      ? query(
+        `SELECT page_id, type FROM blog_reactions WHERE page_id = ANY($1::int[]) AND user_id = $2`,
+        [ids, currentUserId]
+      )
+      : Promise.resolve({ rows: [] }),
+  ]);
+
+  for (const p of pages) {
+    out[p.id] = { reactions: emptyReactionCounts(), viewsCount: p.views, commentsCount: 0, myReaction: null };
+  }
+  for (const r of reactionRows) {
+    const key = normalizeReactionType(r.type);
+    if (key && out[r.page_id]) out[r.page_id].reactions[key] += r.cnt;
+  }
+  for (const r of commentRows) {
+    if (out[r.page_id]) out[r.page_id].commentsCount = r.cnt;
+  }
+  for (const r of myRows) {
+    if (out[r.page_id]) out[r.page_id].myReaction = normalizeReactionType(r.type) || null;
+  }
+  return out;
+}
+
+/**
  * Эмодзи-реакция: одна на пользователя.
  * Повторный клик по той же снимает её.
  */
@@ -141,12 +193,12 @@ async function toggleReaction(pageId, userId, type) {
   const { normalizeReactionType } = require('../utils/blogReactions');
   const normalized = normalizeReactionType(type);
   if (!normalized) {
-    throw new Error('Некорректный тип реакции');
+    throw httpError(400, 'Некорректный тип реакции');
   }
 
   const exists = await pageExists(pageId);
   if (!exists) {
-    throw new Error('Страница не найдена');
+    throw httpError(404, 'Страница не найдена');
   }
 
   const { rows } = await db.getQuery()(
@@ -182,7 +234,7 @@ async function toggleLike(pageId, userId) {
 async function recordView(pageId) {
   const exists = await pageExists(pageId);
   if (!exists) {
-    throw new Error('Страница не найдена');
+    throw httpError(404, 'Страница не найдена');
   }
 
   const { rows } = await db.getQuery()(
@@ -198,15 +250,15 @@ async function recordView(pageId) {
 async function addComment(pageId, userId, body, parentId = null) {
   const exists = await pageExists(pageId);
   if (!exists) {
-    throw new Error('Страница не найдена');
+    throw httpError(404, 'Страница не найдена');
   }
 
   const trimmed = String(body || '').trim();
   if (!trimmed) {
-    throw new Error('Некорректный текст комментария');
+    throw httpError(400, 'Некорректный текст комментария');
   }
   if (trimmed.length > 500) {
-    throw new Error('Комментарий не длиннее 500 символов');
+    throw httpError(400, 'Комментарий не длиннее 500 символов');
   }
 
   if (parentId) {
@@ -216,10 +268,10 @@ async function addComment(pageId, userId, body, parentId = null) {
       [parentId, pageId]
     );
     if (!parentRows.length) {
-      throw new Error('Родительский комментарий не найден');
+      throw httpError(404, 'Родительский комментарий не найден');
     }
     if (parentRows[0].parent_id) {
-      throw new Error('Ответ возможен только на комментарий первого уровня');
+      throw httpError(400, 'Ответ возможен только на комментарий первого уровня');
     }
   }
 
@@ -241,10 +293,10 @@ async function hideComment(commentId, userId, isEditor = false) {
     [commentId]
   );
   if (!rows.length) {
-    throw new Error('Комментарий не найден');
+    throw httpError(404, 'Комментарий не найден');
   }
   if (!isEditor && rows[0].user_id !== userId) {
-    throw new Error('Нет прав на удаление комментария');
+    throw httpError(403, 'Нет прав на удаление комментария');
   }
 
   await db.getQuery()(
@@ -306,7 +358,7 @@ async function sendSubscribeConfirmationEmail(email, confirmUrl) {
 async function subscribe(email, sourcePageId = null, options = {}) {
   const normalized = String(email || '').trim().toLowerCase();
   if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
-    throw new Error('Некорректный email');
+    throw httpError(400, 'Некорректный email');
   }
 
   const privacyConsent = Boolean(options.privacyConsent ?? options.privacy_consent);
@@ -348,7 +400,7 @@ async function subscribe(email, sourcePageId = null, options = {}) {
     return { alreadyConfirmed: true, email: normalized };
   }
 
-  const baseUrl = process.env.FRONTEND_URL || process.env.PRERENDER_BASE_URL || 'https://hb3-accelerator.com';
+  const baseUrl = process.env.FRONTEND_URL || 'https://hb3-accelerator.com';
   const confirmUrl = `${baseUrl.replace(/\/$/, '')}/api/blog/subscribe/confirm?token=${encodeURIComponent(token)}`;
 
   await sendSubscribeConfirmationEmail(normalized, confirmUrl);
@@ -359,7 +411,7 @@ async function subscribe(email, sourcePageId = null, options = {}) {
 async function confirmSubscribe(token) {
   const trimmed = String(token || '').trim();
   if (!trimmed) {
-    throw new Error('Токен не указан');
+    throw httpError(400, 'Токен не указан');
   }
 
   const { rows } = await db.getQuery()(
@@ -371,7 +423,7 @@ async function confirmSubscribe(token) {
   );
 
   if (!rows.length) {
-    throw new Error('Ссылка недействительна или подписка уже подтверждена');
+    throw httpError(400, 'Ссылка недействительна или подписка уже подтверждена');
   }
 
   return rows[0];
@@ -431,6 +483,7 @@ async function getPreviewCommentsByPageIds(pageIds, limitPerPage = 2) {
 
 module.exports = {
   getEngagement,
+  getEngagementSummaries,
   getReactionStats,
   toggleLike,
   toggleReaction,

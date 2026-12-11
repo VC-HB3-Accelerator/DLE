@@ -122,33 +122,6 @@ function emailDomainOf(email) {
   return domain || null;
 }
 
-function isIpHostname(host) {
-  return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(String(host || ''));
-}
-
-/**
- * Корп. домены для правил входа: почта + сайты, которые уже прошли живой DNS
- * (без www, без free-mail, без паразитов). Мёртвый хост сюда не передавать.
- */
-function collectCorpAuthDomains({ emails = [], websites = [], parasiteHosts } = {}) {
-  const out = new Set();
-  const parasites = parasiteHosts instanceof Set ? parasiteHosts : new Set(parasiteHosts || []);
-
-  for (const email of emails) {
-    const domain = emailDomainOf(email);
-    if (!domain || isBlockedPublicEmailDomain(domain) || isIpHostname(domain)) continue;
-    out.add(domain);
-  }
-
-  for (const site of websites) {
-    const host = websiteHostname(site);
-    if (!host || parasites.has(host) || isBlockedPublicEmailDomain(host) || isIpHostname(host)) continue;
-    out.add(host);
-  }
-
-  return out;
-}
-
 /** hostname сайта ↔ домен email (включая поддомены) */
 function websiteMatchesEmailDomain(siteUrl, emailDomains) {
   const host = websiteHostname(siteUrl);
@@ -319,7 +292,6 @@ module.exports = {
   prepareImportIdentities,
   websiteHostname,
   emailDomainOf,
-  collectCorpAuthDomains,
   websiteMatchesEmailDomain,
   buildParasiteHostSet,
   rankWebsitesForImport

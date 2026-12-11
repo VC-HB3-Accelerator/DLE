@@ -5,6 +5,7 @@
 
 const db = require('../db');
 const dockerSocket = require('../utils/dockerSocket');
+const systemAgent = require('./systemAgentClient');
 const logger = require('../utils/logger');
 
 const GITEA_CONTAINER = process.env.GITEA_CONTAINER_NAME || 'dapp-gitea';
@@ -73,6 +74,9 @@ function normalizeLocales(raw) {
 
 async function getGiteaStatus() {
   try {
+    if (systemAgent.configured()) {
+      return await systemAgent.getGiteaStatus();
+    }
     if (!dockerSocket.isSocketAvailable()) {
       return { available: false, state: 'unavailable', detail: 'docker.sock недоступен' };
     }
@@ -94,6 +98,14 @@ async function getGiteaStatus() {
 }
 
 async function applyGiteaDesired(enabled) {
+  if (systemAgent.configured()) {
+    try {
+      return await systemAgent.setGiteaEnabled(enabled);
+    } catch (error) {
+      logger.error('[sidebarNav] system agent gitea apply:', error.message);
+      return { ok: false, message: error.message };
+    }
+  }
   if (!dockerSocket.isSocketAvailable()) {
     return {
       ok: false,
@@ -124,25 +136,26 @@ async function readRow() {
   return rows[0] || null;
 }
 
-async function getSettings() {
+async function getSettings({ includeInternal = false } = {}) {
   const row = await readRow();
   const buttons = normalizeButtons(row?.buttons_json);
   const locales = row?.locales_json != null
     ? normalizeLocales(row.locales_json)
     : [...DEFAULT_LOCALES];
   const authMethods = normalizeAuthMethods(row?.auth_methods_json ?? DEFAULT_AUTH_METHODS);
-  const gitea = await getGiteaStatus();
-
-  return {
+  const result = {
     buttons,
     locales,
     authMethods,
     knownButtons: Object.keys(KNOWN_BUTTONS),
     knownLocales: [...KNOWN_LOCALES],
-    gitea,
-    updatedAt: row?.updated_at ? new Date(row.updated_at).toISOString() : null,
-    updatedBy: row?.updated_by ?? null,
   };
+  if (includeInternal) {
+    result.gitea = await getGiteaStatus();
+    result.updatedAt = row?.updated_at ? new Date(row.updated_at).toISOString() : null;
+    result.updatedBy = row?.updated_by ?? null;
+  }
+  return result;
 }
 
 async function setSettings({ buttons, locales, authMethods, updatedBy = null } = {}) {

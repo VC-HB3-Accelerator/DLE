@@ -32,21 +32,14 @@
           {{ t('common.loading') }}
         </div>
       </div>
-      <div v-if="!props.isAuthenticated" class="auth-notice">
-        <div class="alert alert-info">
-          <span class="ui-fa-fallback" aria-hidden="true">ℹ</span>
-          <strong>{{ t('smartcontracts.createProposal.authRequiredTitle') }}</strong>
-          <p class="mb-0 mt-2">{{ t('smartcontracts.createProposal.authRequiredHint') }}</p>
-        </div>
-      </div>
-      <div v-else-if="!dleAddress" class="auth-notice">
+      <div v-if="!dleAddress" class="auth-notice">
         <div class="alert alert-info">
           {{ t('smartcontracts.addModule.missingDleAddress') }}
         </div>
       </div>
 
       <!-- Форма добавления модуля -->
-      <div v-if="props.isAuthenticated && dleAddress" class="add-module-form">
+      <div v-if="dleAddress" class="add-module-form">
         <form @submit.prevent="submitForm" class="form-container">
           <!-- Тип модуля -->
           <div class="form-group">
@@ -354,6 +347,8 @@ import { getAllModules, getDeploymentId } from '../../services/modulesService.js
 import { createAddModuleProposal, findBookedModuleId, getCanonicalModuleId } from '../../utils/dle-contract.js';
 import { buildHubQuery } from '@/composables/useVotingChains.js';
 import api from '../../api/axios';
+import { useAuthContext } from '@/composables/useAuth';
+import { ensureDleHolderSession } from '@/utils/walletSession.js';
 
 const props = defineProps({
   isAuthenticated: Boolean,
@@ -367,6 +362,7 @@ const emit = defineEmits(['auth-action-completed']);
 const { t, locale, messages } = useI18n();
 const router = useRouter();
 const route = useRoute();
+const { isAuthenticated: authIsAuthenticated } = useAuthContext();
 
 const UNKNOWN_VALUE = '__unknown__';
 
@@ -648,6 +644,11 @@ const submitForm = async () => {
     if (!primaryAddress) {
       throw new Error(t('smartcontracts.addModule.errors.noModuleAddress'));
     }
+    await ensureDleHolderSession(
+      authIsAuthenticated,
+      dleAddress,
+      formData.value.votingChain
+    );
     
     if (!deploymentId.value) {
       const deploymentResult = await getDeploymentId(dleAddress.value);
@@ -1219,9 +1220,7 @@ onMounted(async () => {
   background: #f8f9fa;
   padding: 0.75rem;
   border-radius: 6px;
-  border-left: 3px solid #28a745;
-  font-style: italic;
-  line-height: 1.4;
+  border-left: 3px solid #28a745;  line-height: 1.4;
   max-height: 100px;
   overflow-y: auto;
 }

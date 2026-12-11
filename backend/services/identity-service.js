@@ -17,11 +17,12 @@ const db = require('../db');
 const logger = require('../utils/logger');
 const encryptionUtils = require('../utils/encryptionUtils');
 const { ethers } = require('ethers');
-const { getLinkedWallet } = require('./wallet-service');
-const { broadcastContactsUpdate } = require('../wsHub');
 
 const CONTACT_IDENTITY_PROVIDERS = ['email', 'phone', 'website', 'telegram', 'wallet'];
 const MULTI_ROW_PROVIDERS = new Set(['email', 'phone', 'website']);
+/** Могут повторяться у разных профилей; email — только неосновная (миграция 260, TZ_CONTACTS_ACCESS_AND_MESSAGING §5.1) */
+const SHARED_IDENTITY_PROVIDERS = new Set(['phone', 'website']);
+const PRIMARY_EMAIL_TAKEN = 'Эта почта — основная у другого контакта';
 const LABEL_MAX_LEN = 80;
 
 const IDENTITY_PROVIDER_LABELS = {
@@ -232,9 +233,16 @@ class IdentityService {
 
     // Fallback: oldest row (and heal primary)
     const list = await this.listIdentitiesRaw(userId, provider);
-    if (!list.length) return null;
-    await this.setPrimaryIdentity(userId, list[0].id, { silent: true });
-    return this.mapIdentityRow({ ...list[0], is_primary: true });
+    return this.healPrimary(userId, list);
+  }
+
+  /** Первая строка, которую можно сделать основной (почта, основная у другого профиля, — пропускается). */
+  async healPrimary(userId, rows) {
+    for (const row of rows) {
+      const result = await this.setPrimaryIdentity(userId, row.id, { silent: true });
+      if (result.success) return this.mapIdentityRow({ ...row, is_primary: true });
+    }
+    return null;
   }
 
   async getPrimaryIdentityValue(userId, provider) {
@@ -276,6 +284,14 @@ class IdentityService {
     if (!this.isMultiRowProvider(provider) && provider !== 'telegram' && provider !== 'wallet') {
       return { success: false, error: 'Нельзя назначить основным' };
     }
+    if (provider === 'email' && !rows[0].is_primary) {
+      const availability = await this.assertIdentityAvailable('email', rows[0].provider_id, userId);
+      if (!availability.available) return { success: false, error: PRIMARY_EMAIL_TAKEN };
+      const emailStopList = require('./emailStopListService');
+      if (await emailStopList.isListed(rows[0].provider_id)) {
+        return { success: false, error: emailStopList.STOP_LIST_ERROR };
+      }
+    }
 
     const client = await db.getQuery();
     // Use transactional if pool supports; fallback sequential
@@ -290,6 +306,13 @@ class IdentityService {
     if (provider === 'website') {
       await this.syncPrimaryWebsiteToCrmLink(userId);
     }
+    if ((provider === 'website' || provider === 'email') && !rows[0].is_primary) {
+      try {
+        await require('./contactSiteParserService').invalidateHealthTagsForPrimaryChange(userId, provider);
+      } catch (err) {
+        logger.warn(`[IdentityService] health tags after primary change: ${err.message}`);
+      }
+    }
     return { success: true, identity: this.mapIdentityRow({ ...rows[0], is_primary: true }) };
   }
 
@@ -301,9 +324,6 @@ class IdentityService {
       return { success: false, error: 'Добавление строки поддерживается только для email, phone и website' };
     }
 
-    const availability = await this.assertIdentityAvailable(normalizedProvider, validation.value, userId);
-    if (!availability.available) return { success: false, error: availability.error };
-
     const existing = (await this.listIdentitiesRaw(userId, normalizedProvider))
       .find((r) => r.provider_id === validation.value);
     if (existing) {
@@ -313,12 +333,32 @@ class IdentityService {
           [this.clampLabel(label), existing.id, userId]
         );
       }
-      if (makePrimary) await this.setPrimaryIdentity(userId, existing.id);
+      if (makePrimary) {
+        const primaryResult = await this.setPrimaryIdentity(userId, existing.id);
+        if (!primaryResult.success) return primaryResult;
+      }
       return { success: true, identity: existing, existed: true };
     }
 
     const hasPrimary = Boolean(await this.findPrimaryIdentity(userId, normalizedProvider));
-    const isPrimary = makePrimary || !hasPrimary;
+    let isPrimary = makePrimary || !hasPrimary;
+    const availability = await this.assertIdentityAvailable(normalizedProvider, validation.value, userId, {
+      asPrimary: isPrimary,
+    });
+    if (!availability.available) {
+      // Основная у другого профиля → новому контакту неосновной (§5.1 п. 3); явное «сделать основной» — отказ
+      if (normalizedProvider !== 'email' || makePrimary) {
+        return { success: false, error: availability.error };
+      }
+      isPrimary = false;
+    }
+    if (isPrimary && normalizedProvider === 'email') {
+      const emailStopList = require('./emailStopListService');
+      if (await emailStopList.isListed(validation.value)) {
+        if (makePrimary) return { success: false, error: emailStopList.STOP_LIST_ERROR };
+        isPrimary = false;
+      }
+    }
     const encryptionKey = encryptionUtils.getEncryptionKey();
     if (isPrimary && hasPrimary) {
       await this.clearPrimaryFlags(userId, normalizedProvider);
@@ -351,6 +391,9 @@ class IdentityService {
     if (normalizedProvider === 'website') {
       await this.syncPrimaryWebsiteToCrmLink(userId);
     }
+    try {
+      require('./contactSearchIndexService').rebuildUserSafe(userId);
+    } catch (_) { /* ignore */ }
     return { success: true, identity };
   }
 
@@ -378,8 +421,16 @@ class IdentityService {
     if (patch.value !== undefined) {
       const validation = this.validateContactIdentityValue(current.provider, patch.value);
       if (!validation.valid) return { success: false, error: validation.error };
-      const availability = await this.assertIdentityAvailable(current.provider, validation.value, userId);
+      const availability = await this.assertIdentityAvailable(current.provider, validation.value, userId, {
+        asPrimary: current.is_primary || patch.is_primary === true,
+      });
       if (!availability.available) return { success: false, error: availability.error };
+      if (current.provider === 'email' && current.is_primary && validation.value !== current.provider_id) {
+        const emailStopList = require('./emailStopListService');
+        if (await emailStopList.isListed(validation.value)) {
+          return { success: false, error: emailStopList.STOP_LIST_ERROR };
+        }
+      }
       nextValue = validation.value;
     }
 
@@ -394,12 +445,29 @@ class IdentityService {
     );
 
     if (patch.is_primary === true) {
-      await this.setPrimaryIdentity(userId, identityId);
+      const primaryResult = await this.setPrimaryIdentity(userId, identityId);
+      if (!primaryResult.success) return primaryResult;
+    }
+
+    if (
+      current.is_primary
+      && (current.provider === 'website' || current.provider === 'email')
+      && nextValue !== current.provider_id
+    ) {
+      try {
+        await require('./contactSiteParserService').invalidateHealthTagsForPrimaryChange(userId, current.provider);
+      } catch (err) {
+        logger.warn(`[IdentityService] health tags after primary edit: ${err.message}`);
+      }
     }
 
     if (current.provider === 'website') {
       await this.syncPrimaryWebsiteToCrmLink(userId);
     }
+
+    try {
+      require('./contactSearchIndexService').rebuildUserSafe(userId);
+    } catch (_) { /* ignore */ }
 
     const refreshed = (await this.listIdentitiesRaw(userId, current.provider))
       .find((r) => Number(r.id) === Number(identityId));
@@ -429,14 +497,16 @@ class IdentityService {
 
     if (wasPrimary && this.isMultiRowProvider(provider)) {
       const rest = await this.listIdentitiesRaw(userId, provider);
-      if (rest.length) {
-        await this.setPrimaryIdentity(userId, rest[0].id, { silent: true });
-      }
+      await this.healPrimary(userId, rest);
     }
 
     if (provider === 'website') {
       await this.syncPrimaryWebsiteToCrmLink(userId);
     }
+
+    try {
+      require('./contactSearchIndexService').rebuildUserSafe(userId);
+    } catch (_) { /* ignore */ }
 
     return { success: true };
   }
@@ -543,7 +613,7 @@ class IdentityService {
             `[IdentityService] Error saving guest identity for user ${userId}:`,
             guestError
           );
-          return { success: false, error: guestError.message };
+          return { success: false, internal: true, error: 'Не удалось сохранить идентификатор' };
         }
       }
 
@@ -557,24 +627,23 @@ class IdentityService {
         };
       }
 
-      const existingOwnerId = await this.findUserIdByIdentity(
-        normalizedProvider,
-        normalizedProviderId
-      );
-      if (existingOwnerId !== null && Number(existingOwnerId) !== Number(userId)) {
-        return {
-          success: false,
-          error: `Идентификатор ${this.getIdentityProviderLabel(normalizedProvider)} уже используется другим контактом`,
-        };
+      const availability = await this.assertIdentityAvailable(normalizedProvider, normalizedProviderId, userId);
+      if (!availability.available) {
+        return { success: false, error: availability.error };
       }
 
       // email/phone: обновляем primary или создаём primary (не затираем доп. строки)
       if (this.isMultiRowProvider(normalizedProvider)) {
         const primary = await this.findPrimaryIdentity(userId, normalizedProvider);
         const encryptionKey = encryptionUtils.getEncryptionKey();
+        const stopListed = normalizedProvider === 'email'
+          && await require('./emailStopListService').isListed(normalizedProviderId);
         if (primary) {
           if (primary.provider_id === normalizedProviderId) {
             return { success: true, identity: primary };
+          }
+          if (stopListed) {
+            return this.addContactIdentity(userId, normalizedProvider, normalizedProviderId, { label: '' });
           }
           await db.getQuery()(
             `UPDATE user_identities
@@ -585,13 +654,16 @@ class IdentityService {
           logger.info(
             `[IdentityService] Updated primary ${normalizedProvider} for user ${userId}`
           );
+          try {
+            require('./contactSearchIndexService').rebuildUserSafe(userId);
+          } catch (_) { /* ignore */ }
           return {
             success: true,
             identity: { ...primary, provider_id: normalizedProviderId, value: normalizedProviderId }
           };
         }
         const added = await this.addContactIdentity(userId, normalizedProvider, normalizedProviderId, {
-          makePrimary: true,
+          makePrimary: !stopListed,
           label: ''
         });
         return added;
@@ -624,13 +696,16 @@ class IdentityService {
         );
       }
 
+      try {
+        require('./contactSearchIndexService').rebuildUserSafe(userId);
+      } catch (_) { /* ignore */ }
       return { success: true };
     } catch (error) {
       logger.error(
         `[IdentityService] Error saving identity for user ${userId}:`,
         error
       );
-      return { success: false, error: error.message };
+      return { success: false, internal: true, error: 'Не удалось сохранить идентификатор' };
     }
   }
 
@@ -706,12 +781,24 @@ class IdentityService {
   }
 
   /**
-   * Проверяет, свободен ли идентификатор (или принадлежит excludeUserId)
+   * Свободен ли идентификатор (или принадлежит excludeUserId). Уникальны только идентификаторы входа
+   * (TZ_CONTACTS_ACCESS_AND_MESSAGING §5.1): основная почта — против основных почт других профилей,
+   * Telegram и кошелёк — против всех; неосновная почта, телефон, сайт повторяться могут.
+   * @param {{ asPrimary?: boolean }} options asPrimary — почта будет основной
    */
-  async assertIdentityAvailable(provider, providerId, excludeUserId = null) {
+  async assertIdentityAvailable(provider, providerId, excludeUserId = null, { asPrimary = true } = {}) {
+    const normalizedProvider = provider?.toLowerCase();
+    if (SHARED_IDENTITY_PROVIDERS.has(normalizedProvider)) {
+      return { available: true };
+    }
+    if (normalizedProvider === 'email' && !asPrimary) {
+      return { available: true };
+    }
     let ownerId;
     try {
-      ownerId = await this.findUserIdByIdentity(provider, providerId);
+      ownerId = normalizedProvider === 'email'
+        ? await this.findUserIdByPrimaryEmail(providerId)
+        : await this.findUserIdByIdentity(normalizedProvider, providerId);
     } catch (error) {
       logger.error('[IdentityService] Duplicate check failed:', error);
       return {
@@ -726,13 +813,91 @@ class IdentityService {
     if (excludeUserId !== null && Number(ownerId) === Number(excludeUserId)) {
       return { available: true };
     }
-    const normalizedProvider = provider?.toLowerCase();
     return {
       available: false,
       provider: normalizedProvider,
       userId: ownerId,
-      error: `Идентификатор ${this.getIdentityProviderLabel(normalizedProvider)} уже используется другим контактом`,
+      error: normalizedProvider === 'email'
+        ? PRIMARY_EMAIL_TAKEN
+        : `Идентификатор ${this.getIdentityProviderLabel(normalizedProvider)} уже используется другим контактом`,
     };
+  }
+
+  /** Владелец почты как идентификатора входа — только основная почта профиля. */
+  async findUserIdByPrimaryEmail(email) {
+    const value = this.normalizeContactIdentityValue('email', email);
+    if (!value) return null;
+    const encryptionKey = encryptionUtils.getEncryptionKey();
+    const { rows } = await db.getQuery()(
+      `SELECT user_id FROM user_identities
+       WHERE provider_encrypted = encrypt_text('email', $2)
+         AND provider_id_encrypted = encrypt_text($1, $2)
+         AND is_primary = true
+       ORDER BY id ASC
+       LIMIT 1`,
+      [value, encryptionKey]
+    );
+    return rows[0] ? Number(rows[0].user_id) : null;
+  }
+
+  async logIdentityChange({ userId, action, oldValue = null, newValue = null, actorId = null, viaCode = false }) {
+    const encryptionKey = encryptionUtils.getEncryptionKey();
+    await db.getQuery()(
+      `INSERT INTO contact_identity_changes
+         (user_id, provider, action, old_value_encrypted, new_value_encrypted, actor_id, via_code)
+       VALUES ($1, 'email', $2,
+         CASE WHEN $3::text IS NULL THEN NULL ELSE encrypt_text($3, $7) END,
+         CASE WHEN $4::text IS NULL THEN NULL ELSE encrypt_text($4, $7) END,
+         $5, $6)`,
+      [userId, action, oldValue, newValue, actorId, Boolean(viaCode), encryptionKey]
+    );
+  }
+
+  async listIdentityChanges(userId, limit = 50) {
+    const encryptionKey = encryptionUtils.getEncryptionKey();
+    const { rows } = await db.getQuery()(
+      `SELECT id, action, actor_id, via_code, created_at,
+              decrypt_text(old_value_encrypted, $2) AS old_value,
+              decrypt_text(new_value_encrypted, $2) AS new_value
+       FROM contact_identity_changes
+       WHERE user_id = $1
+       ORDER BY created_at DESC, id DESC
+       LIMIT $3`,
+      [userId, encryptionKey, Math.min(Number(limit) || 50, 200)]
+    );
+    return rows;
+  }
+
+  /**
+   * Неосновная почта уходит из всех чужих профилей к newOwnerId (вход / привязка по коду).
+   * Основная почта чужого профиля не трогается — это решает вызывающий.
+   */
+  async detachNonPrimaryEmail(email, newOwnerId) {
+    const value = this.normalizeContactIdentityValue('email', email);
+    if (!value) return [];
+    const encryptionKey = encryptionUtils.getEncryptionKey();
+    const { rows } = await db.getQuery()(
+      `DELETE FROM user_identities
+       WHERE provider_encrypted = encrypt_text('email', $2)
+         AND provider_id_encrypted = encrypt_text($1, $2)
+         AND is_primary = false
+         AND user_id IS DISTINCT FROM $3
+       RETURNING user_id`,
+      [value, encryptionKey, newOwnerId]
+    );
+    const userIds = [...new Set(rows.map((r) => Number(r.user_id)).filter(Boolean))];
+    for (const userId of userIds) {
+      await this.logIdentityChange({
+        userId,
+        action: 'detached_on_login',
+        oldValue: value,
+        actorId: newOwnerId,
+      });
+    }
+    if (userIds.length) {
+      logger.info(`[IdentityService] Email detached from users ${userIds.join(',')} → user ${newOwnerId}`);
+    }
+    return userIds;
   }
 
   /**
@@ -1086,60 +1251,45 @@ class IdentityService {
         return { success: false, error: 'Missing required parameters' };
       }
       const { provider: normalizedProvider, providerId: normalizedProviderId } = this.normalizeIdentity(provider, providerId);
+      let wasPrimary = false;
+      if (normalizedProvider === 'website' || normalizedProvider === 'email') {
+        try {
+          const encryptionKey = encryptionUtils.getEncryptionKey();
+          const { rows } = await db.getQuery()(
+            `SELECT COALESCE(is_primary, false) AS is_primary
+             FROM user_identities
+             WHERE user_id = $1
+               AND provider_encrypted = encrypt_text($2, $3)
+               AND provider_id_encrypted = encrypt_text($4, $3)
+             LIMIT 1`,
+            [userId, normalizedProvider, encryptionKey, normalizedProviderId]
+          );
+          wasPrimary = Boolean(rows[0]?.is_primary);
+        } catch (err) {
+          logger.warn(`[IdentityService] primary check before delete: ${err.message}`);
+        }
+      }
       const result = await encryptedDb.deleteData('user_identities', {
         user_id: userId,
         provider: normalizedProvider,
         provider_id: normalizedProviderId
       });
       logger.info(`[IdentityService] Deleted identity ${normalizedProvider}:${normalizedProviderId} for user ${userId}`);
+      if (wasPrimary) {
+        try {
+          await require('./contactSiteParserService').invalidateHealthTagsForPrimaryChange(
+            userId,
+            normalizedProvider
+          );
+        } catch (err) {
+          logger.warn(`[IdentityService] health tags after delete primary: ${err.message}`);
+        }
+      }
       return { success: true, deleted: result.length };
     } catch (error) {
       logger.error(`[IdentityService] Error deleting identity ${provider}:${providerId} for user ${userId}:`, error);
-      return { success: false, error: error.message };
+      return { success: false, internal: true, error: 'Не удалось удалить идентификатор' };
     }
-  }
-
-  /**
-   * Универсальная функция: найти или создать пользователя по идентификатору, привязать идентификатор, проверить роль
-   * @param {string} provider - Тип идентификатора ('email' | 'telegram')
-   * @param {string} providerId - Значение идентификатора
-   * @param {object} [options] - Дополнительные опции
-   * @returns {Promise<{userId: number, role: string, isNew: boolean}>}
-   */
-  async findOrCreateUserWithRole(provider, providerId, options = {}) {
-    let user = await this.findUserByIdentity(provider, providerId);
-    let isNew = false;
-    if (!user) {
-      // Создаем пользователя с централизованной ролью
-      const { ROLES } = require('/app/shared/permissions');
-      const newUser = await encryptedDb.saveData('users', {
-        role: ROLES.USER
-      });
-      const userId = newUser.id;
-      await this.saveIdentity(userId, provider, providerId, true);
-      user = { id: userId, role: ROLES.USER };
-      isNew = true;
-      logger.info('[WS] broadcastContactsUpdate after new user created');
-      broadcastContactsUpdate();
-    }
-    // Проверяем связь с кошельком
-    const wallet = await getLinkedWallet(user.id);
-    const { ROLES } = require('/app/shared/permissions');
-    let role = ROLES.USER;
-    if (wallet) {
-      const userAccessLevel = await authService.getUserAccessLevel(wallet);
-      // Используем роль из userAccessLevel, которая уже правильно определена с учетом порогов
-      role = userAccessLevel.level;
-      // Обновляем роль в users, если изменилась
-      if (user.role !== role) {
-        await encryptedDb.saveData('users', {
-          role: role
-        }, {
-          id: user.id
-        });
-      }
-    }
-    return { userId: user.id, role, isNew };
   }
 }
 

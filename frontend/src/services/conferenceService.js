@@ -64,8 +64,8 @@ export default {
     const { data } = await api.post(`/conference/${id}/start`, {}, { withCredentials: true });
     return data;
   },
-  async joinSession(id) {
-    const { data } = await api.post(`/conference/${id}/join`, {}, { withCredentials: true });
+  async joinSession(id, payload = {}) {
+    const { data } = await api.post(`/conference/${id}/join`, payload, { withCredentials: true });
     return data;
   },
   async updateLanguages(id, payload) {
@@ -185,8 +185,35 @@ export default {
     });
     return data;
   },
+  async getMyAvailability() {
+    const { data } = await api.get('/conference/availability/me', { withCredentials: true });
+    return data?.data || data;
+  },
+  async saveMyAvailability(payload) {
+    const { data } = await api.put('/conference/availability/me', payload, { withCredentials: true });
+    return data?.data || data;
+  },
+  async getMyAvailabilitySlots({ from, to } = {}) {
+    const { data } = await api.get('/conference/availability/me/slots', {
+      withCredentials: true,
+      params: { from, to }
+    });
+    return data;
+  },
   async scheduleCall(payload) {
     const { data } = await api.post('/conference/schedule', payload, { withCredentials: true });
+    return data;
+  },
+  async acceptCall(id) {
+    const { data } = await api.post(`/conference/${id}/accept`, {}, { withCredentials: true });
+    return data;
+  },
+  async declineCall(id, payload = {}) {
+    const { data } = await api.post(`/conference/${id}/decline`, payload, { withCredentials: true });
+    return data;
+  },
+  async cancelCall(id, payload = {}) {
+    const { data } = await api.post(`/conference/${id}/cancel`, payload, { withCredentials: true });
     return data;
   },
   async notifyMulti(id) {

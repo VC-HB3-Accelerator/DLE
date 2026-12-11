@@ -71,7 +71,7 @@
         <button
           type="button"
           class="btn btn-primary"
-          :disabled="busy || mixedPay || !canPayWallet"
+          :disabled="busy || mixedPay"
           @click="checkout"
         >
           {{ busy ? t('store.common.saving') : t('store.storefront.createOrder') }}
@@ -93,6 +93,7 @@ import {
   writeStoreCart,
 } from '@/services/storeService';
 import { formatStoreAmount } from '@/utils/storePayTransfer';
+import { ensureWalletSession } from '@/utils/walletSession';
 
 defineProps({
   embedded: { type: Boolean, default: false },
@@ -100,7 +101,7 @@ defineProps({
 
 const { t } = useI18n();
 const router = useRouter();
-const { address, authType } = useAuthContext();
+const { address, authType, isAuthenticated } = useAuthContext();
 
 const items = ref([]);
 const error = ref('');
@@ -199,8 +200,7 @@ async function reload() {
 async function checkout() {
   error.value = '';
   if (!canPayWallet.value) {
-    error.value = t('store.storefront.walletOnly');
-    return;
+    if (!await ensureWalletSession(isAuthenticated)) return;
   }
   busy.value = true;
   try {

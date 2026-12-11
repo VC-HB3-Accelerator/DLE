@@ -18,6 +18,7 @@ const booking = require('../services/voiceCallBookingService');
 const recordingService = require('../services/voiceCallRecordingService');
 const rpcProviderService = require('../services/rpcProviderService');
 const db = require('../db');
+const { errorStatus, publicErrorMessage } = require('../utils/publicError');
 
 const recordingUpload = multer({
   storage: multer.memoryStorage(),
@@ -25,10 +26,11 @@ const recordingUpload = multer({
 });
 
 function sendError(res, error) {
-  const status = error.status || 500;
+  const status = errorStatus(error);
+  if (status >= 500) logger.error('[ai-calls]', error);
   res.status(status).json({
     success: false,
-    error: error.message,
+    error: publicErrorMessage(error, 'Ошибка звонка', status),
     code: error.code || null,
     returnUrl: error.returnUrl || null,
     session: error.session || undefined
@@ -55,6 +57,16 @@ router.get('/config', async (req, res) => {
     });
   } catch (error) {
     logger.error('[ai-calls] config:', error);
+    sendError(res, error);
+  }
+});
+
+router.get('/admin/models', requireAuth, requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
+  try {
+    const models = await settingsService.listAvailableCallModels();
+    res.json({ success: true, models });
+  } catch (error) {
+    logger.error('[ai-calls] admin models:', error);
     sendError(res, error);
   }
 });
@@ -209,9 +221,22 @@ router.post('/sessions/:id/hangup', async (req, res) => {
   }
 });
 
+router.get('/booking/editors', async (req, res) => {
+  try {
+    const data = await booking.listBookableEditors();
+    res.json({ success: true, data });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
 router.get('/booking/slots', async (req, res) => {
   try {
-    const data = await booking.listSlots({ from: req.query.from, to: req.query.to });
+    const data = await booking.listSlots({
+      from: req.query.from,
+      to: req.query.to,
+      editorUserId: req.query.editor_user_id ?? req.query.editorUserId,
+    });
     res.json({ success: true, data });
   } catch (error) {
     sendError(res, error);
@@ -220,7 +245,9 @@ router.get('/booking/slots', async (req, res) => {
 
 router.get('/booking/schedule', requireAuth, requirePermission(PERMISSIONS.EDIT_CONTACTS), async (req, res) => {
   try {
-    const data = await booking.listSchedule();
+    const data = await booking.listSchedule({
+      editorUserId: req.query.editor_user_id ?? req.query.editorUserId,
+    });
     res.json({ success: true, data });
   } catch (error) {
     sendError(res, error);
@@ -245,6 +272,7 @@ router.post('/booking', async (req, res) => {
       pageId,
       title: req.body?.title,
       notes: req.body?.notes,
+      editorUserId: req.body?.editor_user_id ?? req.body?.editorUserId,
     });
     res.json({ success: true, data });
   } catch (error) {

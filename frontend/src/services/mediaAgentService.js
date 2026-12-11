@@ -15,6 +15,9 @@ export async function postMediaAgentTurn({
   csvText = '',
   csvName = '',
   sessionId = '',
+  mentions = [],
+  planMode = false,
+  leadModel = '',
 }) {
   const body = new FormData();
   body.append('message', message || '');
@@ -22,6 +25,9 @@ export async function postMediaAgentTurn({
   body.append('driveIds', JSON.stringify(driveIds || []));
   body.append('skillId', skillId || '');
   if (sessionId) body.append('sessionId', sessionId);
+  if (mentions.length) body.append('mentions', JSON.stringify(mentions));
+  if (planMode) body.append('planMode', '1');
+  if (leadModel) body.append('leadModel', leadModel);
   if (targetOwnerUserId) body.append('targetOwnerUserId', String(targetOwnerUserId));
   if (csvText) {
     body.append('csvText', csvText);
@@ -32,6 +38,38 @@ export async function postMediaAgentTurn({
   }
   const { data } = await api.post('/media-agent/turn', body);
   return data;
+}
+
+export async function fetchLeadModels() {
+  const { data } = await api.get('/media-agent/lead-models');
+  return data?.models || [];
+}
+
+export async function fetchModelPrices() {
+  const { data } = await api.get('/media-agent/model-prices');
+  return data?.prices || [];
+}
+
+export async function saveModelPrices(prices) {
+  const { data } = await api.put('/media-agent/model-prices', { prices });
+  return data?.prices || [];
+}
+
+export async function saveSessionSettings(id, settings) {
+  const { data } = await api.patch(`/media-agent/sessions/${encodeURIComponent(id)}/settings`, settings);
+  return data?.session || null;
+}
+
+export async function searchMentions(q, sessionId = '') {
+  const params = { q };
+  if (sessionId) params.sessionId = sessionId;
+  const { data } = await api.get('/media-agent/mentions', { params });
+  return data?.items || [];
+}
+
+export async function searchMediaAgentSessions(q) {
+  const { data } = await api.get('/media-agent/sessions/search', { params: { q } });
+  return data?.results || [];
 }
 
 export async function fetchMediaAgentJobs() {
@@ -51,6 +89,44 @@ export async function cancelMediaAgentJob(id) {
 
 export async function fetchMediaAgentStatus() {
   const { data } = await api.get('/media-agent/status');
+  return data;
+}
+
+export async function fetchOrchInstanceTools() {
+  const { data } = await api.get('/media-agent/instance-tools', {
+    headers: { 'Cache-Control': 'no-store' },
+  });
+  return data;
+}
+
+export async function saveOrchInstanceTools(body) {
+  const { data } = await api.put('/media-agent/instance-tools', body, {
+    headers: { 'Cache-Control': 'no-store' },
+  });
+  return data;
+}
+
+export async function fetchOrchAgents() {
+  const { data } = await api.get('/media-agent/agents');
+  return data;
+}
+
+export async function saveOrchAgent(agent) {
+  const body = {
+    title: agent.title,
+    description: agent.description,
+    prompt: agent.prompt,
+    tools: agent.tools,
+    enabled: agent.enabled,
+  };
+  const { data } = agent.id
+    ? await api.put(`/media-agent/agents/${encodeURIComponent(agent.id)}`, body)
+    : await api.post('/media-agent/agents', body);
+  return data;
+}
+
+export async function deleteOrchAgent(id) {
+  const { data } = await api.delete(`/media-agent/agents/${encodeURIComponent(id)}`);
   return data;
 }
 
@@ -130,22 +206,104 @@ export async function respondListingBatch(id, body) {
   return data;
 }
 
-export async function execOrchestratorTool({ tool, args = {}, jobId = null, decision = '', text = '' }) {
-  const { data } = await api.post('/media-agent/tools/exec', {
-    tool,
-    args,
-    jobId,
-    decision,
+export async function decideLeadStep(id, decision) {
+  const { data } = await api.post(
+    `/media-agent/lead/${encodeURIComponent(id)}/decision`,
+    { decision }
+  );
+  return data;
+}
+
+export async function fetchLeadView(id) {
+  const { data } = await api.get(`/media-agent/lead/${encodeURIComponent(id)}`);
+  return data;
+}
+
+export async function continueLeadJob(id) {
+  const { data } = await api.post(`/media-agent/lead/${encodeURIComponent(id)}/continue`);
+  return data;
+}
+
+export async function answerLeadQuestion(id, { optionIds = [], text = '' } = {}) {
+  const { data } = await api.post(`/media-agent/lead/${encodeURIComponent(id)}/answer`, {
+    option_ids: optionIds,
     text,
   });
   return data;
 }
 
-export async function chooseOrchestratorPlan(id, { optionId, decision = 'choose', text = '' }) {
-  const { data } = await api.post(
-    `/media-agent/plan/${encodeURIComponent(id)}/choose`,
-    { option_id: optionId, decision, text }
-  );
+export async function steerLeadJob(id, text) {
+  const { data } = await api.post(`/media-agent/lead/${encodeURIComponent(id)}/message`, { text });
+  return data;
+}
+
+export async function fetchLeadTrace(id) {
+  const { data } = await api.get(`/media-agent/lead/${encodeURIComponent(id)}/trace`);
+  return data;
+}
+
+export async function fetchLeadUndoPlan(id) {
+  const { data } = await api.get(`/media-agent/lead/${encodeURIComponent(id)}/undo`);
+  return data;
+}
+
+export async function undoLeadTurn(id) {
+  const { data } = await api.post(`/media-agent/lead/${encodeURIComponent(id)}/undo`);
+  return data;
+}
+
+export async function fetchMemoryNotes() {
+  const { data } = await api.get('/media-agent/memory');
+  return data;
+}
+
+export async function addMemoryNote(text) {
+  const { data } = await api.post('/media-agent/memory', { text });
+  return data;
+}
+
+export async function deleteMemoryNote(id) {
+  const { data } = await api.delete(`/media-agent/memory/${encodeURIComponent(id)}`);
+  return data;
+}
+
+export async function fetchOrchCapabilities() {
+  const { data } = await api.get('/media-agent/orch/capabilities');
+  return data?.capabilities || null;
+}
+
+export async function fetchSchedules() {
+  const { data } = await api.get('/media-agent/schedules');
+  return data?.schedules || [];
+}
+
+export async function createSchedule(input) {
+  const { data } = await api.post('/media-agent/schedules', input);
+  return data?.schedule;
+}
+
+export async function updateSchedule(id, input) {
+  const { data } = await api.patch(`/media-agent/schedules/${encodeURIComponent(id)}`, input);
+  return data?.schedule;
+}
+
+export async function deleteSchedule(id) {
+  const { data } = await api.delete(`/media-agent/schedules/${encodeURIComponent(id)}`);
+  return data;
+}
+
+export async function runScheduleNow(id) {
+  const { data } = await api.post(`/media-agent/schedules/${encodeURIComponent(id)}/run`);
+  return data;
+}
+
+export async function markScheduleSeen(id) {
+  const { data } = await api.post(`/media-agent/schedules/${encodeURIComponent(id)}/seen`);
+  return data;
+}
+
+export async function cancelLeadJob(id) {
+  const { data } = await api.post(`/media-agent/lead/${encodeURIComponent(id)}/cancel`);
   return data;
 }
 

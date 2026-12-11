@@ -1058,9 +1058,7 @@ onBeforeUnmount(() => {
 }
 
 .empty-category-hint {
-  font-size: 0.85rem;
-  font-style: italic;
-}
+  font-size: 0.85rem;}
 
 .nav-link {
   display: flex;

@@ -138,6 +138,8 @@ const { router: dleHistoryRoutes } = require('./routes/dleHistory'); // Расш
 const systemRoutes = require('./routes/system'); // Добавляем импорт маршрутов системного мониторинга
 const consentRoutes = require('./routes/consent'); // Добавляем импорт маршрутов согласий
 const systemMessagesRoutes = require('./routes/systemMessages');
+const vitalsRoutes = require('./routes/vitals');
+const trafficAnalyticsRoutes = require('./routes/trafficAnalytics');
 const vdsRoutes = require('./routes/vds'); // Добавляем импорт маршрутов VDS управления
 const updatesRoutes = require('./routes/updates'); // Приём обновлений с hub HB3
 
@@ -154,6 +156,8 @@ function isPublicSeoEndpoint(url = '', method = 'GET') {
   const path = (url || '').split('?')[0];
 
   return (
+    path.startsWith('/v/') ||
+    path.startsWith('/api/v/') ||
     path.startsWith('/api/pages/blog/') ||
     path === '/api/pages/blog/all' ||
     path === '/api/blog/feed-filters' ||
@@ -161,7 +165,6 @@ function isPublicSeoEndpoint(url = '', method = 'GET') {
     path === '/api/settings/footer-dle' ||
     path === '/api/settings/region-urls' ||
     path === '/api/settings/sidebar-notice' ||
-    path === '/api/pages/public/sitemap.xml' ||
     path === '/api/pages/public/robots.txt'
   );
 }
@@ -316,7 +319,9 @@ const rateLimitKey = (req) => (req.session?.authenticated && req.session?.userId
   : `ip:${req.ip}`);
 
 // Не считаем чтение и безвредные POST каждой страницы (метрики скорости, чтение данных DLE)
-const API_LIMIT_FREE_POSTS = new Set(['/vitals', '/blockchain/read-dle-info']);
+const API_LIMIT_FREE_POSTS = new Set(['/vitals', '/traffic/view', '/blockchain/read-dle-info']);
+// Просмотры карточек ленты — свой лимит в routes/blogEngagement.js
+const API_LIMIT_FREE_POST_RE = /^\/blog\/pages\/\d+\/view$/;
 const apiWriteLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: (req) => (req.session?.authenticated ? 3000 : 300),
@@ -325,6 +330,7 @@ const apiWriteLimiter = rateLimit({
     || req.method === 'HEAD'
     || req.method === 'OPTIONS'
     || API_LIMIT_FREE_POSTS.has(req.path)
+    || API_LIMIT_FREE_POST_RE.test(req.path)
     || isInternalIp(req.ip),
   message: {
     error: 'Слишком много запросов, попробуйте позже',
@@ -371,6 +377,18 @@ const rpcSettingsLimiter = rateLimit({
 app.use('/uploads/content/media', (req, res) => {
   res.status(404).end();
 });
+// Личные файлы контактов доступны только через ACL-route /api/users/:id/files/:fileId.
+app.use('/uploads/contact-viewer-files', (req, res) => {
+  res.status(404).end();
+});
+// Файлы агента (образцы задач, пакеты, сценарии) — только через /api/media-agent с проверкой владельца.
+app.use(['/uploads/media-agent', '/uploads/agent-skills'], (req, res) => {
+  res.status(404).end();
+});
+// Записи входящих звонков — только редакторам через /api/inbound-calls/:id/recording.
+app.use('/uploads/inbound-calls', (req, res) => {
+  res.status(404).end();
+});
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 // НЕ используем /api/uploads для статики, так как там роутер для медиа-файлов из БД
 // app.use('/api/uploads', express.static(path.join(__dirname, 'uploads')));
@@ -401,8 +419,10 @@ app.use('/api/auth', authRoutes); // Rate limiting временно отключ
 app.use('/api/users', usersRoutes);
 app.use('/api/contact-site-parser', contactSiteParserRoutes);
 app.use('/api/conference', conferenceRoutes);
+app.use('/api/crm-calendar', require('./routes/crmCalendar'));
 app.use('/api/chat', chatRoutes);
 app.use('/api/ai-calls', require('./routes/aiCalls'));
+app.use('/api/inbound-calls', require('./routes/inboundCalls'));
 app.use('/api/store', require('./routes/store'));
 app.use('/api/catalog', require('./routes/catalog'));
 app.use('/api/admin', adminRoutes);
@@ -413,6 +433,7 @@ app.use('/api/geocoding', geocodingRoutes); // Добавленное испол
 
 app.use('/api/dle-v2', dleV2Routes); // Добавляем маршрут DLE v2
 // Применяем разные rate limiters к разным частям настроек
+app.use('/api/settings/integrations', strictLimiter, require('./routes/apiIntegrations'));
 app.use('/api/settings/rpc', rpcSettingsLimiter, settingsRoutes); // Мягкий rate limiting для RPC
 app.use('/api/settings', strictLimiter, settingsRoutes); // Строгий rate limiting для остальных настроек
 app.use('/api/countries', countriesRoutes); // Добавляем маршрут стран
@@ -465,6 +486,8 @@ app.head('/v/:publicId', (req, res) => {
 });
 app.use('/api/consent', consentRoutes); // Добавляем маршрут согласий
 app.use('/api/system-messages', systemMessagesRoutes);
+app.use('/api/vitals', vitalsRoutes);
+app.use('/api/traffic', trafficAnalyticsRoutes);
 app.use('/api/system', systemRoutes); // Добавляем маршрут системного мониторинга
 app.use('/api/vds', vdsRoutes); // Добавляем маршрут VDS управления
 app.use('/api/updates', updatesRoutes); // Приём обновлений с hub
@@ -497,73 +520,40 @@ const redactedValue = '***********';
 
 // console.log('typeof errorHandler:', typeof errorHandler, errorHandler.name);
 
+// Готовность к приёму запросов: обязательная БД должна отвечать.
+// В отличие от /api/health этот маршрут возвращает 503 при отказе БД
+// и используется проверкой состояния контейнера.
+app.get('/api/ready', async (req, res) => {
+  let timeoutHandle;
+  try {
+    await Promise.race([
+      db.query('SELECT 1'),
+      new Promise((_, reject) => {
+        timeoutHandle = setTimeout(
+          () => reject(new Error('Database readiness timeout')),
+          5000
+        );
+      }),
+    ]);
+    clearTimeout(timeoutHandle);
+    return res.status(200).json({ status: 'ready' });
+  } catch (error) {
+    clearTimeout(timeoutHandle);
+    logger.warn('[app.js] Readiness check failed:', error.message);
+    return res.status(503).json({ status: 'not_ready' });
+  }
+});
+
 // Добавляем обработчик ошибок последним
 app.use(errorHandler);
 
-// Эндпоинт для проверки состояния
-app.get('/api/health', async (req, res) => {
-  try {
-    const healthStatus = {
-      status: 'ok',
-      timestamp: new Date().toISOString(),
-      services: {}
-    };
-
-    // Проверяем подключение к БД с таймаутом
-    try {
-      const dbQueryPromise = db.query('SELECT NOW()');
-      const timeoutPromise = new Promise((_, reject) => 
-        setTimeout(() => reject(new Error('Database query timeout')), 5000)
-      );
-      await Promise.race([dbQueryPromise, timeoutPromise]);
-      healthStatus.services.database = { status: 'ok' };
-    } catch (error) {
-      // Для healthcheck не считаем временные проблемы с БД критичными
-      // Возвращаем 200, но указываем статус сервиса
-      healthStatus.services.database = { 
-        status: 'warning', 
-        message: error.message.includes('timeout') ? 'Database connection timeout' : error.message 
-      };
-      // Не меняем общий статус на 'error' для временных проблем
-    }
-
-    // Проверяем AI сервис (не блокируем healthcheck при ошибках)
-    try {
-      const aiQueryPromise = aiAssistant.checkHealth();
-      const timeoutPromise = new Promise((_, reject) => 
-        setTimeout(() => reject(new Error('AI service timeout')), 5000)
-      );
-      const aiStatus = await Promise.race([aiQueryPromise, timeoutPromise]);
-      healthStatus.services.ai = aiStatus;
-    } catch (error) {
-      healthStatus.services.ai = { status: 'warning', message: error.message };
-    }
-
-    // Проверяем pgvector (не блокируем healthcheck при ошибках)
-    try {
-      const ragPgvectorService = require('./services/ragPgvectorService');
-      const vectorQueryPromise = ragPgvectorService.health();
-      const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('pgvector timeout')), 5000)
-      );
-      const vectorStatus = await Promise.race([vectorQueryPromise, timeoutPromise]);
-      healthStatus.services.pgvector = vectorStatus;
-    } catch (error) {
-      healthStatus.services.pgvector = { status: 'warning', message: error.message };
-    }
-
-    // Всегда возвращаем 200 для healthcheck, чтобы контейнер не считался unhealthy
-    // из-за временных проблем с внешними сервисами
-    res.status(200).json(healthStatus);
-  } catch (error) {
-    logger.error('Health check failed:', error);
-    // Даже при критической ошибке возвращаем 200, чтобы не убивать контейнер
-    res.status(200).json({
-      status: 'warning',
-      error: error.message,
-      timestamp: new Date().toISOString(),
-    });
-  }
+// Публичная проверка жизни процесса не раскрывает внутренние сервисы и ошибки.
+// Подробная диагностика доступна редактору через /api/monitoring.
+app.get('/api/health', (req, res) => {
+  res.status(200).json({
+    status: 'ok',
+    timestamp: new Date().toISOString(),
+  });
 });
 
 // Очистка старых сессий (с обработкой таймаутов)

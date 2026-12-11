@@ -23,12 +23,15 @@ const authTokenService = require('./authTokenService');
 const rpcProviderService = require('./rpcProviderService');
 const tokenBalanceService = require('./tokenBalanceService');
 const { getLinkedWallet } = require('./wallet-service');
+const {
+  withEphemeralJsonRpcProvider,
+  withRpcTimeout,
+} = require('../utils/ephemeralJsonRpc');
 
 // Периодическая проверка и обновление ролей пользователей
 let roleUpdateInterval = null;
+let roleUpdateRunning = false;
 const { broadcastContactsUpdate } = require('../wsHub');
-
-const ERC20_ABI = ['function balanceOf(address owner) view returns (uint256)'];
 
 /** Короткий кэш balanceOf (UX) + single-flight. Мутации — { fresh: true }. */
 const ACCESS_LEVEL_CACHE_TTL_MS = Number(process.env.ACCESS_LEVEL_CACHE_TTL_MS || 4 * 60 * 1000);
@@ -177,90 +180,6 @@ class AuthService {
       logger.error('Error finding or creating user:', error);
       throw error;
     }
-  }
-
-  /**
-   * Получение балансов токенов для адреса
-   * @param {string} address - Адрес кошелька
-   * @returns {Promise<Object>} - Объект с балансами токенов
-   */
-  async getTokenBalances(address) {
-    if (!address) {
-      logger.error('No address provided for getTokenBalances');
-      return {
-        ethereum: '0',
-        bsc: '0',
-        arbitrum: '0',
-        polygon: '0',
-        sepolia: '0',
-      };
-    }
-
-    const balances = {};
-    const timeout = 3000; // 3 секунды таймаут
-
-    for (const contract of ADMIN_CONTRACTS) {
-      try {
-        const provider = this.providers[contract.network];
-        if (!provider) {
-          logger.error(`No provider for network ${contract.network}`);
-          balances[contract.network] = '0';
-          continue;
-        }
-
-        // Проверяем доступность провайдера
-        try {
-          // Проверка доступности сети с таймаутом
-          const networkCheckPromise = provider.getNetwork();
-          const networkTimeoutPromise = new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('Network check timeout')), timeout)
-          );
-
-          await Promise.race([networkCheckPromise, networkTimeoutPromise]);
-        } catch (networkError) {
-          logger.error(
-            `Provider for ${contract.network} is not available: ${networkError.message}`
-          );
-          balances[contract.network] = '0';
-          continue;
-        }
-
-        const tokenContract = new ethers.Contract(contract.address, ERC20_ABI, provider);
-
-        // Создаем промис с таймаутом
-        const balancePromise = tokenContract.balanceOf(address);
-        const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('Timeout')), timeout)
-        );
-
-        // Ждем первый выполненный промис
-        const balance = await Promise.race([balancePromise, timeoutPromise]);
-        const formattedBalance = ethers.formatUnits(balance, 18);
-
-        logger.info(`Token balance for ${address} on ${contract.network}:`, {
-          contract: contract.address,
-          balance: formattedBalance,
-          timestamp: new Date().toISOString(),
-        });
-
-        balances[contract.network] = formattedBalance;
-      } catch (error) {
-        logger.error(`Error getting balance for ${contract.network}:`, {
-          address,
-          contract: contract.address,
-          error: error.message || 'Unknown error',
-          timestamp: new Date().toISOString(),
-        });
-        balances[contract.network] = '0';
-      }
-    }
-
-    logger.info(`Token balances fetched for ${address}:`, {
-      ...balances,
-      timestamp: new Date().toISOString(),
-    });
-
-    return balances;
   }
 
   // Создание сессии с проверкой роли
@@ -432,10 +351,7 @@ class AuthService {
         userId = existingUserResult.rows[0].id;
         logger.info(`[checkEmailVerification] Found existing user ${userId} for email ${email}`);
       } else {
-        const authDomainRulesService = require('./authDomainRulesService');
-        await authDomainRulesService.assertNewEmailAllowed(email);
-
-        // Создаем нового пользователя с ролью user (даже без кошелька)
+        // Новый пользователь по почте: вход без шага ИНН
         const newUserResult = await db.getQuery()('INSERT INTO users (role) VALUES ($1) RETURNING id', [
           ROLES.USER,
         ]);
@@ -578,11 +494,10 @@ class AuthService {
 
 
   /**
-   * Определяет уровень доступа пользователя на основе количества токенов.
-   * Кэш 4 минуты + склейка параллельных запросов; { fresh: true } — без кэша (мутации, вход).
-   * @param {string} address - Адрес кошелька
-   * @param {{ fresh?: boolean }} [options]
-   * @returns {Promise<{level: string, tokenCount: number, hasAccess: boolean}>}
+   * Уровень доступа по on-chain балансу токенов.
+   * @param {string} address
+   * @param {{ fresh?: boolean }} [options] fresh=true — обойти кэш (опасные мутации / recompute / login)
+   * @returns {Promise<{level: string, tokenCount: number, hasAccess: boolean, validTokens?: object[]}>}
    */
   async getUserAccessLevel(address, options = {}) {
     if (!address) {
@@ -619,7 +534,6 @@ class AuthService {
     return compute;
   }
 
-  /** Прямой расчёт уровня по балансам всех токенов из auth_tokens (без кэша). */
   async _fetchUserAccessLevel(address) {
     logger.info(`Checking access level for address: ${address}`);
 
@@ -665,22 +579,13 @@ class AuthService {
         }
         
         try {
-          // Получаем баланс с таймаутом и переключением на следующий RPC при сетевой ошибке
+          // Реалтайм balanceOf + failover по списку RPC сети (timeout → следующий).
           const rawBalance = await rpcService.withRpcFailover(
             { chainId, rpcUrls },
-            async (rpcUrl) => {
-              const provider = new ethers.JsonRpcProvider(rpcUrl);
-              try {
-                const tokenContract = new ethers.Contract(token.address, ERC20_ABI, provider);
-                const balancePromise = tokenContract.balanceOf(address);
-                const timeoutPromise = new Promise((_, reject) =>
-                  setTimeout(() => reject(new Error('Timeout')), 5000)
-                );
-                return await Promise.race([balancePromise, timeoutPromise]);
-              } finally {
-                if (typeof provider.destroy === 'function') provider.destroy();
-              }
-            }
+            (rpcUrl) => withEphemeralJsonRpcProvider(rpcUrl, chainId, 5000, async (provider) => {
+              const tokenContract = new ethers.Contract(token.address, ERC20_ABI, provider);
+              return withRpcTimeout(tokenContract.balanceOf(address), 5000, 'balanceOf');
+            })
           );
           const balance = ethers.formatUnits(rawBalance, 18);
           
@@ -874,25 +779,6 @@ class AuthService {
   }
 
   /**
-   * Проверка баланса токенов в сети Arbitrum с оптимизированным таймаутом
-   * @param {string} address - Адрес кошелька
-   * @returns {Promise<Object>} - Результат проверки баланса
-   */
-  async checkArbitrumBalance(address) {
-    const timeout = 2000; // Уменьшаем таймаут до 2 секунд
-    try {
-      const balance = await Promise.race([
-        this.getTokenBalance(address, ADMIN_CONTRACTS.ARBITRUM),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), timeout)),
-      ]);
-      return { balance, hasTokens: balance > 0 };
-    } catch (error) {
-      logger.warn(`[checkArbitrumBalance] Timeout or error for ${address}:`, error);
-      return { balance: 0, hasTokens: false, error: error.message };
-    }
-  }
-
-  /**
    * Связывает новый идентификатор с существующим пользователем
    * @param {number} userId - ID пользователя
    * @param {string} provider - Тип идентификатора (wallet, email, telegram)
@@ -1007,41 +893,49 @@ class AuthService {
     let userRole = 'user'; // Роль по умолчанию
 
     try {
-      const existingUser = await identityService.findUserByIdentity('email', normalizedEmail);
-      if (!existingUser) {
-        const authDomainRulesService = require('./authDomainRulesService');
-        await authDomainRulesService.assertNewEmailAllowed(normalizedEmail);
-      }
+      // Вход — только по основной почте (TZ_CONTACT_INN_COLUMN_AND_LETTER_FIELDS §7.2)
+      const primaryOwnerId = await identityService.findUserIdByPrimaryEmail(normalizedEmail);
+      const linkingToSession = Boolean(session.authenticated && session.userId);
+      const anyOwnerBefore = linkingToSession
+        ? await identityService.findUserIdByIdentity('email', normalizedEmail)
+        : null;
 
-      // 1. Определить пользователя (существующий по email/сессии или новый)
-      if (session.authenticated && session.userId) {
-        // Используем уже аутентифицированного пользователя
+      // 1. Определить пользователя (существующий по основной почте/сессии или новый)
+      if (linkingToSession) {
         userId = session.userId;
-        logger.info(`[handleEmailVerification] Using authenticated user ${userId}`);
-      } else {
-        if (existingUser) {
-          userId = existingUser.id;
-          logger.info(`[handleEmailVerification] Found existing user ${userId} by email ${normalizedEmail}`);
-        } else if (session.tempUserId) {
-          // Используем временного пользователя, если есть
-          userId = session.tempUserId;
-          logger.info(`[handleEmailVerification] Using temporary user ${userId}`);
-        } else {
-          // Создаем нового пользователя с ролью по умолчанию
-          const newUserResult = await db.getQuery()('INSERT INTO users (role) VALUES ($1) RETURNING id', [
-            ROLES.USER,
-          ]);
-          userId = newUserResult.rows[0].id;
-          isNewUser = true;
-          logger.info(`[handleEmailVerification] Created new user ${userId} with role ${ROLES.USER}`);
+        if (primaryOwnerId && Number(primaryOwnerId) !== Number(userId)) {
+          const err = new Error('Этот email уже привязан к другому аккаунту');
+          err.status = 400;
+          err.expose = true;
+          throw err;
         }
+        logger.info(`[handleEmailVerification] Using authenticated user ${userId}`);
+      } else if (primaryOwnerId) {
+        userId = primaryOwnerId;
+        logger.info(`[handleEmailVerification] Found existing user ${userId} by primary email`);
+      } else {
+        // User только на verify (не tempUserId на request)
+        const newUserResult = await db.getQuery()('INSERT INTO users (role) VALUES ($1) RETURNING id', [
+          ROLES.USER,
+        ]);
+        userId = newUserResult.rows[0].id;
+        isNewUser = true;
+        logger.info(`[handleEmailVerification] Created new user ${userId} with role ${ROLES.USER}`);
       }
 
-      // 2. Связать email с пользователем (если еще не связан)
-      const saveResult = await identityService.saveIdentity(userId, 'email', normalizedEmail, true);
+      // Неосновная почта чужих профилей уходит к этому пользователю
+      if (!primaryOwnerId) {
+        await identityService.detachNonPrimaryEmail(normalizedEmail, userId);
+      }
+
+      // 2. Связать email с пользователем: при входе — основная; в своём профиле — неосновная
+      const saveResult = linkingToSession
+        ? await identityService.addContactIdentity(userId, 'email', normalizedEmail)
+        : await identityService.saveIdentity(userId, 'email', normalizedEmail, true);
       if (!saveResult?.success) {
         const err = new Error(saveResult?.error || 'Не удалось привязать email');
         err.status = 400;
+        err.expose = true;
         throw err;
       }
       logger.info(`[handleEmailVerification] Ensured email identity ${normalizedEmail} for user ${userId}`);
@@ -1091,9 +985,13 @@ class AuthService {
 
       broadcastContactsUpdate();
 
+      const sessionEmail = linkingToSession
+        ? (await identityService.getPrimaryIdentityValue(userId, 'email')) || normalizedEmail
+        : normalizedEmail;
+
       return {
         userId,
-        email: normalizedEmail,
+        email: sessionEmail,
         role: userRole,
         isNewUser,
       };
@@ -1150,23 +1048,28 @@ class AuthService {
 
   // Периодическая проверка и обновление ролей пользователей
   async updateUserRolesPeriodically() {
+    if (roleUpdateRunning) {
+      logger.info('[AuthService] Проверка ролей ещё идёт — пропуск');
+      return;
+    }
+    roleUpdateRunning = true;
     try {
       logger.info('[AuthService] Начинаем периодическую проверку ролей пользователей');
 
       const accessResolver = require('./accessResolverService');
-      const walletResult = await accessResolver.recomputeAllWithWallets();
-      const emailResult = await accessResolver.recomputeAllWithEmailIdentities();
-      const updatedCount = walletResult.updated + emailResult.updated;
+      const result = await accessResolver.recomputeActiveSessionUsers();
 
-      logger.info(`[AuthService] Периодическая проверка завершена. Обновлено ролей: ${updatedCount} (wallets: ${walletResult.updated}, email: ${emailResult.updated})`);
+      logger.info(`[AuthService] Периодическая проверка завершена. Обновлено ролей: ${result.updated} из ${result.total} (активные сессии)`);
       
-      if (updatedCount > 0) {
+      if (result.updated > 0) {
         // Уведомляем frontend об обновлении контактов
         broadcastContactsUpdate();
       }
       
     } catch (error) {
       logger.error('[AuthService] Ошибка при периодической проверке ролей:', error);
+    } finally {
+      roleUpdateRunning = false;
     }
   }
 
@@ -1199,7 +1102,11 @@ class AuthService {
    * tokenCount / validTokens — из кошелька, если есть.
    */
   userAccessLevelFromAccess(access, walletAccessLevel = null) {
-    const role = access?.role || ROLES.USER;
+    // level=editor только если tokenRole=editor (баланс linked wallet)
+    const tokenRole = access?.tokenRole || null;
+    const role = tokenRole === ROLES.EDITOR
+      ? ROLES.EDITOR
+      : (access?.role || ROLES.USER);
     const elevated = role === ROLES.EDITOR || role === ROLES.READONLY;
     const fromWallet = Boolean(walletAccessLevel && walletAccessLevel.level);
     return {
@@ -1212,6 +1119,7 @@ class AuthService {
       dataScope: access?.dataScope || 'own',
       domain: access?.domain ?? null,
       isDomainAdmin: Boolean(access?.isDomainAdmin),
+      tokenRole: tokenRole || undefined,
     };
   }
 }

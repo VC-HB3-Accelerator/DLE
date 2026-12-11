@@ -2,7 +2,7 @@
   Copyright (c) 2024-2026 Тарабанов Александр Викторович
   All rights reserved.
   Разделы: поля + значения; у значения кнопка «+» — связать другой фильтр
-  (например Регион → Город) со своим списком значений.
+  (например Тип → Бренд) со своим списком значений.
 -->
 <template>
   <section class="taxonomy">
@@ -52,7 +52,12 @@
         </button>
       </div>
 
-      <div v-if="active" class="taxonomy__card">
+      <div v-if="active?.locked" class="taxonomy__card taxonomy__card--locked">
+        <strong>{{ sectionLabel(active) }}</strong>
+        <p>Закрытый справочник. Изменения выполняются только через код и миграцию базы.</p>
+      </div>
+
+      <div v-else-if="active" class="taxonomy__card">
         <div class="taxonomy__grid">
           <label class="taxonomy__field">
             <span>{{ t('blog.feedSettings.labelRu') }}</span>
@@ -242,7 +247,7 @@
             {{ t('blog.feedSettings.selectValueToSeeLinks', { n: outgoingLinkCount(key) }) }}
           </p>
 
-          <!-- Входящие связи: у поля Город показать города по выбранному региону -->
+          <!-- Входящие связи: показать значения поля по выбранному значению родительского поля -->
           <div v-if="incomingLinkParents(key).length" class="taxonomy__incoming">
             <label class="taxonomy__field">
               <span>{{ t('blog.feedSettings.incomingLinksTitle', { field: key }) }}</span>
@@ -498,7 +503,7 @@ function outgoingLinkCount(parentKey) {
   return Object.keys(byVal).filter((pv) => Object.keys(byVal[pv] || {}).length > 0).length;
 }
 
-/** Поле является целью связей (например Город ← Регион) */
+/** Поле является целью связей (например Бренд ← Тип) */
 function incomingLinkParents(childKey) {
   if (!active.value) return [];
   const links = active.value.filter_links || {};
@@ -876,6 +881,11 @@ onMounted(load);
   padding: 16px;
   background: #fff;
   max-width: 720px;
+}
+.taxonomy__card--locked p {
+  margin: 8px 0 0;
+  color: var(--color-grey-dark);
+  font-size: var(--font-size-sm);
 }
 .taxonomy__grid {
   display: grid;

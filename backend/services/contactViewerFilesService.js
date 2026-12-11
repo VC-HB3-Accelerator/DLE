@@ -60,7 +60,7 @@ function mapRow(row) {
     mimeType: row.mime_type,
     mediaKind: row.media_kind,
     fileSize: Number(row.file_size) || 0,
-    url: `/uploads/${UPLOAD_SUBDIR}/${row.viewer_user_id}/${row.contact_user_id}/${row.stored_name}`,
+    url: `/api/users/${row.contact_user_id}/files/${row.id}`,
     createdAt: row.created_at,
   };
 }
@@ -115,6 +115,27 @@ async function addFile(viewerUserId, contactUserId, file) {
     ]
   );
   return mapRow(result.rows[0]);
+}
+
+async function getFileForViewerContact(viewerUserId, contactUserId, fileId) {
+  await ensureTables();
+  const vid = Number(viewerUserId);
+  const cid = Number(contactUserId);
+  const fid = Number(fileId);
+  if (![vid, cid, fid].every((id) => Number.isInteger(id) && id > 0)) return null;
+
+  const { rows } = await db.getQuery()(
+    `SELECT id, viewer_user_id, contact_user_id, stored_name, original_name, mime_type, media_kind, file_size, created_at
+     FROM contact_viewer_files
+     WHERE id = $1 AND viewer_user_id = $2 AND contact_user_id = $3`,
+    [fid, vid, cid]
+  );
+  const row = rows[0];
+  if (!row || path.basename(row.stored_name) !== row.stored_name) return null;
+  return {
+    ...mapRow(row),
+    storedPath: path.join(viewerContactDir(vid, cid), row.stored_name),
+  };
 }
 
 async function deleteFile(viewerUserId, contactUserId, fileId) {
@@ -174,6 +195,7 @@ module.exports = {
   ensureTables,
   getFilesMapForViewer,
   addFile,
+  getFileForViewerContact,
   deleteFile,
   deleteAllForViewerContact,
   initialize,

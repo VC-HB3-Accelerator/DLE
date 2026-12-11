@@ -344,7 +344,7 @@ import {
 import CatalogEntityAttrsEditor from '@/components/catalog/CatalogEntityAttrsEditor.vue';
 import {
   catalogEntityPayloadFromEditor,
-  catalogSelectionFromQuery,
+  catalogSelectionFromRoute,
   editorStateFromCatalog,
   fetchCatalogSections,
 } from '@/services/catalogFiltersService';
@@ -390,7 +390,6 @@ const mediaFileInput = ref(null);
 const settingsReady = ref(false);
 const bookSettings = ref(null);
 const editingId = ref(null);
-
 const form = reactive({
   title: '',
   summary: '',
@@ -791,7 +790,7 @@ async function loadPage() {
       const p = await fetchStoreProduct(editingId.value);
       fillForm(p);
     } else {
-      const fromQuery = catalogSelectionFromQuery(route.query, { sectionParam: 'catalog_section' });
+      const fromQuery = catalogSelectionFromRoute(route, { sectionParam: 'catalog_section' });
       if (fromQuery.section || Object.keys(fromQuery).some((k) => k !== 'section' && fromQuery[k])) {
         try {
           const sectionsList = await fetchCatalogSections({ all: 0 });

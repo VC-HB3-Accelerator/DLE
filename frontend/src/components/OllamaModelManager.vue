@@ -399,9 +399,7 @@ onMounted(() => {
 }
 
 .no-models {
-  color: #6c757d;
-  font-style: italic;
-  padding: 20px;
+  color: #6c757d;  padding: 20px;
   text-align: center;
   background: var(--theme-bg, #fff);
   border-radius: var(--radius-md);

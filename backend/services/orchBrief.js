@@ -21,6 +21,7 @@ function err(code, message, status = 400) {
   const error = new Error(message);
   error.code = code;
   error.status = status;
+  error.expose = status < 500;
   return error;
 }
 

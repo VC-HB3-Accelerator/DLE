@@ -11,6 +11,19 @@ const SCREEN_ROLES = Object.freeze(["guest", "user", "readonly", "editor"]);
 
 /** Редактор не может закрыть себе страницу матрицы — иначе lock-out. */
 const EDITOR_LOCKED_SCREENS = Object.freeze(["/settings/security/roles"]);
+const GUEST_DEMO_HUB_SCREENS = Object.freeze([
+  "/demo/contacts",
+  "/demo/tables",
+  "/demo/vds",
+  "/demo/ai",
+  "/demo/security",
+  "/demo/sidebar",
+  "/demo/sidebar/text",
+  "/demo/sidebar/languages",
+  "/demo/sidebar/auth",
+  "/demo/sidebar/buttons",
+  "/demo/updates",
+]);
 
 /**
  * Все управляемые экраны/блоки (path-префиксы / паттерны с :param).
@@ -21,12 +34,28 @@ const SCREEN_GROUPS = Object.freeze([
     id: "nav",
     keys: Object.freeze([
       "/",
-      "/blog",
-      "/blog/feed-settings",
-      "/blog/my-subscriptions",
-      "/blog/drafts",
+      "/obyavleniya",
+      "/obyavleniya/feed-settings",
+      "/obyavleniya/my-subscriptions",
+      "/obyavleniya/drafts",
       "/management",
       "/store",
+    ]),
+  },
+  {
+    id: "guest_demo",
+    keys: Object.freeze([
+      "/demo/contacts",
+      "/demo/tables",
+      "/demo/vds",
+      "/demo/ai",
+      "/demo/security",
+      "/demo/sidebar",
+      "/demo/sidebar/text",
+      "/demo/sidebar/languages",
+      "/demo/sidebar/auth",
+      "/demo/sidebar/buttons",
+      "/demo/updates",
     ]),
   },
   {
@@ -84,6 +113,7 @@ const SCREEN_GROUPS = Object.freeze([
       "/admin-chat/:adminId",
       "/personal-messages",
       "/personal-calls",
+      "/inbound-calls",
       "/contacts-list/calls/calendar",
       "/book-call",
       "/conference/join",
@@ -95,6 +125,7 @@ const SCREEN_GROUPS = Object.freeze([
     keys: Object.freeze([
       "/content/create",
       "/content/moderation",
+      "/content/traffic",
       "/content/published",
       "/content/published/:slug",
       "/content/internal",
@@ -138,6 +169,11 @@ const SCREEN_GROUPS = Object.freeze([
       "/settings/dle-v2-deploy",
       "/settings/security/auth",
       "/settings/security/database",
+      "/settings/security/integrations",
+      "/settings/security/integrations/api",
+      "/settings/security/integrations/email",
+      "/settings/security/integrations/telegram",
+      "/settings/security/integrations/vpn",
       "/settings/security/roles",
     ]),
   },
@@ -158,14 +194,15 @@ const SCREEN_GROUPS = Object.freeze([
       "/settings/ai/deepseek",
       "/settings/ai/qwencloud",
       "/settings/ai/translation",
-      "/settings/ai/vpn",
       "/settings/ai/ollama",
-      "/settings/ai/telegram",
-      "/settings/ai/email",
       "/settings/ai/rag",
       "/settings/ai/agent-access",
       "/settings/ai/voice-call",
       "/settings/ai/assistant",
+      "/settings/ai/orchestrator",
+      "/settings/ai/broadcast-agent",
+      "/settings/ai/conference-agent",
+      "/settings/ai/site-parser",
     ]),
   },
   {
@@ -183,7 +220,7 @@ const SCREEN_GROUPS = Object.freeze([
   },
   {
     id: "other",
-    keys: Object.freeze(["/blog/:slug", "/connect-wallet"]),
+    keys: Object.freeze(["/obyavleniya/:slug", "/connect-wallet"]),
   },
 ]);
 
@@ -248,8 +285,8 @@ function defaultGuestScreens() {
 
   const allowExactOrUnder = [
     "/",
-    "/blog",
-    "/blog/:slug",
+    "/obyavleniya",
+    "/obyavleniya/:slug",
     "/book-call",
     "/conference/join",
     "/connect-wallet",
@@ -262,6 +299,17 @@ function defaultGuestScreens() {
     "/store/s/:slug",
     "/store/:id",
     "/management",
+    "/demo/contacts",
+    "/demo/tables",
+    "/demo/vds",
+    "/demo/ai",
+    "/demo/security",
+    "/demo/sidebar",
+    "/demo/sidebar/text",
+    "/demo/sidebar/languages",
+    "/demo/sidebar/auth",
+    "/demo/sidebar/buttons",
+    "/demo/updates",
     "/management/dle",
     "/management/dle-blocks",
     "/management/create-proposal",
@@ -276,8 +324,12 @@ function defaultGuestScreens() {
     "/management/module-bridge-op",
     "/management/treasury-bridge-op",
     "/management/dle-core-op",
-    "/settings/security",
-    "/settings/ai",
+    "/settings/sidebar",
+    "/settings/sidebar/text",
+    "/settings/sidebar/languages",
+    "/settings/sidebar/auth",
+    "/settings/sidebar/buttons",
+    "/settings/updates",
     "/content",
   ];
   for (const key of allowExactOrUnder) {
@@ -320,7 +372,8 @@ function defaultUserScreens() {
     "/content/create",
     "/content/store/product/new",
     "/content/store/product/:id",
-    "/blog/drafts",
+    "/obyavleniya/drafts",
+    "/obyavleniya/my-subscriptions",
   ];
   for (const key of extra) {
     if (Object.prototype.hasOwnProperty.call(out, key)) out[key] = true;
@@ -336,24 +389,36 @@ function cloneDefaultScreens(role) {
 }
 
 function normalizeScreensMap(rowScreens, role) {
-  const base = cloneDefaultScreens(role);
+  const roleKey = roleKeyForScreens(role);
+  const base = cloneDefaultScreens(roleKey);
   if (!rowScreens || typeof rowScreens !== "object") return base;
   const migrated = { ...rowScreens };
-  // /settings/ai/database → /settings/security/database
-  if (
-    Object.prototype.hasOwnProperty.call(migrated, "/settings/ai/database") &&
-    !Object.prototype.hasOwnProperty.call(
-      migrated,
-      "/settings/security/database",
-    )
-  ) {
-    migrated["/settings/security/database"] = migrated["/settings/ai/database"];
+  const pathAliases = [
+    ["/settings/ai/database", "/settings/security/database"],
+    ["/settings/ai/email", "/settings/security/integrations/email"],
+    ["/settings/ai/telegram", "/settings/security/integrations/telegram"],
+    ["/settings/ai/vpn", "/settings/security/integrations/vpn"],
+    ["/contacts-list/broadcast/agent", "/settings/ai/broadcast-agent"],
+    ["/conferences/:sessionId/agent", "/settings/ai/conference-agent"],
+    ["/contacts/:id/conference/agent", "/settings/ai/conference-agent"],
+    ["/contacts-list/parser", "/settings/ai/site-parser"],
+  ];
+  for (const [from, to] of pathAliases) {
+    if (
+      Object.prototype.hasOwnProperty.call(migrated, from) &&
+      !Object.prototype.hasOwnProperty.call(migrated, to)
+    ) {
+      migrated[to] = migrated[from];
+    }
   }
   for (const key of SCREEN_KEYS) {
     if (migrated[key] === false) base[key] = false;
     else if (migrated[key] === true) base[key] = true;
   }
-  if (roleKeyForScreens(role) === "editor") {
+  if (roleKey === "guest") {
+    for (const hub of GUEST_DEMO_HUB_SCREENS) base[hub] = true;
+  }
+  if (roleKey === "editor") {
     for (const locked of EDITOR_LOCKED_SCREENS) {
       if (Object.prototype.hasOwnProperty.call(base, locked))
         base[locked] = true;
@@ -410,6 +475,7 @@ module.exports = {
   SCREEN_GROUPS,
   SCREEN_KEYS,
   EDITOR_LOCKED_SCREENS,
+  GUEST_DEMO_HUB_SCREENS,
   normalizePath,
   roleKeyForScreens,
   pathMatchesKey,

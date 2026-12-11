@@ -17,10 +17,7 @@
         <p v-if="dleAddress" class="remove-module-page__addr">{{ dleAddress }}</p>
       </header>
 
-      <div v-if="!isAuthenticated" class="remove-module-page__alert">
-        {{ t('smartcontracts.createProposal.authRequiredHint') }}
-      </div>
-      <div v-else-if="!dleAddress" class="remove-module-page__alert">
+      <div v-if="!dleAddress" class="remove-module-page__alert">
         {{ t('smartcontracts.removeModule.missingDleAddress') }}
       </div>
 
@@ -114,6 +111,8 @@ import { getAllModules } from '../../services/modulesService.js';
 import { createRemoveModuleProposal, getCanonicalModuleId } from '../../utils/dle-contract.js';
 import VotingChainSelect from '@/components/VotingChainSelect.vue';
 import { useVotingChains } from '@/composables/useVotingChains.js';
+import { useAuthContext } from '@/composables/useAuth';
+import { ensureDleHolderSession } from '@/utils/walletSession.js';
 
 defineProps({
   isAuthenticated: { type: Boolean, default: false },
@@ -126,6 +125,7 @@ defineEmits(['auth-action-completed']);
 const { t, te } = useI18n();
 const route = useRoute();
 const router = useRouter();
+const { isAuthenticated: authIsAuthenticated } = useAuthContext();
 
 const dleAddress = computed(() => route.query.address || '');
 const {
@@ -235,6 +235,7 @@ async function onSubmit() {
   saving.value = true;
   error.value = '';
   try {
+    await ensureDleHolderSession(authIsAuthenticated, dleAddress, votingChain);
     const moduleId = selectedModule.value?.moduleId || getCanonicalModuleId(form.value.moduleType);
     if (!moduleId) throw new Error(t('smartcontracts.removeModule.unknownType'));
     await createRemoveModuleProposal(

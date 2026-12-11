@@ -58,6 +58,7 @@ function readPackJson(packId) {
   if (!fs.existsSync(file)) {
     const err = new Error(`Pack not found: ${packId}`);
     err.status = 404;
+    err.expose = true;
     throw err;
   }
   const raw = fs.readFileSync(file, 'utf8');
@@ -91,6 +92,7 @@ function getPackByJurisdiction(numeric) {
   }
   const err = new Error(`No legal pack for jurisdiction ${code}`);
   err.status = 404;
+  err.expose = true;
   throw err;
 }
 
@@ -217,6 +219,7 @@ function readDocHtml(packId, relativeFile) {
   if (!abs.startsWith(root + path.sep)) {
     const err = new Error('Invalid template path');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   if (!fs.existsSync(abs)) {
@@ -345,6 +348,7 @@ async function generatePack(packId, { variables, documentIds, mode } = {}) {
   if (missing.length) {
     const err = new Error(`Missing required variables: ${missing.join(', ')}`);
     err.status = 400;
+    err.expose = true;
     err.missing = missing;
     throw err;
   }

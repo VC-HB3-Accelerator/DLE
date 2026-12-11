@@ -47,7 +47,8 @@ router.get('/avatar', async (req, res) => {
     const url = await provider.getAvatar(name);
     return res.json({ success: true, data: { url: url || null } });
   } catch (e) {
-    return res.status(500).json({ success: false, message: e.message });
+    console.error('[ens] avatar:', e.message);
+    return res.status(500).json({ success: false, message: 'Не удалось получить аватар ENS' });
   }
 });
 

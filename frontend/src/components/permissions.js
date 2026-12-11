@@ -238,21 +238,6 @@ function canSendMessage(senderRole, recipientRole, senderId, recipientId) {
   };
 }
 
-// Экспорты для CommonJS (Node.js)
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = {
-    ROLES,
-    PERMISSIONS,
-    PERMISSIONS_MAP,
-    hasPermission,
-    getPermissionsForRole,
-    hasAnyPermission,
-    hasAllPermissions,
-    getRoleDescription,
-    canSendMessage
-  };
-}
-
 // ES модули для Frontend
 export {
   ROLES,
@@ -265,19 +250,4 @@ export {
   getRoleDescription,
   canSendMessage
 };
-
-// CommonJS для Backend
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = {
-    ROLES,
-    PERMISSIONS,
-    PERMISSIONS_MAP,
-    hasPermission,
-    getPermissionsForRole,
-    hasAnyPermission,
-    hasAllPermissions,
-    getRoleDescription,
-    canSendMessage
-  };
-}
 

@@ -5,48 +5,79 @@
 
 import { ref } from 'vue';
 
-/** Общее состояние — один тост на всё приложение (BaseLayout / любой компонент). */
-const notifications = ref({
-  successMessage: '',
-  showSuccess: false,
-  errorMessage: '',
-  showError: false,
-});
+const STORE_KEY = '__dappNotificationsStore';
 
-let successTimeout = null;
-let errorTimeout = null;
+/**
+ * Один тост на всё приложение. Состояние на globalThis — иначе Vite кладёт копию
+ * модуля в async-чанк (EmailConnect) и BaseLayout не видит showErrorMessage.
+ */
+function getStore() {
+  const g = typeof globalThis !== 'undefined' ? globalThis : window;
+  if (!g[STORE_KEY]) {
+    g[STORE_KEY] = {
+      notifications: ref({
+        successMessage: '',
+        showSuccess: false,
+        errorMessage: '',
+        showError: false,
+        /** 'corp' — светлый тост, чёрный текст, синий mailto */
+        errorVariant: null,
+        errorLinkEmail: null,
+      }),
+      successTimeout: null,
+      errorTimeout: null,
+    };
+  }
+  return g[STORE_KEY];
+}
 
 function showSuccessMessage(message, duration = 3000) {
-  clearTimeout(successTimeout);
-  notifications.value.successMessage = message;
-  notifications.value.showSuccess = true;
-  successTimeout = setTimeout(() => {
-    notifications.value.showSuccess = false;
+  const store = getStore();
+  clearTimeout(store.successTimeout);
+  store.notifications.value.successMessage = message;
+  store.notifications.value.showSuccess = true;
+  store.successTimeout = setTimeout(() => {
+    store.notifications.value.showSuccess = false;
   }, duration);
 }
 
-function showErrorMessage(message, duration = 3000) {
-  clearTimeout(errorTimeout);
-  notifications.value.errorMessage = message;
-  notifications.value.showError = true;
-  errorTimeout = setTimeout(() => {
-    notifications.value.showError = false;
+/**
+ * @param {string} message
+ * @param {number} [duration=3000]
+ * @param {{ variant?: 'corp'|null, linkEmail?: string|null }} [options]
+ */
+function showErrorMessage(message, duration = 3000, options = {}) {
+  const store = getStore();
+  clearTimeout(store.errorTimeout);
+  store.notifications.value.errorMessage = message;
+  store.notifications.value.errorVariant = options?.variant || null;
+  store.notifications.value.errorLinkEmail = options?.linkEmail || null;
+  store.notifications.value.showError = true;
+  store.errorTimeout = setTimeout(() => {
+    store.notifications.value.showError = false;
+    store.notifications.value.errorVariant = null;
+    store.notifications.value.errorLinkEmail = null;
   }, duration);
 }
 
 function hideSuccessMessage() {
-  clearTimeout(successTimeout);
-  notifications.value.showSuccess = false;
+  const store = getStore();
+  clearTimeout(store.successTimeout);
+  store.notifications.value.showSuccess = false;
 }
 
 function hideErrorMessage() {
-  clearTimeout(errorTimeout);
-  notifications.value.showError = false;
+  const store = getStore();
+  clearTimeout(store.errorTimeout);
+  store.notifications.value.showError = false;
+  store.notifications.value.errorVariant = null;
+  store.notifications.value.errorLinkEmail = null;
 }
 
 export function useNotifications() {
+  const store = getStore();
   return {
-    notifications,
+    notifications: store.notifications,
     showSuccessMessage,
     showErrorMessage,
     hideSuccessMessage,

@@ -21,8 +21,19 @@ const conferenceAiAgentService = require('../services/conferenceAiAgentService')
 const conferenceMagicLinkService = require('../services/conferenceMagicLinkService');
 const conferenceRealtimeService = require('../services/conferenceRealtimeService');
 const conferenceLivekitService = require('../services/conferenceLivekitService');
+const consentService = require('../services/consentService');
 const sessionService = require('../services/session-service');
 const db = require('../db');
+const { errorStatus, publicErrorMessage } = require('../utils/publicError');
+
+function sendConferenceError(res, error) {
+  const status = errorStatus(error);
+  res.status(status).json({
+    success: false,
+    error: publicErrorMessage(error, 'Ошибка конференции', status),
+    code: error.code || null
+  });
+}
 
 function actorId(req) {
   return req.user?.id || req.session?.userId || null;
@@ -32,6 +43,27 @@ function isSelfContactParam(req, contactId) {
   const me = Number(req.session?.userId || req.user?.id);
   const id = Number(contactId);
   return Number.isInteger(me) && me > 0 && me === id;
+}
+
+/** Звонки и конференции: редактор или пользователь с правом на звонки (не правка контактов). */
+function requireCallsScoped() {
+  return async (req, res, next) => {
+    try {
+      const access = await loadViewerAccess(req);
+      if (!access) {
+        return res.status(401).json({ success: false, error: 'Требуется аутентификация' });
+      }
+      if (!accessResolver.canUseCalls(access)) {
+        return res.status(403).json({ success: false, error: 'Недостаточно прав для звонков' });
+      }
+      req.viewerAccess = access;
+      req.userRole = access.role;
+      next();
+    } catch (error) {
+      logger.error('[conference] requireCallsScoped:', error);
+      res.status(500).json({ success: false, error: 'Ошибка проверки прав доступа' });
+    }
+  };
 }
 
 /** Platform editor: глобальные настройки ИИ / multi-хаб */
@@ -51,7 +83,7 @@ async function loadConferenceEditor(req, res) {
     return null;
   }
   const access = req.viewerAccess || await loadViewerAccess(req);
-  if (!accessResolver.canEditContacts(access)) {
+  if (!accessResolver.canUseCalls(access)) {
     res.status(403).json({ success: false, error: 'Недостаточно прав для конференций' });
     return null;
   }
@@ -119,7 +151,7 @@ function requireConferenceContactRead(req, res, next) {
     req.conferenceSelfAccess = true;
     return next();
   }
-  return requireEditContactsScoped()(req, res, async () => {
+  return requireCallsScoped()(req, res, async () => {
     const ok = await accessResolver.canViewContact(
       req.viewerAccess,
       req.params.contactId,
@@ -139,13 +171,36 @@ function requirePlatformEditor(req, res, next) {
   });
 }
 
-function requireConferenceSession(req, res, next) {
-  return requireEditContactsScoped()(req, res, async () => {
-    const ctx = await assertSessionInScope(req, res, req.params.id);
-    if (!ctx) return;
-    req.conferenceSession = ctx.session;
-    next();
-  });
+/**
+ * Редактор со скоупом контактов ИЛИ создатель сессии (user/readonly host).
+ * Юзер правит название/время своего звонка из «Личные звонки» без edit_contacts.
+ * Ставить после requireAuth.
+ */
+async function requireConferenceSession(req, res, next) {
+  try {
+    const userId = actorId(req);
+    if (!userId) {
+      return res.status(401).json({ success: false, error: 'Требуется аутентификация' });
+    }
+    const session = await conferenceService.fetchSessionById(req.params.id);
+    if (!session) {
+      return res.status(404).json({ success: false, error: 'Конференция не найдена' });
+    }
+    if (Number(session.created_by) === Number(userId)) {
+      req.viewerAccess = req.viewerAccess || await loadViewerAccess(req);
+      req.conferenceSession = session;
+      return next();
+    }
+    return requireCallsScoped()(req, res, async () => {
+      const ctx = await assertSessionInScope(req, res, req.params.id);
+      if (!ctx) return;
+      req.conferenceSession = ctx.session;
+      next();
+    });
+  } catch (error) {
+    logger.error('[conference] requireConferenceSession:', error);
+    return res.status(500).json({ success: false, error: 'Ошибка проверки доступа к конференции' });
+  }
 }
 
 function requireEditorContactsOrSelf(req, res, next) {
@@ -165,7 +220,7 @@ router.get(
       res.json({ success: true, settings, defaults, openai, provider_key });
     } catch (error) {
       logger.error('[conference] ai-agent settings get:', error);
-      res.status(500).json({ success: false, error: error.message });
+      res.status(500).json({ success: false, error: 'Ошибка получения настроек AI-агента' });
     }
   }
 );
@@ -183,7 +238,7 @@ router.put(
       res.json({ success: true, settings, defaults, openai, provider_key });
     } catch (error) {
       logger.error('[conference] ai-agent settings put:', error);
-      res.status(500).json({ success: false, error: error.message });
+      res.status(500).json({ success: false, error: 'Ошибка сохранения настроек AI-агента' });
     }
   }
 );
@@ -202,7 +257,7 @@ router.get(
       res.json({ success: true, models, provider_key });
     } catch (error) {
       logger.error('[conference] ai-agent models:', error);
-      res.status(500).json({ success: false, error: error.message });
+      res.status(500).json({ success: false, error: 'Ошибка получения моделей' });
     }
   }
 );
@@ -225,7 +280,7 @@ router.get(
       res.json({ success: true, tables: rows });
     } catch (error) {
       logger.error('[conference] rag-tables:', error);
-      res.status(500).json({ success: false, error: error.message });
+      res.status(500).json({ success: false, error: 'Ошибка получения таблиц' });
     }
   }
 );
@@ -244,11 +299,7 @@ router.get(
       res.json({ success: true, ...data, history });
     } catch (error) {
       logger.error('[conference] get contact session:', error);
-      res.status(error.status || 500).json({
-        success: false,
-        error: error.message,
-        code: error.code || null
-      });
+      sendConferenceError(res, error);
     }
   }
 );
@@ -256,7 +307,7 @@ router.get(
 router.put(
   '/contact/:contactId',
   requireAuth,
-  requireEditContactsScoped(),
+  requireCallsScoped(),
   async (req, res) => {
     const ctx = await assertContactEditable(req, res, req.params.contactId);
     if (!ctx) return;
@@ -269,11 +320,7 @@ router.put(
       res.json({ success: true, ...result });
     } catch (error) {
       logger.error('[conference] put contact session:', error);
-      res.status(error.status || 500).json({
-        success: false,
-        error: error.message,
-        code: error.code || null
-      });
+      sendConferenceError(res, error);
     }
   }
 );
@@ -282,7 +329,7 @@ router.put(
 router.get(
   '/hosted',
   requireAuth,
-  requireEditContactsScoped(),
+  requireCallsScoped(),
   async (req, res) => {
     try {
       const sessions = await conferenceService.listHostedSessions(actorId(req), {
@@ -291,11 +338,7 @@ router.get(
       res.json({ success: true, sessions });
     } catch (error) {
       logger.error('[conference] list hosted:', error);
-      res.status(error.status || 500).json({
-        success: false,
-        error: error.message,
-        code: error.code || null
-      });
+      sendConferenceError(res, error);
     }
   }
 );
@@ -304,7 +347,7 @@ router.get(
 router.get(
   '/multi',
   requireAuth,
-  requireEditContactsScoped(),
+  requireCallsScoped(),
   async (req, res) => {
     try {
       const sessions = await conferenceService.listMultiSessionsForEditor(actorId(req), {
@@ -313,11 +356,7 @@ router.get(
       res.json({ success: true, sessions });
     } catch (error) {
       logger.error('[conference] list multi:', error);
-      res.status(error.status || 500).json({
-        success: false,
-        error: error.message,
-        code: error.code || null
-      });
+      sendConferenceError(res, error);
     }
   }
 );
@@ -326,7 +365,7 @@ router.get(
 router.post(
   '/multi',
   requireAuth,
-  requireEditContactsScoped(),
+  requireCallsScoped(),
   async (req, res) => {
     try {
       const rawIds = req.body?.userIds || req.body?.ids || [];
@@ -349,11 +388,7 @@ router.post(
       res.json({ success: true, ...data });
     } catch (error) {
       logger.error('[conference] create multi:', error);
-      res.status(error.status || 500).json({
-        success: false,
-        error: error.message,
-        code: error.code || null
-      });
+      sendConferenceError(res, error);
     }
   }
 );
@@ -365,11 +400,7 @@ router.get('/invites/mine', requireAuth, async (req, res) => {
     res.json({ success: true, invites });
   } catch (error) {
     logger.error('[conference] invites mine:', error);
-    res.status(error.status || 500).json({
-      success: false,
-      error: error.message,
-      code: error.code || null
-    });
+    sendConferenceError(res, error);
   }
 });
 
@@ -382,11 +413,7 @@ router.get('/mine/upcoming', requireAuth, requirePermission(PERMISSIONS.PERSONAL
     res.json({ success: true, calls });
   } catch (error) {
     logger.error('[conference] mine upcoming:', error);
-    res.status(error.status || 500).json({
-      success: false,
-      error: error.message,
-      code: error.code || null
-    });
+    sendConferenceError(res, error);
   }
 });
 
@@ -396,27 +423,101 @@ router.get('/mine/upcoming-count', requireAuth, requirePermission(PERMISSIONS.PE
     res.json({ success: true, count });
   } catch (error) {
     logger.error('[conference] mine upcoming-count:', error);
-    res.status(error.status || 500).json({
-      success: false,
-      error: error.message,
-      code: error.code || null
-    });
+    sendConferenceError(res, error);
   }
 });
 
-/** Календарь слотов для кнопки «Звонок» */
-router.get('/schedule/slots', requireAuth, requirePermission(PERMISSIONS.SCHEDULE_CALLS), requireEditContactsScoped(), async (req, res) => {
+/** Личная доступность (часы/дни/слот) — своя карточка / планировщик */
+router.get('/availability/me', requireAuth, async (req, res) => {
   try {
-    const rawIds = String(req.query.ids || req.query.userIds || '')
-      .split(',')
-      .map((s) => Number(String(s).trim()))
-      .filter((n) => Number.isInteger(n) && n > 0);
-    const scoped = await accessResolver.filterContactIdsToScope(
+    const uid = actorId(req);
+    const data = await require('../services/userCallAvailabilityService').getMine(uid);
+    res.json({ success: true, data });
+  } catch (error) {
+    logger.error('[conference] availability get:', error);
+    sendConferenceError(res, error);
+  }
+});
+
+router.put('/availability/me', requireAuth, async (req, res) => {
+  try {
+    const uid = actorId(req);
+    const data = await require('../services/userCallAvailabilityService').saveMine(uid, req.body || {});
+    res.json({ success: true, data });
+  } catch (error) {
+    logger.error('[conference] availability put:', error);
+    sendConferenceError(res, error);
+  }
+});
+
+/** Свободные слоты своей доступности (своя карточка без peers) */
+router.get('/availability/me/slots', requireAuth, async (req, res) => {
+  try {
+    const data = await conferenceService.listCallCalendarSlots(actorId(req), {
+      peerIds: [],
+      from: req.query.from,
+      to: req.query.to
+    });
+    res.json({ success: true, ...data });
+  } catch (error) {
+    logger.error('[conference] availability me slots:', error);
+    sendConferenceError(res, error);
+  }
+});
+
+function parseSchedulePeerIds(raw, actorUserId) {
+  const me = Number(actorUserId);
+  const list = Array.isArray(raw)
+    ? raw
+    : String(raw || '')
+      .split(',');
+  const ids = [];
+  const seen = new Set();
+  let selfSelected = false;
+  for (const part of list) {
+    const id = Number(typeof part === 'string' ? part.trim() : part);
+    if (!Number.isInteger(id) || id <= 0) continue;
+    if (Number.isInteger(me) && me > 0 && id === me) {
+      selfSelected = true;
+      continue;
+    }
+    if (seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  return { ids, selfSelected };
+}
+
+/** Календарь слотов для кнопки «Звонок» */
+router.get('/schedule/slots', requireAuth, requirePermission(PERMISSIONS.SCHEDULE_CALLS), requireCallsScoped(), async (req, res) => {
+  try {
+    const me = actorId(req);
+    const { ids: rawIds, selfSelected } = parseSchedulePeerIds(
+      req.query.ids || req.query.userIds || '',
+      me
+    );
+    if (!rawIds.length) {
+      return res.status(400).json({
+        success: false,
+        error: selfSelected
+          ? 'Нельзя забронировать звонок самому себе'
+          : 'Выберите участника в списке контактов',
+        code: selfSelected ? 'SELF_PEER' : 'NO_PEERS'
+      });
+    }
+    const scoped = await accessResolver.filterSchedulePeerIds(
       req.viewerAccess,
       rawIds,
-      actorId(req)
+      me
     );
-    const data = await conferenceService.listCallCalendarSlots(actorId(req), {
+    if (!scoped.length) {
+      return res.status(403).json({
+        success: false,
+        error: 'Нет доступа к выбранным контактам',
+        code: 'OUT_OF_SCOPE'
+      });
+    }
+    const data = await conferenceService.listCallCalendarSlots(me, {
       peerIds: scoped,
       from: req.query.from,
       to: req.query.to
@@ -424,41 +525,45 @@ router.get('/schedule/slots', requireAuth, requirePermission(PERMISSIONS.SCHEDUL
     res.json({ success: true, ...data });
   } catch (error) {
     logger.error('[conference] schedule slots:', error);
-    res.status(error.status || 500).json({
-      success: false,
-      error: error.message,
-      code: error.code || null
-    });
+    sendConferenceError(res, error);
   }
 });
 
 /** Создать звонок/мульти со слотом из календаря */
-router.post('/schedule', requireAuth, requirePermission(PERMISSIONS.SCHEDULE_CALLS), requireEditContactsScoped(), async (req, res) => {
+router.post('/schedule', requireAuth, requirePermission(PERMISSIONS.SCHEDULE_CALLS), requireCallsScoped(), async (req, res) => {
   try {
-    const rawIds = req.body?.userIds || req.body?.ids || req.body?.peerIds || [];
-    const scoped = await accessResolver.filterContactIdsToScope(
+    const me = actorId(req);
+    const raw = req.body?.userIds || req.body?.ids || req.body?.peerIds || [];
+    const { ids: rawIds, selfSelected } = parseSchedulePeerIds(raw, me);
+    if (!rawIds.length) {
+      return res.status(400).json({
+        success: false,
+        error: selfSelected
+          ? 'Нельзя забронировать звонок самому себе'
+          : 'Выберите участника в списке контактов',
+        code: selfSelected ? 'SELF_PEER' : 'NO_PEERS'
+      });
+    }
+    const scoped = await accessResolver.filterSchedulePeerIds(
       req.viewerAccess,
-      (Array.isArray(rawIds) ? rawIds : String(rawIds).split(',')).map((id) => Number(id)),
-      actorId(req)
+      rawIds,
+      me
     );
     if (!scoped.length) {
       return res.status(403).json({
         success: false,
-        error: 'Нет участников в вашем скоупе'
+        error: 'Нет доступа к выбранным контактам',
+        code: 'OUT_OF_SCOPE'
       });
     }
-    const data = await conferenceService.scheduleCallFromContacts(actorId(req), {
+    const data = await conferenceService.scheduleCallFromContacts(me, {
       ...(req.body || {}),
       userIds: scoped
     });
     res.json({ success: true, ...data });
   } catch (error) {
     logger.error('[conference] schedule:', error);
-    res.status(error.status || 500).json({
-      success: false,
-      error: error.message,
-      code: error.code || null
-    });
+    sendConferenceError(res, error);
   }
 });
 
@@ -472,16 +577,12 @@ router.post(
       res.json({ success: true, ...data });
     } catch (error) {
       logger.error('[conference] notify:', error);
-      res.status(error.status || 500).json({
-        success: false,
-        error: error.message,
-        code: error.code || null
-      });
+      sendConferenceError(res, error);
     }
   }
 );
 
-/** Live: «Подтвердить» — уведомление в личку участникам */
+/** Live: «Подтвердить» — уведомление в личку участникам (не accept peer) */
 router.post(
   '/:id/confirm-notify',
   requireAuth,
@@ -495,14 +596,47 @@ router.post(
       res.json({ success: true, ...data });
     } catch (error) {
       logger.error('[conference] confirm-notify:', error);
-      res.status(error.status || 500).json({
-        success: false,
-        error: error.message,
-        code: error.code || null
-      });
+      sendConferenceError(res, error);
     }
   }
 );
+
+/** Peer: принять запрос на слот (TZ_CALL_PEER_CONFIRM) */
+router.post('/:id/accept', requireAuth, async (req, res) => {
+  try {
+    const data = await conferenceService.acceptCallByPeer(req.params.id, actorId(req));
+    res.json({ success: true, ...data });
+  } catch (error) {
+    logger.error('[conference] accept:', error);
+    sendConferenceError(res, error);
+  }
+});
+
+/** Peer: отклонить запрос / отменить позже */
+router.post('/:id/decline', requireAuth, async (req, res) => {
+  try {
+    const data = await conferenceService.declineCallByPeer(req.params.id, actorId(req), {
+      reason: req.body?.reason
+    });
+    res.json({ success: true, ...data });
+  } catch (error) {
+    logger.error('[conference] decline:', error);
+    sendConferenceError(res, error);
+  }
+});
+
+/** Host: отменить слот до эфира (draft|pending_confirm|scheduled) */
+router.post('/:id/cancel', requireAuth, async (req, res) => {
+  try {
+    const data = await conferenceService.cancelCallByHost(req.params.id, actorId(req), {
+      reason: req.body?.reason
+    });
+    res.json({ success: true, ...data });
+  } catch (error) {
+    logger.error('[conference] cancel:', error);
+    sendConferenceError(res, error);
+  }
+});
 
 router.put(
   '/:id/settings',
@@ -518,11 +652,7 @@ router.put(
       res.json({ success: true, ...data });
     } catch (error) {
       logger.error('[conference] update settings:', error);
-      res.status(error.status || 500).json({
-        success: false,
-        error: error.message,
-        code: error.code || null
-      });
+      sendConferenceError(res, error);
     }
   }
 );
@@ -586,11 +716,7 @@ router.post('/magic/consume', async (req, res) => {
     });
   } catch (error) {
     logger.error('[conference] magic consume:', error);
-    res.status(error.status || 500).json({
-      success: false,
-      error: error.message,
-      code: error.code || null
-    });
+    sendConferenceError(res, error);
   }
 });
 
@@ -604,11 +730,7 @@ router.post(
       res.json({ success: true, ...data });
     } catch (error) {
       logger.error('[conference] start session:', error);
-      res.status(error.status || 500).json({
-        success: false,
-        error: error.message,
-        code: error.code || null
-      });
+      sendConferenceError(res, error);
     }
   }
 );
@@ -620,6 +742,19 @@ router.post('/:id/join', requireAuth, async (req, res) => {
       req.params.id,
       actorId(req)
     );
+    if (req.body?.policy_accepted === true) {
+      try {
+        await consentService.grantMissingConsents({
+          userId: actorId(req),
+          walletAddress: req.session?.address || null,
+          channel: 'web',
+          ipAddress: req.ip || req.headers['x-forwarded-for'] || null,
+          userAgent: req.get('user-agent') || null,
+        });
+      } catch (consentError) {
+        logger.warn(`[conference] join consent grant failed: ${consentError.message}`);
+      }
+    }
     const data = await conferenceService.startSession(req.params.id, actorId(req));
     res.json({
       success: true,
@@ -629,11 +764,7 @@ router.post('/:id/join', requireAuth, async (req, res) => {
     });
   } catch (error) {
     logger.error('[conference] join:', error);
-    res.status(error.status || 500).json({
-      success: false,
-      error: error.message,
-      code: error.code || null
-    });
+    sendConferenceError(res, error);
   }
 });
 
@@ -649,11 +780,7 @@ router.patch('/:id/languages', requireAuth, async (req, res) => {
     res.json({ success: true, session });
   } catch (error) {
     logger.error('[conference] languages:', error);
-    res.status(error.status || 500).json({
-      success: false,
-      error: error.message,
-      code: error.code || null
-    });
+    sendConferenceError(res, error);
   }
 });
 
@@ -687,11 +814,7 @@ router.post(
     } catch (error) {
       conferenceRealtimeService.unmarkConferenceClosed(req.params.id);
       logger.error('[conference] end session:', error);
-      res.status(error.status || 500).json({
-        success: false,
-        error: error.message,
-        code: error.code || null
-      });
+      sendConferenceError(res, error);
     }
   }
 );
@@ -730,11 +853,7 @@ router.post(
       });
     } catch (error) {
       logger.error('[conference] magic-link:', error);
-      res.status(error.status || 500).json({
-        success: false,
-        error: error.message,
-        code: error.code || null
-      });
+      sendConferenceError(res, error);
     }
   }
 );
@@ -749,11 +868,7 @@ router.get(
       res.json({ success: true, ...data });
     } catch (error) {
       logger.error('[conference] list participants:', error);
-      res.status(error.status || 500).json({
-        success: false,
-        error: error.message,
-        code: error.code || null
-      });
+      sendConferenceError(res, error);
     }
   }
 );
@@ -777,11 +892,7 @@ router.post(
       res.json({ success: true, ...data });
     } catch (error) {
       logger.error('[conference] add participant:', error);
-      res.status(error.status || 500).json({
-        success: false,
-        error: error.message,
-        code: error.code || null
-      });
+      sendConferenceError(res, error);
     }
   }
 );
@@ -796,11 +907,7 @@ router.delete(
       res.json({ success: true, ...data });
     } catch (error) {
       logger.error('[conference] remove participant:', error);
-      res.status(error.status || 500).json({
-        success: false,
-        error: error.message,
-        code: error.code || null
-      });
+      sendConferenceError(res, error);
     }
   }
 );
@@ -818,11 +925,7 @@ router.get(
       res.json({ success: true, session: sessionData.session, analytics });
     } catch (error) {
       logger.error('[conference] summary:', error);
-      res.status(error.status || 500).json({
-        success: false,
-        error: error.message,
-        code: error.code || null
-      });
+      sendConferenceError(res, error);
     }
   }
 );
@@ -843,11 +946,7 @@ router.get('/:id/live', requireAuth, async (req, res) => {
     res.json({ success: true, session: membership.session, ...live });
   } catch (error) {
     logger.error('[conference] live get:', error);
-    res.status(error.status || 500).json({
-      success: false,
-      error: error.message,
-      code: error.code || null
-    });
+    sendConferenceError(res, error);
   }
 });
 
@@ -865,11 +964,7 @@ router.post('/:id/realtime/session', requireAuth, async (req, res) => {
     });
   } catch (error) {
     logger.error('[conference] realtime session:', error);
-    res.status(error.status || 500).json({
-      success: false,
-      error: error.message,
-      code: error.code || null
-    });
+    sendConferenceError(res, error);
   }
 });
 
@@ -882,11 +977,7 @@ router.post('/:id/interpretation/session', requireAuth, async (req, res) => {
     res.json({ success: true, ...data });
   } catch (error) {
     logger.error('[conference] interpretation session:', error);
-    res.status(error.status || 500).json({
-      success: false,
-      error: error.message,
-      code: error.code || null
-    });
+    sendConferenceError(res, error);
   }
 });
 
@@ -900,11 +991,7 @@ router.post('/:id/interpretation/start', requireAuth, async (req, res) => {
     res.json({ success: true, ...live });
   } catch (error) {
     logger.error('[conference] interpretation start:', error);
-    res.status(error.status || 500).json({
-      success: false,
-      error: error.message,
-      code: error.code || null
-    });
+    sendConferenceError(res, error);
   }
 });
 
@@ -920,11 +1007,7 @@ router.post('/:id/interpretation/stop', requireAuth, async (req, res) => {
     res.json({ success: true, ...live });
   } catch (error) {
     logger.error('[conference] interpretation stop:', error);
-    res.status(error.status || 500).json({
-      success: false,
-      error: error.message,
-      code: error.code || null
-    });
+    sendConferenceError(res, error);
   }
 });
 
@@ -938,11 +1021,7 @@ router.post(
       res.json({ success: true, ...live });
     } catch (error) {
       logger.error('[conference] agent start:', error);
-      res.status(error.status || 500).json({
-        success: false,
-        error: error.message,
-        code: error.code || null
-      });
+      sendConferenceError(res, error);
     }
   }
 );
@@ -962,11 +1041,7 @@ router.post(
       res.json({ success: true, ...live });
     } catch (error) {
       logger.error('[conference] agent mute:', error);
-      res.status(error.status || 500).json({
-        success: false,
-        error: error.message,
-        code: error.code || null
-      });
+      sendConferenceError(res, error);
     }
   }
 );
@@ -989,11 +1064,7 @@ router.post(
       res.json({ success: true, rule, ...live });
     } catch (error) {
       logger.error('[conference] coach:', error);
-      res.status(error.status || 500).json({
-        success: false,
-        error: error.message,
-        code: error.code || null
-      });
+      sendConferenceError(res, error);
     }
   }
 );
@@ -1008,11 +1079,7 @@ router.post('/:id/tools/search_docs', requireAuth, async (req, res) => {
     res.json({ success: true, ...result });
   } catch (error) {
     logger.error('[conference] search_docs:', error);
-    res.status(error.status || 500).json({
-      success: false,
-      error: error.message,
-      code: error.code || null
-    });
+    sendConferenceError(res, error);
   }
 });
 
@@ -1025,11 +1092,7 @@ router.post('/:id/livekit/token', requireAuth, async (req, res) => {
     res.json({ success: true, ...data });
   } catch (error) {
     logger.error('[conference] livekit token:', error);
-    res.status(error.status || 500).json({
-      success: false,
-      error: error.message,
-      code: error.code || null
-    });
+    sendConferenceError(res, error);
   }
 });
 
@@ -1057,16 +1120,12 @@ router.post('/:id/transcript', requireAuth, async (req, res) => {
       req.params.id,
       role,
       req.body?.text,
-      { translatedText }
+      { translatedText, source: 'chat' }
     );
     res.json({ success: true, item });
   } catch (error) {
     logger.error('[conference] transcript:', error);
-    res.status(error.status || 500).json({
-      success: false,
-      error: error.message,
-      code: error.code || null
-    });
+    sendConferenceError(res, error);
   }
 });
 
@@ -1080,11 +1139,7 @@ router.get(
       res.json({ success: true, ...data });
     } catch (error) {
       logger.error('[conference] get session:', error);
-      res.status(error.status || 500).json({
-        success: false,
-        error: error.message,
-        code: error.code || null
-      });
+      sendConferenceError(res, error);
     }
   }
 );

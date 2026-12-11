@@ -7,7 +7,7 @@
   <div class="blog-card-actions" @click.stop>
     <button type="button" class="blog-card-actions__btn" :title="t('blog.likes.action')" @click="emit('like')">
       <BlogGlyph name="heart" />
-      <span>{{ likesCount }}</span>
+      <span>{{ formatCompactCount(likesCount) }}</span>
     </button>
     <button type="button" class="blog-card-actions__btn" :title="t('blog.comments.action')" @click="emit('comment')">
       <BlogGlyph name="comment" />
@@ -24,6 +24,7 @@ import { ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import BlogGlyph from './BlogGlyph.vue';
 import { shareOrCopyUrl } from '../../utils/browserBookmark';
+import { formatCompactCount } from '../../utils/formatCompactCount';
 
 const props = defineProps({
   likesCount: { type: Number, default: 0 },

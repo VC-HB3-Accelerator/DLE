@@ -28,8 +28,13 @@
       </div>
 
       <div class="wallet-sidebar-content">
+        <!-- До /auth/check — скелетон, без мигания «Войти» -->
+        <div v-if="!authReady" class="auth-pending" aria-busy="true">
+          <div class="auth-pending__bar" />
+        </div>
+
         <!-- Блок для неавторизованных пользователей -->
-        <div v-if="!isAuthenticated">
+        <div v-else-if="!isAuthenticated">
           <div
             v-if="
               !telegramAuth?.showVerification &&
@@ -84,7 +89,7 @@
             />
           </div>
           <div v-else-if="emailAuth && (emailAuth.showForm || emailAuth.showVerification)" class="auth-modal-panel">
-            <EmailConnect @success="$emit('cancel-email-auth')">
+            <EmailConnect @success="$emit('email-auth-success')">
               <template #actions>
                 <button type="button" class="btn btn-outline" @click="$emit('cancel-email-auth')">{{ t('auth.cancel') }}</button>
               </template>
@@ -97,7 +102,7 @@
         </div>
 
         <!-- Блок для авторизованных пользователей -->
-        <div v-if="isAuthenticated" class="sidebar-auth-actions">
+        <div v-if="authReady && isAuthenticated" class="sidebar-auth-actions">
           <button type="button" class="btn btn-ghost btn-block disconnect-wallet-btn" @click="disconnectWallet">
             {{ t('auth.disconnect') }}
           </button>
@@ -118,8 +123,8 @@
             <span>{{ t('nav.chat') }}</span>
           </router-link>
           <router-link
-            v-if="canAccessPath('/blog')"
-            to="/blog"
+            v-if="canAccessPath(LISTINGS_PATH)"
+            :to="LISTINGS_PATH"
             class="btn btn-ghost btn-block nav-link-btn"
             active-class="active"
             @click="closeSidebar"
@@ -168,12 +173,15 @@
           >
             {{ t('settings.sidebarNotice.privacyLink') }}
           </a>
+          <button type="button" class="sidebar-notice__privacy sidebar-notice__cookies" @click="showCookieSettings">
+            {{ t('cookieBanner.settingsLink') }}
+          </button>
         </div>
         
         <!-- Блок информации о пользователе или формы подключения -->
-        <template v-if="isAuthenticated">
+        <template v-if="authReady && isAuthenticated">
           <div v-if="emailAuth && (emailAuth.showForm || emailAuth.showVerification)" class="auth-modal-panel">
-            <EmailConnect @success="$emit('cancel-email-auth')">
+            <EmailConnect @success="$emit('email-auth-success')">
               <template #actions>
                 <button type="button" class="btn btn-outline" @click="$emit('cancel-email-auth')">{{ t('auth.cancel') }}</button>
               </template>
@@ -231,7 +239,7 @@
         </template>
 
         <!-- Блок баланса токенов -->
-        <div v-if="isAuthenticated" class="token-balances-section sidebar-section">
+        <div v-if="authReady && isAuthenticated" class="token-balances-section sidebar-section">
           <h3>{{ t('nav.tokenBalance') }}</h3>
           <div v-if="isLoadingTokens" class="token-loading">
             {{ t('nav.loadingTokenBalances') }}
@@ -283,6 +291,8 @@ import { useI18n } from 'vue-i18n';
 import { fetchSidebarNotice } from '@/services/sidebarNoticeService';
 import { fetchSidebarNav } from '@/services/sidebarNavService';
 import { getPrivacyDocsUrl } from '@/constants/publishedDocs';
+import { openCookieSettings } from '@/utils/analyticsConsent';
+import { LISTINGS_PATH } from '@/constants/listingsPath';
 import { getSidebarAuthMethodsCache } from '@/config/sidebarAuthMethodsCache';
 import {
   canAccessPath,
@@ -297,6 +307,8 @@ import {
 const props = defineProps({
   modelValue: Boolean,
   isAuthenticated: Boolean,
+  /** false до ответа /auth/check — не показывать гостевой «Войти» */
+  authReady: { type: Boolean, default: false },
   telegramAuth: Object,
   emailAuth: Object,
   passwordAuth: Object,
@@ -312,6 +324,7 @@ const emit = defineEmits([
   'disconnect-wallet',
   'telegram-auth',
   'email-auth',
+  'email-auth-success',
   'password-auth',
   'cancel-email-auth',
   'cancel-telegram-auth',
@@ -327,7 +340,13 @@ const showStore = ref(false);
 const privacyDocsUrl = getPrivacyDocsUrl();
 const authMethodsCache = getSidebarAuthMethodsCache();
 const authMethods = computed(() => authMethodsCache.methods);
-const selectedAuthType = ref('wallet');
+/** По умолчанию вход по email (если включён в настройках), иначе кошелёк. */
+function defaultAuthType() {
+  return authMethods.value.email ? 'email' : 'wallet';
+}
+const selectedAuthType = ref(defaultAuthType());
+/** Пользователь сам выбрал тип — настройки при загрузке его не перебивают. */
+let authTypePicked = false;
 const authPickerOpen = ref(false);
 const authPickerRoot = ref(null);
 
@@ -370,7 +389,14 @@ const selectedAuthGlyph = computed(() => {
 
 function selectAuthType(id) {
   selectedAuthType.value = id;
+  authTypePicked = true;
   authPickerOpen.value = false;
+}
+
+function syncAuthTypeWithSettings() {
+  if (!authTypePicked || !authMethods.value[selectedAuthType.value]) {
+    selectedAuthType.value = defaultAuthType();
+  }
 }
 
 function onGuestConnect() {
@@ -404,9 +430,7 @@ async function loadSidebarNav() {
     showRepositories.value = Boolean(data?.buttons?.repositories);
     showStore.value = Boolean(data?.buttons?.store);
     // authMethods обновляет реактивный кеш в fetchSidebarNav
-    if (!authMethods.value[selectedAuthType.value]) {
-      selectedAuthType.value = 'wallet';
-    }
+    syncAuthTypeWithSettings();
   } catch (error) {
     console.warn('[Sidebar] sidebar nav load failed:', error);
     showRepositories.value = false;
@@ -416,6 +440,16 @@ async function loadSidebarNav() {
 
 async function loadSidebarExtras() {
   await Promise.all([loadSidebarNotice(), loadSidebarNav()]);
+}
+
+function clearApplicationData() {
+  invalidateScreenAccess();
+}
+
+function refreshApplicationData() {
+  loadSidebarExtras();
+  invalidateScreenAccess();
+  ensureScreenAccessLoaded(true);
 }
 
 const giteaUrl = computed(() => {
@@ -434,20 +468,14 @@ onMounted(() => {
   loadSidebarExtras();
   ensureScreenAccessLoaded();
   document.addEventListener('click', onDocClick);
-  window.addEventListener('clear-application-data', () => {
-    console.log('[Sidebar] Clearing sidebar data');
-    invalidateScreenAccess();
-  });
-  window.addEventListener('refresh-application-data', () => {
-    console.log('[Sidebar] Refreshing sidebar data');
-    loadSidebarExtras();
-    invalidateScreenAccess();
-    ensureScreenAccessLoaded(true);
-  });
+  window.addEventListener('clear-application-data', clearApplicationData);
+  window.addEventListener('refresh-application-data', refreshApplicationData);
 });
 
 onBeforeUnmount(() => {
   document.removeEventListener('click', onDocClick);
+  window.removeEventListener('clear-application-data', clearApplicationData);
+  window.removeEventListener('refresh-application-data', refreshApplicationData);
 });
 
 watch(
@@ -470,6 +498,11 @@ const closeSidebar = () => {
   emit('update:modelValue', false);
 };
 
+const showCookieSettings = () => {
+  closeSidebar();
+  openCookieSettings();
+};
+
 const handleAuthEvent = () => {
   invalidateScreenAccess();
   invalidateActionAccess();
@@ -486,9 +519,7 @@ onMounted(() => {
       showRepositories.value = Boolean(data.buttons.repositories);
       showStore.value = Boolean(data.buttons.store);
     }
-    if (!authMethods.value[selectedAuthType.value]) {
-      selectedAuthType.value = 'wallet';
-    }
+    syncAuthTypeWithSettings();
   });
 });
 
@@ -745,6 +776,17 @@ const handleDeleteIdentity = async (provider, providerId) => {
   text-decoration: underline;
 }
 
+.sidebar-notice__cookies {
+  display: block;
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
 /* Секции сайдбара */
 .sidebar-section {
   background-color: var(--color-light);
@@ -803,16 +845,12 @@ h3 {
 
 .token-no-data,
 .user-info-empty {
-  color: var(--color-text-light);
-  font-style: italic;
-  font-size: var(--font-size-sm);
+  color: var(--color-text-light);  font-size: var(--font-size-sm);
 }
 
 /* Добавляем стиль для индикатора загрузки */
 .token-loading {
-  color: var(--color-text-light);
-  font-style: italic;
-  font-size: var(--font-size-sm);
+  color: var(--color-text-light);  font-size: var(--font-size-sm);
 }
 
 /* Стили для ошибок токенов */
@@ -896,6 +934,19 @@ h3 {
 .wallet-sidebar .connect-btn.btn {
   justify-content: center;
   text-align: center;
+}
+
+.auth-pending {
+  width: 100%;
+  margin-bottom: var(--spacing-sm);
+}
+
+.auth-pending__bar {
+  width: 100%;
+  height: var(--button-height, 44px);
+  border-radius: var(--button-radius, 8px);
+  background: var(--color-grey-light, #f1f3f5);
+  box-sizing: border-box;
 }
 
 .auth-modal-panel {

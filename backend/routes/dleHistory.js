@@ -21,10 +21,10 @@ const {
 } = require('../constants/dleReadAbi');
 const {
   fetchSupportedChains,
-  ReaderNotFoundError,
 } = require('../services/dleReaderResolveService');
 const { resolveDleProvider } = require('../services/dleNetworkResolveService');
 const { getChainName } = require('../utils/chainNames');
+const { errorStatus, publicErrorMessage } = require('../utils/publicError');
 
 // Получить расширенную историю DLE
 router.post('/get-extended-history', async (req, res) => {
@@ -48,7 +48,7 @@ router.post('/get-extended-history', async (req, res) => {
     } catch (e) {
       return res.status(500).json({
         success: false,
-        error: e.message || 'Не удалось найти сеть, где по адресу есть контракт',
+        error: 'Не удалось найти сеть, где по адресу есть контракт',
         code: e.code,
       });
     }
@@ -389,10 +389,10 @@ router.post('/get-extended-history', async (req, res) => {
 
   } catch (error) {
     console.error('[DLE History] Ошибка при получении расширенной истории:', error);
-    const status = error instanceof ReaderNotFoundError ? 404 : 500;
+    const status = errorStatus(error);
     res.status(status).json({
       success: false,
-      error: 'Ошибка при получении расширенной истории: ' + error.message,
+      error: publicErrorMessage(error, 'Ошибка при получении расширенной истории', status),
       code: error.code || undefined,
     });
   }

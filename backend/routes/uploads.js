@@ -24,6 +24,9 @@ const { PERMISSIONS } = require('/app/shared/permissions');
 const contentMediaLimits = require('../services/contentMediaLimits');
 const contentMediaStore = require('../services/contentMediaStore');
 const { fixUtf8Filename, fixMulterFile } = require('../utils/utf8Filename');
+const { setSafeMediaHeaders } = require('../utils/safeMediaHeaders');
+const { errorStatus, publicErrorMessage } = require('../utils/publicError');
+const { connectWithTimeout } = require('../utils/poolConnectWithTimeout');
 
 const router = express.Router();
 
@@ -52,18 +55,13 @@ async function resolveMediaAccess(req) {
   );
   let level = req.session?.userAccessLevel?.level || null;
   let userId = req.session?.userId != null ? Number(req.session.userId) : null;
+  const { requestWantsFreshAccess } = require('../middleware/permissions');
+  const fresh = requestWantsFreshAccess(req);
   if (req.session?.address) {
     try {
       const authService = require('../services/auth-service');
-      const userAccessLevel = await authService.getUserAccessLevel(req.session.address);
+      const userAccessLevel = await authService.getUserAccessLevel(req.session.address, { fresh });
       level = userAccessLevel?.level || level;
-    } catch (_) { /* ignore */ }
-  }
-  if ((!level || level !== 'editor') && userId) {
-    try {
-      const db = require('../db');
-      const userResult = await db.getQuery()('SELECT role FROM users WHERE id = $1', [userId]);
-      if (userResult.rows[0]?.role) level = userResult.rows[0].role;
     } catch (_) { /* ignore */ }
   }
   if (!Number.isInteger(userId) || userId <= 0) userId = null;
@@ -73,13 +71,12 @@ async function resolveMediaAccess(req) {
   if (userId) {
     try {
       const accessResolver = require('../services/accessResolverService');
-      const viewerAccess = await accessResolver.resolveAccess(userId);
+      // Не читать users.role из БД: роль только через resolveAccess (токены + email), иначе stale editor
+      const viewerAccess = await accessResolver.resolveAccess(userId, { fresh });
       if (viewerAccess) {
         dataScope = viewerAccess.dataScope || dataScope;
         domain = viewerAccess.domain || domain;
-        if (viewerAccess.role === 'editor' || viewerAccess.tokenRole === 'editor') {
-          level = 'editor';
-        }
+        level = viewerAccess.role || level;
       }
     } catch (_) { /* ignore */ }
   }
@@ -116,14 +113,15 @@ function parseOwnerQuery(raw) {
 }
 
 function sendStoreError(res, e, fallbackMessage) {
-  const status = e.status || 500;
+  const status = errorStatus(e);
   if (e.payload) {
     return res.status(status).json(e.payload);
   }
+  if (status >= 500) console.error('[uploads]', fallbackMessage, e);
   return res.status(status).json({
     success: false,
     code: e.code,
-    message: e.message || fallbackMessage,
+    message: publicErrorMessage(e, fallbackMessage, status),
   });
 }
 
@@ -161,7 +159,8 @@ router.post('/logo', auth.requireAuth, requirePermission(PERMISSIONS.MANAGE_SETT
     const fullUrl = `http://localhost:8000${urlPath}`;
     return res.json({ success: true, data: { path: rel, url: fullUrl } });
   } catch (e) {
-    return res.status(500).json({ success: false, message: e.message });
+    console.error('[uploads/logo]', e);
+    return res.status(500).json({ success: false, message: 'Ошибка загрузки логотипа' });
   }
 });
 
@@ -180,7 +179,10 @@ const mediaUpload = multer({
   fileFilter: (req, file, cb) => {
     const kind = contentMediaLimits.isAllowedCmsMime(file.mimetype, file.originalname);
     if (!kind) {
-      return cb(new Error('Разрешены изображения (PNG, JPG, GIF, WEBP, SVG), видео (MP4, WEBM, OGG, MOV, AVI) и аудио (MP3, WAV, OGG, M4A, AAC, WEBM)'));
+      const err = new Error('Разрешены изображения (PNG, JPG, GIF, WEBP, SVG), видео (MP4, WEBM, OGG, MOV, AVI) и аудио (MP3, WAV, OGG, M4A, AAC, WEBM)');
+      err.status = 400;
+      err.expose = true;
+      return cb(err);
     }
     cb(null, true);
   }
@@ -275,10 +277,11 @@ router.post('/media', auth.requireAuth, async (req, res) => {
     if (err) {
       console.error('[uploads/media] Ошибка multer:', err);
       const tooLarge = err.code === 'LIMIT_FILE_SIZE';
-      return res.status(tooLarge ? 413 : 400).json({
+      const status = tooLarge ? 413 : (err instanceof multer.MulterError ? 400 : errorStatus(err));
+      return res.status(status).json({
         success: false,
         code: tooLarge ? 'MEDIA_TOO_LARGE' : undefined,
-        message: tooLarge ? 'Файл слишком большой' : (err.message || 'Ошибка загрузки файла'),
+        message: tooLarge ? 'Файл слишком большой' : publicErrorMessage(err, 'Ошибка загрузки файла', status),
       });
     }
 
@@ -327,9 +330,9 @@ router.post('/media', auth.requireAuth, async (req, res) => {
         code: e.code,
       });
       if (res.headersSent || res.destroyed) return;
-      if (e.payload) return res.status(e.status || 500).json(e.payload);
-      let errorMessage = e.message || 'Внутренняя ошибка сервера';
-      let statusCode = e.status || 500;
+      if (e.payload) return res.status(errorStatus(e)).json(e.payload);
+      let statusCode = errorStatus(e);
+      let errorMessage = publicErrorMessage(e, 'Ошибка сохранения медиа', statusCode);
       if (e.message && e.message.includes('timeout exceeded when trying to connect')) {
         errorMessage = 'Ошибка подключения к базе данных. Попробуйте позже.';
         statusCode = 503;
@@ -348,7 +351,7 @@ router.get('/media/chat/:id/file', auth.requireAuth, async (req, res) => {
     return contentMediaStore.streamChatAttachmentForEditor(req, res, { table: 'messages', id });
   } catch (e) {
     console.error('[uploads/media/chat/file]', e.message);
-    if (!res.headersSent) return res.status(500).json({ success: false, message: e.message });
+    if (!res.headersSent) return res.status(500).json({ success: false, message: 'Ошибка получения файла' });
   }
 });
 
@@ -360,7 +363,7 @@ router.get('/media/guest/:id/file', auth.requireAuth, async (req, res) => {
     return contentMediaStore.streamChatAttachmentForEditor(req, res, { table: 'unified_guest_messages', id });
   } catch (e) {
     console.error('[uploads/media/guest/file]', e.message);
-    if (!res.headersSent) return res.status(500).json({ success: false, message: e.message });
+    if (!res.headersSent) return res.status(500).json({ success: false, message: 'Ошибка получения файла' });
   }
 });
 
@@ -428,26 +431,9 @@ router.get('/media/:id/file', async (req, res) => {
     const db = require('../db');
     const pool = db.getPool();
     
-    // Добавляем таймаут для подключения к пулу (10 секунд)
-    const connectionTimeout = new Promise((_, reject) => {
-      connectionTimeoutHandle = setTimeout(() => {
-        reject(new Error('timeout exceeded when trying to connect'));
-      }, 30000); // Увеличиваем таймаут до 30 секунд (было 10)
-    });
-    
     try {
-      client = await Promise.race([
-        pool.connect().then(client => {
-          // Очищаем таймер при успешном подключении
-          if (connectionTimeoutHandle) {
-            clearTimeout(connectionTimeoutHandle);
-            connectionTimeoutHandle = null;
-          }
-          return client;
-        }),
-        connectionTimeout
-      ]);
-    console.log(`[uploads/media/:id/file] Клиент БД подключен для файла ID: ${mediaId}`);
+      client = await connectWithTimeout(pool, 30000);
+      console.log(`[uploads/media/:id/file] Клиент БД подключен для файла ID: ${mediaId}`);
     } catch (connectErr) {
       // Очищаем таймер при ошибке
       if (connectionTimeoutHandle) {
@@ -598,29 +584,16 @@ router.get('/media/:id/file', async (req, res) => {
       return;
     }
     
-    res.setHeader('Content-Type', media.mime_type);
+    setSafeMediaHeaders(res, { mime: media.mime_type, filename: media.file_name, disposition: !range });
     res.setHeader('Accept-Ranges', 'bytes'); // Указываем, что поддерживаем Range requests
     res.setHeader('Content-Length', contentLength);
     res.setHeader('Cache-Control', 'public, max-age=31536000'); // Кеширование на 1 год
     // Соцсети/превьюеры тянут og:image с другого origin
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     
-    // Правильное кодирование имени файла для HTTP заголовков (RFC 5987)
-    // Экранируем специальные символы и используем ASCII для совместимости
-    const safeFileName = media.file_name
-      .replace(/"/g, '\\"')  // Экранируем кавычки
-      .replace(/\n/g, '')     // Убираем переносы строк
-      .replace(/\r/g, '');    // Убираем возврат каретки
-    
-    // Для кириллицы и специальных символов используем RFC 5987 формат
-    const encodedFileName = encodeURIComponent(media.file_name);
-    
     if (range) {
       res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);
       res.status(statusCode);
-    } else {
-      // Используем оба формата: ASCII для совместимости и UTF-8 для корректного отображения
-      res.setHeader('Content-Disposition', `inline; filename="${safeFileName}"; filename*=UTF-8''${encodedFileName}`);
     }
 
     // Используем прямой стриминг BYTEA данных частями через SQL substring
@@ -784,10 +757,11 @@ router.get('/media/:id/file', async (req, res) => {
     // Проверяем, можно ли отправлять ответ
     if (!res.headersSent && !res.destroyed) {
       // Для ошибок подключения к БД возвращаем специальный статус
-      const statusCode = e.message && e.message.includes('timeout exceeded when trying to connect') ? 503 : 500;
-      const message = e.message && e.message.includes('timeout exceeded when trying to connect') 
+      const dbTimeout = Boolean(e.message && e.message.includes('timeout exceeded when trying to connect'));
+      const statusCode = dbTimeout ? 503 : errorStatus(e);
+      const message = dbTimeout
         ? 'Ошибка подключения к базе данных. Попробуйте позже.'
-        : (e.message || 'Внутренняя ошибка сервера');
+        : publicErrorMessage(e, 'Ошибка получения файла', statusCode);
         
       return res.status(statusCode).json({
         success: false,
@@ -825,9 +799,11 @@ router.get('/media', auth.requireAuth, async (req, res) => {
           return res.status(403).json({ success: false, message: 'Нет доступа к медиатеке' });
         }
         const accessResolver = require('../services/accessResolverService');
+        const { requestWantsFreshAccess } = require('../middleware/permissions');
         const gate = await accessResolver.assertCanAccessProfileOwnedData(
           access.userId,
-          requestedOwner
+          requestedOwner,
+          { fresh: requestWantsFreshAccess(req) }
         );
         if (!gate.ok) {
           return res.status(gate.status || 403).json({
@@ -869,8 +845,8 @@ router.get('/media', auth.requireAuth, async (req, res) => {
       stack: e.stack
     });
     if (res.headersSent || res.destroyed) return;
-    let statusCode = 500;
-    let errorMessage = e.message || 'Внутренняя ошибка сервера';
+    let statusCode = errorStatus(e);
+    let errorMessage = publicErrorMessage(e, 'Ошибка получения списка медиа', statusCode);
     if (e.message && e.message.includes('timeout exceeded when trying to connect')) {
       errorMessage = 'Ошибка подключения к базе данных. Попробуйте позже.';
       statusCode = 503;
@@ -948,8 +924,8 @@ router.patch('/media/:id', auth.requireAuth, async (req, res) => {
     }
     
     // Обработка ошибок подключения к БД
-    let statusCode = 500;
-    let errorMessage = e.message || 'Внутренняя ошибка сервера';
+    let statusCode = errorStatus(e);
+    let errorMessage = publicErrorMessage(e, 'Ошибка обновления медиа', statusCode);
     
     if (e.message && e.message.includes('timeout exceeded when trying to connect')) {
       errorMessage = 'Ошибка подключения к базе данных. Попробуйте позже.';
@@ -987,7 +963,12 @@ router.delete('/media/:id', auth.requireAuth, async (req, res) => {
     if (!result.deleted) {
       return res.status(404).json({ success: false, message: 'Медиа-файл не найден' });
     }
-    return res.json({ success: true, message: 'Медиа-файл удален' });
+    return res.json({
+      success: true,
+      message: 'Медиа-файл удален',
+      deletedIds: result.deletedIds || [mediaId],
+      deferredCleanup: Boolean(result.deferredCleanup),
+    });
   } catch (e) {
     console.error('[uploads/media/:id DELETE] Ошибка удаления медиа:', {
       message: e.message,
@@ -995,8 +976,8 @@ router.delete('/media/:id', auth.requireAuth, async (req, res) => {
       mediaId: parseInt(req.params.id)
     });
     if (res.headersSent || res.destroyed) return;
-    let statusCode = 500;
-    let errorMessage = e.message || 'Внутренняя ошибка сервера';
+    let statusCode = errorStatus(e);
+    let errorMessage = publicErrorMessage(e, 'Ошибка удаления медиа', statusCode);
     if (e.message && e.message.includes('timeout exceeded when trying to connect')) {
       errorMessage = 'Ошибка подключения к базе данных. Попробуйте позже.';
       statusCode = 503;

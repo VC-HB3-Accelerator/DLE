@@ -393,7 +393,7 @@ async function deployInNetwork(chainId, pk, initCodeHash, targetDLENonce, dleIni
   } catch (error) {
     const errorMsg = error.message || String(error);
     const errorStack = error.stack || 'No stack trace';
-    const chainIdStr = network?.chainId ? Number(network.chainId) : 'unknown';
+    const chainIdStr = chainId != null ? Number(chainId) : 'unknown';
     logger.error(`[MULTI_DBG] chainId=${chainIdStr} deployment failed: ${errorMsg}`);
     logger.error(`[MULTI_DBG] chainId=${chainIdStr} error stack: ${errorStack}`);
     throw error; // Перебрасываем ошибку для обработки в main()

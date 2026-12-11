@@ -67,6 +67,9 @@
               @click="close"
             >
               <span>{{ t(item.labelKey) }}</span>
+              <span v-if="item.id === 'chat' && unreadPublic > 0" class="nav-unread-badge">
+                {{ unreadPublic > 99 ? '99+' : unreadPublic }}
+              </span>
             </router-link>
           </div>
         </template>
@@ -80,6 +83,7 @@ import { watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { usePersonalSidebarItems } from '@/composables/usePersonalSidebarItems';
 import UiGlyph from './UiGlyph.vue';
+import { useInboxUnread } from '@/composables/useInboxUnread';
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -96,6 +100,7 @@ const {
   closeCard,
   isAuthenticated,
 } = usePersonalSidebarItems();
+const { unreadPublic } = useInboxUnread();
 
 function close() {
   emit('update:modelValue', false);
@@ -220,6 +225,20 @@ watch(isAuthenticated, (ok) => {
   gap: var(--spacing-sm);
   overflow: auto;
   min-height: 0;
+}
+
+.nav-unread-badge {
+  margin-left: auto;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--color-danger, #f56c6c);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+  box-sizing: border-box;
 }
 
 .nav-link-btn.active {

@@ -51,84 +51,123 @@
     </span>
   </div>
   <!-- Удаляю .table-filters-el -->
-  <div class="notion-table-wrapper">
-    <el-table
-      :data="filteredRows"
-      border
-      style="width: 100%"
-      :header-cell-style="{ background: '#f3f4f6', fontWeight: 600 }"
-      :cell-style="{ whiteSpace: 'normal', wordBreak: 'break-word', minWidth: '80px' }"
-      :row-class-name="() => 'el-table-row-custom'"
-      row-key="id"
-      @selection-change="handleSelectionChange"
-    >
-      <el-table-column type="selection" width="48" fixed="left" />
-      <el-table-column
-        v-for="col in columns"
-        :key="col.id"
-        :prop="'col_' + col.id"
-        :label="col.name"
-        :resizable="true"
-        :min-width="120"
-        :show-overflow-tooltip="false"
-      >
-        <template #header="{ column }">
-          <template v-if="editingCol && editingCol.id === col.id">
-            <input v-model="colEditValue" class="notion-input" style="width: 90px; display: inline-block;" @keyup.enter="saveColEdit(col)" />
-            <button type="button" class="btn btn-primary btn-sm" @click="saveColEdit(col)">{{ t('tables.common.save') }}</button>
-            <button type="button" class="btn btn-outline btn-sm" @click="cancelColEdit">{{ t('tables.common.cancel') }}</button>
-          </template>
-          <template v-else>
-            <span>{{ col.name }}</span>
-            <button v-if="canEditData" class="col-menu" @click.stop="openColMenu(col, $event)">⋮</button>
-          </template>
-        </template>
-        <template #default="{ row }">
-          <TableCell
-            :rowId="row.id"
-            :column="col"
-            :cellValues="cellValues"
-            @update="val => saveCellValue(row.id, col.id, val)"
-          />
-        </template>
-      </el-table-column>
-      <!-- Было два столбца: один для плюса, один для ⋮. Теперь объединяем: -->
-      <el-table-column
-        label=""
-        width="48"
-        align="center"
-        fixed="right"
-        class-name="add-col-header"
-        :resizable="false"
-      >
-        <template #header>
-          <button v-if="canEditData" class="add-col-btn" @click.stop="openAddMenu($event)" :title="t('tables.common.add')">
-            <svg width="22" height="22" viewBox="0 0 22 22" fill="none" xmlns="http://www.w3.org/2000/svg">
-              <circle cx="11" cy="11" r="10" fill="var(--theme-surface)" stroke="currentColor"/>
-              <rect x="10" y="5.5" width="2" height="11" rx="1" fill="currentColor"/>
-              <rect x="5.5" y="10" width="11" height="2" rx="1" fill="currentColor"/>
-            </svg>
-          </button>
-          <teleport to="body">
-            <div v-if="showAddMenu" class="context-menu" :style="addMenuStyle">
-              <button class="menu-item" @click="addColumn">{{ t('tables.common.addColumn') }}</button>
-              <button class="menu-item" @click="addRow">{{ t('tables.common.addRow') }}</button>
+  <div ref="tableWrapperRef" class="notion-table-wrapper">
+    <el-auto-resizer>
+      <template #default="{ width, height }">
+        <el-table-v2
+          ref="tableRef"
+          :columns="v2Columns"
+          :data="v2Data"
+          :width="width"
+          :height="height"
+          :estimated-row-height="ESTIMATED_ROW_HEIGHT"
+          :header-height="HEADER_HEIGHT"
+          row-key="_k"
+          fixed
+          @scroll="scheduleEditorPosition"
+        >
+          <template #header-cell="{ column }">
+            <label v-if="column.key === SELECT_KEY" class="v2-select">
+              <input
+                type="checkbox"
+                :checked="allRowsSelected"
+                :indeterminate="someRowsSelected"
+                @change="toggleSelectAll($event.target.checked)"
+              />
+            </label>
+            <template v-else-if="column.key === ACTIONS_KEY">
+              <button v-if="canEditData" class="add-col-btn" @click.stop="openAddMenu($event)" :title="t('tables.common.add')">
+                <svg width="22" height="22" viewBox="0 0 22 22" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <circle cx="11" cy="11" r="10" fill="var(--theme-surface)" stroke="currentColor"/>
+                  <rect x="10" y="5.5" width="2" height="11" rx="1" fill="currentColor"/>
+                  <rect x="5.5" y="10" width="11" height="2" rx="1" fill="currentColor"/>
+                </svg>
+              </button>
+            </template>
+            <div v-else class="v2-header-cell">
+              <template v-if="editingCol && editingCol.id === column.colId">
+                <input
+                  v-model="colEditValue"
+                  class="notion-input v2-header-input"
+                  @keyup.enter="saveColEdit(editingCol)"
+                  @keyup.esc="cancelColEdit"
+                />
+                <button type="button" class="v2-header-btn" :title="t('tables.common.save')" @click="saveColEdit(editingCol)">✓</button>
+                <button type="button" class="v2-header-btn" :title="t('tables.common.cancel')" @click="cancelColEdit">✕</button>
+              </template>
+              <template v-else>
+                <span class="v2-header-title" :title="column.title">{{ column.title }}</span>
+                <button v-if="canEditData" class="col-menu" @click.stop="openColMenu(colById.get(column.colId), $event)">⋮</button>
+              </template>
+              <span class="col-resize-handle" @pointerdown.stop.prevent="startColResize(column.colId, $event)" />
             </div>
-          </teleport>
-        </template>
-        <template #default="{ row }">
-          <button v-if="canEditData" class="row-menu" @click.stop="openRowMenu(row, $event)">⋮</button>
-          <teleport to="body">
-            <div v-if="openedRowMenuId === row.id" class="context-menu" :style="rowMenuStyle">
-              <button class="menu-item" @click="addRowAfter(row)">{{ t('tables.common.addRow') }}</button>
-              <button class="menu-item" @click="moveRowUp(row)" :disabled="rows.findIndex(r => r.id === row.id) === 0">{{ t('tables.common.moveUp') }}</button>
-              <button class="menu-item" @click="moveRowDown(row)" :disabled="rows.findIndex(r => r.id === row.id) === rows.length - 1">{{ t('tables.common.moveDown') }}</button>
-              <button class="menu-item danger" @click="deleteRow(row)">{{ t('tables.common.delete') }}</button>
+          </template>
+          <template #cell="{ column, rowData }">
+            <label v-if="column.key === SELECT_KEY" class="v2-select">
+              <input
+                type="checkbox"
+                :checked="selectedSet.has(rowData.id)"
+                @change="toggleRowSelected(rowData.id, $event.target.checked)"
+              />
+            </label>
+            <template v-else-if="column.key === ACTIONS_KEY">
+              <button v-if="canEditData" class="row-menu" @click.stop="openRowMenu(rowData.id, $event)">⋮</button>
+            </template>
+            <div
+              v-else
+              class="v2-cell"
+              :class="{
+                'is-editable': canEditData && column.colType !== 'lookup',
+                'is-editing': isEditingCell(rowData.id, column.colId)
+              }"
+              :data-cell="rowData.id + ':' + column.colId"
+              @click="openCellEditor(rowData.id, column.colId)"
+            >
+              <template v-if="cellTexts.get(rowData.id + ':' + column.colId)">{{ cellTexts.get(rowData.id + ':' + column.colId) }}</template>
+              <span v-else-if="canEditData && column.colType !== 'lookup'" class="v2-cell-plus" :title="t('tables.common.add')">+</span>
+              <span v-else class="v2-cell-empty">—</span>
             </div>
-          </teleport>
-        </template>
-      </el-table-column>
-    </el-table>
+          </template>
+          <template #empty>
+            <div class="v2-empty">{{ loading ? t('common.loading') : t('tables.common.noDataToDisplay') }}</div>
+          </template>
+        </el-table-v2>
+      </template>
+    </el-auto-resizer>
+    <teleport to="body">
+      <div v-if="showAddMenu" class="context-menu" :style="addMenuStyle">
+        <button class="menu-item" @click="addColumn">{{ t('tables.common.addColumn') }}</button>
+        <button class="menu-item" @click="addRow">{{ t('tables.common.addRow') }}</button>
+      </div>
+    </teleport>
+    <teleport to="body">
+      <div v-if="openedRow" class="context-menu" :style="rowMenuStyle">
+        <button class="menu-item" @click="addRowAfter(openedRow)">{{ t('tables.common.addRow') }}</button>
+        <button class="menu-item" @click="moveRowUp(openedRow)" :disabled="rows.findIndex(r => r.id === openedRow.id) === 0">{{ t('tables.common.moveUp') }}</button>
+        <button class="menu-item" @click="moveRowDown(openedRow)" :disabled="rows.findIndex(r => r.id === openedRow.id) === rows.length - 1">{{ t('tables.common.moveDown') }}</button>
+        <button class="menu-item danger" @click="deleteRow(openedRow)">{{ t('tables.common.delete') }}</button>
+      </div>
+    </teleport>
+    <teleport to="body">
+      <div
+        v-if="editingCell && editingColumn"
+        ref="editorPanelRef"
+        class="cell-editor-panel"
+        :style="editorStyle"
+        @keydown.esc.stop="closeCellEditor"
+      >
+        <div class="cell-editor-title">{{ editingColumn.name }}</div>
+        <TableCell
+          :key="editingCell.rowId + ':' + editingColumn.id"
+          :row-id="editingCell.rowId"
+          :column="editingColumn"
+          :cell="cellIndex.get(editingCell.rowId + ':' + editingColumn.id) ?? null"
+          auto-edit
+          @update="onEditorUpdate"
+          @close="closeCellEditor"
+        />
+      </div>
+    </teleport>
     <teleport to="body">
       <div v-if="openedColMenuId" class="context-menu" :style="colMenuStyle">
         <button class="menu-item" @click="editColumn(columns.find(c => c.id === openedColMenuId))">{{ t('tables.common.edit') }}</button>
@@ -194,27 +233,22 @@
   </div>
 </template>
 <script setup>
-import { ref, onMounted, computed, watch, onUnmounted } from 'vue';
+import { ref, shallowRef, onMounted, computed, watch, onUnmounted, nextTick } from 'vue';
 import { useI18n } from 'vue-i18n';
 import tablesService from '../../services/tablesService';
 import TableCell from './TableCell.vue';
+import {
+  RELATED_COLUMN_TYPES,
+  ROW_RELATION_TYPES,
+  labelsKey,
+  buildRelatedLabels,
+  cellDisplayText
+} from './tableCellDisplay';
 import { useAuthContext } from '@/composables/useAuth';
 import { usePermissions } from '@/composables/usePermissions';
 import axios from 'axios';
 import { getClientTagsTableMeta, findClientTagsTableInList } from '../../utils/clientTagsTable';
 
-// Подписываемся на централизованные события очистки и обновления данных
-onMounted(() => {
-  window.addEventListener('clear-application-data', () => {
-    // Очищаем данные при выходе из системы
-    tableData.value = [];
-    columns.value = [];
-  });
-  
-  window.addEventListener('refresh-application-data', () => {
-    fetchTable(); // Обновляем данные при входе в систему
-  });
-});
 // Импортируем компоненты Element Plus
 import { ElSelect, ElOption } from 'element-plus';
 import websocketService from '../../services/websocketService';
@@ -231,17 +265,160 @@ const rebuildStatus = ref(null);
 const props = defineProps({ tableId: Number });
 const columns = ref([]);
 const rows = ref([]);
-const cellValues = ref([]);
+const clearApplicationData = () => {
+  rows.value = [];
+  columns.value = [];
+  cellValues.value = [];
+};
+const refreshApplicationData = () => { fetchTable(); };
+// Тысячи значений: без глубокой реактивности, ячейки берут своё значение из индекса.
+const cellValues = shallowRef([]);
+const cellIndex = computed(() => {
+  const map = new Map();
+  for (const c of cellValues.value) map.set(c.row_id + ':' + c.column_id, c);
+  return map;
+});
+const colById = computed(() => new Map(columns.value.map(col => [col.id, col])));
 const tableMeta = ref(null);
+const loading = ref(false);
+// Подписи строк связанных таблиц (labelsKey → Map) и связи строк этой таблицы (rowId → relations).
+const relatedLabels = shallowRef(new Map());
+const rowRelations = shallowRef(new Map());
+
+const idFallback = (id) => t('tables.common.idFallback', { id });
+
+// Текст всех ячеек для просмотра; тяжёлый TableCell монтируется только в панели редактирования.
+const cellTexts = computed(() => {
+  const texts = new Map();
+  const index = cellIndex.value;
+  const ctx = { relatedLabels: relatedLabels.value, relations: undefined, idFallback };
+  for (const row of rows.value) {
+    ctx.relations = rowRelations.value.get(row.id);
+    for (const col of columns.value) {
+      const key = row.id + ':' + col.id;
+      texts.set(key, cellDisplayText(col, index.get(key) ?? null, ctx));
+    }
+  }
+  return texts;
+});
 
 // Фильтры
-// Удаляю selectedProduct и productOptions
-// const selectedProduct = ref('');
-// const productOptions = ref([]);
 const filteredRows = ref([]);
-const selectedRows = ref([]);
-function handleSelectionChange(val) {
-  selectedRows.value = val;
+
+// Виртуальная таблица
+const tableRef = ref(null);
+const tableWrapperRef = ref(null);
+const SELECT_KEY = '__select';
+const ACTIONS_KEY = '__actions';
+const ESTIMATED_ROW_HEIGHT = 44;
+const HEADER_HEIGHT = 44;
+const DEFAULT_COL_WIDTH = 180;
+const MIN_COL_WIDTH = 80;
+const MAX_COL_WIDTH = 800;
+
+// Ширина столбцов: перетаскивание в шапке, сохраняется в браузере для каждой таблицы.
+const colWidths = ref({});
+const widthEpoch = ref(0);
+const colWidthsStorageKey = () => `user-table-col-widths:${props.tableId}`;
+function loadColWidths() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(colWidthsStorageKey()) || '{}');
+    colWidths.value = saved && typeof saved === 'object' ? saved : {};
+  } catch {
+    colWidths.value = {};
+  }
+}
+function colWidth(colId) {
+  return colWidths.value[colId] || DEFAULT_COL_WIDTH;
+}
+let colResize = null;
+let colResizeRaf = 0;
+function startColResize(colId, event) {
+  colResize = { colId, startX: event.clientX, startWidth: colWidth(colId), x: event.clientX };
+  document.body.style.cursor = 'col-resize';
+  window.addEventListener('pointermove', onColResizeMove);
+  window.addEventListener('pointerup', endColResize);
+}
+function onColResizeMove(event) {
+  if (!colResize) return;
+  colResize.x = event.clientX;
+  if (colResizeRaf) return;
+  colResizeRaf = requestAnimationFrame(() => {
+    colResizeRaf = 0;
+    if (!colResize) return;
+    const width = Math.round(Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTH, colResize.startWidth + colResize.x - colResize.startX)));
+    colWidths.value = { ...colWidths.value, [colResize.colId]: width };
+  });
+}
+function endColResize() {
+  window.removeEventListener('pointermove', onColResizeMove);
+  window.removeEventListener('pointerup', endColResize);
+  document.body.style.cursor = '';
+  if (!colResize) return;
+  colResize = null;
+  try {
+    localStorage.setItem(colWidthsStorageKey(), JSON.stringify(colWidths.value));
+  } catch {}
+  // Перенос текста изменился — строки нужно перемерить.
+  widthEpoch.value += 1;
+}
+watch(() => props.tableId, loadColWidths, { immediate: true });
+
+const v2Columns = computed(() => [
+  { key: SELECT_KEY, width: 48, fixed: 'left', align: 'center' },
+  ...columns.value.map(col => ({
+    key: `col_${col.id}`,
+    colId: col.id,
+    colType: col.type,
+    title: col.name,
+    width: colWidth(col.id)
+  })),
+  { key: ACTIONS_KEY, width: 48, fixed: 'right', align: 'center' }
+]);
+
+// el-table-v2 меряет высоту строки только при монтировании: при смене содержимого
+// строка получает новый ключ и перемонтируется. Неизменённые строки ключ сохраняют.
+const rowKeys = shallowRef(new Map());
+let rowSignatures = new Map();
+watch([cellTexts, widthEpoch], () => {
+  const texts = cellTexts.value;
+  const nextSignatures = new Map();
+  const nextKeys = new Map();
+  for (const row of rows.value) {
+    let sig = String(widthEpoch.value);
+    for (const col of columns.value) {
+      sig += '\u0001' + col.id + '\u0002' + texts.get(row.id + ':' + col.id);
+    }
+    const prev = rowSignatures.get(row.id);
+    const ver = !prev ? 0 : (prev.sig === sig ? prev.ver : prev.ver + 1);
+    nextSignatures.set(row.id, { sig, ver });
+    nextKeys.set(row.id, `${row.id}:${ver}`);
+  }
+  rowSignatures = nextSignatures;
+  rowKeys.value = nextKeys;
+}, { immediate: true });
+
+const v2Data = computed(() =>
+  filteredRows.value.map(row => ({ id: row.id, _k: rowKeys.value.get(row.id) || String(row.id) }))
+);
+
+// Выделение строк
+const selectedRowIds = ref([]);
+const selectedSet = computed(() => new Set(selectedRowIds.value));
+const selectedRows = computed(() => rows.value.filter(row => selectedSet.value.has(row.id)));
+const allRowsSelected = computed(() =>
+  filteredRows.value.length > 0 && filteredRows.value.every(row => selectedSet.value.has(row.id))
+);
+const someRowsSelected = computed(() => selectedRowIds.value.length > 0 && !allRowsSelected.value);
+function toggleRowSelected(rowId, checked) {
+  if (checked) {
+    if (!selectedSet.value.has(rowId)) selectedRowIds.value = [...selectedRowIds.value, rowId];
+  } else {
+    selectedRowIds.value = selectedRowIds.value.filter(id => id !== rowId);
+  }
+}
+function toggleSelectAll(checked) {
+  selectedRowIds.value = checked ? filteredRows.value.map(row => row.id) : [];
 }
 async function deleteSelectedRows() {
   if (!selectedRows.value.length) return;
@@ -249,9 +426,93 @@ async function deleteSelectedRows() {
   for (const row of selectedRows.value) {
     await tablesService.deleteRow(row.id);
   }
-  selectedRows.value = [];
+  selectedRowIds.value = [];
   await fetchTable();
 }
+
+// Панель редактирования ячейки: живёт вне виртуальной таблицы и не уходит за край экрана.
+const editingCell = ref(null);
+const editorPanelRef = ref(null);
+const editorStyle = ref({});
+const editingColumn = computed(() => (editingCell.value ? colById.value.get(editingCell.value.colId) : null));
+const EDITOR_MIN_WIDTH = 320;
+let editorAnchorRect = null;
+let editorRaf = 0;
+let editorResizeObserver = null;
+
+function isEditingCell(rowId, colId) {
+  return editingCell.value?.rowId === rowId && editingCell.value?.colId === colId;
+}
+function openCellEditor(rowId, colId) {
+  if (!canEditData.value) return;
+  const col = colById.value.get(colId);
+  if (!col || col.type === 'lookup') return;
+  if (isEditingCell(rowId, colId)) return;
+  closeMenus();
+  editorAnchorRect = null;
+  // Не visibility:hidden — скрытое поле не получит фокус при монтировании.
+  editorStyle.value = { opacity: 0, left: '0px', top: '0px' };
+  editingCell.value = { rowId, colId };
+}
+function closeCellEditor() {
+  editingCell.value = null;
+}
+function onEditorUpdate(value) {
+  if (!editingCell.value) return;
+  saveCellValue(editingCell.value.rowId, editingCell.value.colId, value);
+}
+function positionEditor() {
+  editorRaf = 0;
+  const panel = editorPanelRef.value;
+  const target = editingCell.value;
+  if (!panel || !target) return;
+  const anchor = tableWrapperRef.value?.querySelector(`[data-cell="${target.rowId}:${target.colId}"]`);
+  if (anchor) editorAnchorRect = anchor.getBoundingClientRect();
+  if (!editorAnchorRect) return;
+  const pad = 8;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const width = Math.min(Math.max(editorAnchorRect.width, EDITOR_MIN_WIDTH), vw - pad * 2);
+  const height = panel.offsetHeight;
+  // Границы — видимая часть тела таблицы; если панель туда не влезает — весь экран.
+  let minLeft = pad;
+  let maxRight = vw - pad;
+  let minTop = pad;
+  let maxBottom = vh - pad;
+  const wrap = tableWrapperRef.value?.getBoundingClientRect();
+  if (wrap) {
+    const bodyTop = Math.max(minTop, wrap.top + HEADER_HEIGHT);
+    const bodyBottom = Math.min(maxBottom, wrap.bottom);
+    if (bodyBottom - bodyTop >= height) {
+      minTop = bodyTop;
+      maxBottom = bodyBottom;
+    }
+    const bodyLeft = Math.max(minLeft, wrap.left);
+    const bodyRight = Math.min(maxRight, wrap.right);
+    if (bodyRight - bodyLeft >= width) {
+      minLeft = bodyLeft;
+      maxRight = bodyRight;
+    }
+  }
+  const left = Math.min(Math.max(minLeft, editorAnchorRect.left), maxRight - width);
+  const top = Math.min(Math.max(minTop, editorAnchorRect.top), Math.max(minTop, maxBottom - height));
+  editorStyle.value = { left: `${left}px`, top: `${top}px`, width: `${width}px` };
+}
+function scheduleEditorPosition() {
+  if (editingCell.value && !editorRaf) editorRaf = requestAnimationFrame(positionEditor);
+}
+watch(editingCell, async (target) => {
+  editorResizeObserver?.disconnect();
+  editorResizeObserver = null;
+  if (!target) return;
+  await nextTick();
+  const panel = editorPanelRef.value;
+  if (panel && typeof ResizeObserver !== 'undefined') {
+    editorResizeObserver = new ResizeObserver(scheduleEditorPosition);
+    editorResizeObserver.observe(panel);
+  }
+  positionEditor();
+});
 
 // Для модалки добавления столбца
 const showAddColModal = ref(false);
@@ -423,7 +684,7 @@ async function fetchFilteredRows() {
     for (const def of relationFilterDefs.value) {
       const filterVal = relationFilters.value[def.filterKey];
       if (!filterVal || (Array.isArray(filterVal) && !filterVal.length)) continue;
-      const cell = cellValues.value.find(c => c.row_id === row.id && c.column_id === def.col.id);
+      const cell = cellIndex.value.get(row.id + ':' + def.col.id);
       const filterArr = Array.isArray(filterVal) ? filterVal : [filterVal];
       if (def.valueKind === 'text') {
         const raw = cell ? String(cell.value ?? '').trim() : '';
@@ -444,93 +705,101 @@ async function fetchFilteredRows() {
   });
 }
 
-// Основная загрузка таблицы
-async function fetchTable() {
-  const startTime = Date.now();
-      // console.log(`[UserTableView] 🚀 Начало загрузки таблицы ${props.tableId} в ${startTime}`);
-  
+// Основная загрузка таблицы; silent — фоновое обновление без индикатора загрузки.
+// Вызывается и как .then(fetchTable) — аргументом тогда приходит ответ API.
+async function fetchTable(options) {
+  const silent = options?.silent === true;
+  if (!silent) loading.value = true;
+  try {
+    await loadTable();
+  } finally {
+    if (!silent) loading.value = false;
+  }
+}
+
+async function getRelatedTable(tableId) {
+  const cached = cacheService.getTableData(tableId);
+  if (cached) return cached;
+  try {
+    const data = await tablesService.getTable(tableId);
+    cacheService.setTableData(tableId, 'default', data);
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchRelatedLabels(cols) {
+  const targets = new Map();
+  for (const col of cols) {
+    if (!RELATED_COLUMN_TYPES.has(col.type) || !col.options?.relatedTableId) continue;
+    const { relatedTableId, relatedColumnId } = col.options;
+    targets.set(labelsKey(relatedTableId, relatedColumnId), { tableId: relatedTableId, columnId: relatedColumnId });
+  }
+  const tableIds = [...new Set([...targets.values()].map(target => String(target.tableId)))];
+  const tables = new Map(await Promise.all(tableIds.map(async id => [id, await getRelatedTable(id)])));
+  const labels = new Map();
+  for (const [key, { tableId, columnId }] of targets) {
+    labels.set(key, buildRelatedLabels(tables.get(String(tableId)), columnId, idFallback));
+  }
+  return labels;
+}
+
+async function fetchRowRelationsFor(rowId, relationCols) {
+  let relations = [];
+  try {
+    const res = await fetch(`/api/tables/${props.tableId}/row/${rowId}/relations`);
+    if (res.ok) relations = await res.json();
+  } catch {}
+  if (!Array.isArray(relations)) relations = [];
+  // Кэш читает TableCell в панели редактирования.
+  for (const col of relationCols) cacheService.setRelationsData(rowId, col.id, relations);
+  return relations;
+}
+
+async function fetchRowRelations(cols, rowList) {
+  const relationCols = cols.filter(col => ROW_RELATION_TYPES.has(col.type));
+  const result = new Map();
+  if (!relationCols.length) return result;
+  await Promise.all(rowList.map(async (row) => {
+    result.set(row.id, await fetchRowRelationsFor(row.id, relationCols));
+  }));
+  return result;
+}
+
+async function refreshRowRelations(rowId) {
+  const relationCols = columns.value.filter(col => ROW_RELATION_TYPES.has(col.type));
+  if (!relationCols.length) return;
+  const relations = await fetchRowRelationsFor(rowId, relationCols);
+  const next = new Map(rowRelations.value);
+  next.set(rowId, relations);
+  rowRelations.value = next;
+}
+
+let loadSeq = 0;
+async function loadTable() {
+  const seq = ++loadSeq;
   const data = await tablesService.getTable(props.tableId);
+  const [labels, relations] = await Promise.all([
+    fetchRelatedLabels(data.columns),
+    fetchRowRelations(data.columns, data.rows)
+  ]);
+  if (seq !== loadSeq) return;
   columns.value = data.columns;
   rows.value = data.rows;
   cellValues.value = data.cellValues;
+  relatedLabels.value = labels;
+  rowRelations.value = relations;
   tableMeta.value = { name: data.name, description: data.description };
-  
-      // console.log(`[UserTableView] 📊 Загружено ${rows.value.length} строк, ${columns.value.length} столбцов`);
-  
-  // Предварительно загружаем все relations для всех строк параллельно
-  const relationColumns = columns.value.filter(col => col.type === 'multiselect-relation');
-  if (relationColumns.length > 0) {
-    // console.log(`[UserTableView] 🔄 Предварительно загружаем relations для ${relationColumns.length} столбцов`);
-    
-    const relationPromises = [];
-    for (const row of rows.value) {
-      for (const col of relationColumns) {
-        const promise = fetch(`/api/tables/${col.table_id}/row/${row.id}/relations`)
-          .then(res => res.json())
-          .then(relations => {
-            // Сохраняем в кэш
-            cacheService.setRelationsData(row.id, col.id, relations);
-            return { rowId: row.id, colId: col.id, relations };
-          })
-          .catch(error => {
-            // console.error(`[UserTableView] Ошибка загрузки relations для row:${row.id} col:${col.id}:`, error);
-            return { rowId: row.id, colId: col.id, relations: [] };
-          });
-        relationPromises.push(promise);
-      }
-    }
-    
-    // Ждем загрузки всех relations
-    const results = await Promise.all(relationPromises);
-    // console.log(`[UserTableView] ✅ Предварительно загружено ${results.length} relations`);
+  const target = editingCell.value;
+  if (target && (!colById.value.has(target.colId) || !data.rows.some(row => row.id === target.rowId))) {
+    closeCellEditor();
   }
-  
-  // Предварительно загружаем данные связанных таблиц для опций
-  const relatedTableIds = new Set();
-  for (const col of relationColumns) {
-    if (col.options && col.options.relatedTableId) {
-      relatedTableIds.add(col.options.relatedTableId);
-    }
-  }
-  
-  if (relatedTableIds.size > 0) {
-    // console.log(`[UserTableView] 🔄 Предварительно загружаем данные ${relatedTableIds.size} связанных таблиц для опций`);
-    
-    const tablePromises = Array.from(relatedTableIds).map(tableId => 
-      fetch(`/api/tables/${tableId}`)
-        .then(res => res.json())
-        .then(tableData => {
-          // Сохраняем в кэш с разными ключами для разных столбцов
-          cacheService.setTableData(tableId, 'default', tableData);
-          return { tableId, tableData };
-        })
-        .catch(error => {
-          // console.error(`[UserTableView] Ошибка загрузки таблицы ${tableId}:`, error);
-          return { tableId, tableData: null };
-        })
-    );
-    
-    const tableResults = await Promise.all(tablePromises);
-    // console.log(`[UserTableView] ✅ Предварительно загружено ${tableResults.length} связанных таблиц`);
-  }
-  
-  // Выполняем обновление фильтров и фильтрацию строк параллельно
+
   await Promise.all([
     updateRelationFilterDefs(),
     fetchFilteredRows()
   ]);
-  
-  // Выводим статистику кэша для отладки
-  const cacheStats = cacheService.getStats();
-      // console.log('[UserTableView] Статистика кэша после загрузки таблицы:', {
-    //   tableCacheSize: cacheStats.tableCacheSize,
-    //   relationsCacheSize: cacheStats.relationsCacheSize,
-    //   tableCacheKeys: cacheStats.tableCacheKeys,
-    //   relationsCacheKeys: cacheStats.relationsCacheKeys.slice(0, 5) // Показываем только первые 5 ключей
-    // });
-  
-  const endTime = Date.now();
-  // console.log(`[UserTableView] ✅ Завершена загрузка таблицы ${props.tableId} за ${endTime - startTime}ms`);
 }
 
 async function updateRelationFilterDefs() {
@@ -576,7 +845,7 @@ async function updateRelationFilterDefs() {
       // Собираем все уникальные id из этого столбца по всем строкам
       const idsSet = new Set();
       for (const row of rows.value) {
-        const cell = cellValues.value.find(c => c.row_id === row.id && c.column_id === col.id);
+        const cell = cellIndex.value.get(row.id + ':' + col.id);
         const arr = parseIfArray(cell ? cell.value : []);
         arr.forEach(val => idsSet.add(val));
       }
@@ -605,7 +874,7 @@ async function updateRelationFilterDefs() {
     const values = new Set();
     let hasEmpty = false;
     for (const row of rows.value) {
-      const cell = cellValues.value.find(c => c.row_id === row.id && c.column_id === col.id);
+      const cell = cellIndex.value.get(row.id + ':' + col.id);
       const raw = cell ? String(cell.value ?? '').trim() : '';
       if (!raw) hasEmpty = true;
       else values.add(raw);
@@ -634,115 +903,68 @@ function resetFilters() {
   fetchFilteredRows();
 }
 
-watch([relationFilters], fetchFilteredRows, { deep: true });
+watch([relationFilters], () => {
+  tableRef.value?.scrollToTop(0);
+  fetchFilteredRows();
+}, { deep: true });
+
+let silentReloadTimer = null;
+function scheduleSilentReload() {
+  if (silentReloadTimer) clearTimeout(silentReloadTimer);
+  silentReloadTimer = setTimeout(() => {
+    silentReloadTimer = null;
+    cacheService.clearTableCache(props.tableId);
+    fetchTable({ silent: true });
+  }, 300);
+}
 
 onMounted(() => {
+  window.addEventListener('clear-application-data', clearApplicationData);
+  window.addEventListener('refresh-application-data', refreshApplicationData);
   fetchTable();
+  window.addEventListener('resize', scheduleEditorPosition);
+  window.addEventListener('scroll', scheduleEditorPosition, true);
   // Подписка на WebSocket обновления таблицы
-  unsubscribeFromTableUpdate = websocketService.onTableUpdate(props.tableId, () => {
-    // console.log('[UserTableView] Получено событие table-updated, перезагружаем данные');
-    // Очищаем кэш текущей таблицы
-    cacheService.clearTableCache(props.tableId);
-    fetchTable();
-  });
+  unsubscribeFromTableUpdate = websocketService.onTableUpdate(props.tableId, scheduleSilentReload);
   
-  // Подписка на WebSocket обновления тегов
+  // Подписка на WebSocket обновления тегов: названия и связи могли измениться.
   const { onTagsUpdate } = useTagsWebSocket();
-  // console.log('[UserTableView] Подписываемся на обновления тегов для таблицы:', props.tableId);
-      // console.log('[UserTableView] onTagsUpdate функция:', typeof onTagsUpdate);
-  unsubscribeFromTagsUpdate = onTagsUpdate(async (data) => {
-          // console.log('[UserTableView] 🔔 ПОЛУЧЕНО СОБЫТИЕ TAGS-UPDATED!');
-          // console.log('[UserTableView] Получено событие tags-updated, обновляем данные для таблицы:', props.tableId, data);
-    
-    // Если есть информация о конкретной строке, обновляем только её
-    if (data && data.rowId) {
-              // console.log('[UserTableView] Точечное обновление для строки:', data.rowId);
-      try {
-        // Очищаем кэш relations только для конкретной строки
-        const tagColumns = columns.value.filter(col => 
-          col.type === 'multirelation' && 
-          col.options?.relatedTableId
-        );
-        
-        for (const col of tagColumns) {
-          cacheService.clearRelationsData(data.rowId, col.id);
-        }
-        
-                  // console.log('[UserTableView] Кэш relations очищен для строки, обновляем данные строки:', data.rowId);
-        
-        // Обновляем только данные конкретной строки
-        await updateRowData(data.rowId);
-                  // console.log('[UserTableView] Данные строки обновлены:', data.rowId);
-      } catch (error) {
-                  // console.error('[UserTableView] Ошибка при точечном обновлении:', error);
-        // Fallback: полная перезагрузка при ошибке
-        await fetchTable();
-      }
-    } else {
-      // Если нет информации о строке, используем старую логику
-              // console.log('[UserTableView] Общее обновление тегов');
-      try {
-        // Очищаем кэш relations для всех строк этой таблицы
-        const tableRows = rows.value || [];
-        for (const row of tableRows) {
-          // Находим колонки с мульти-связями (теги)
-          const tagColumns = columns.value.filter(col => 
-            col.type === 'multirelation' && 
-            col.options?.relatedTableId
-          );
-          
-          for (const col of tagColumns) {
-            cacheService.clearRelationsData(row.id, col.id);
-          }
-        }
-        
-                  // console.log('[UserTableView] Кэш relations очищен, перезагружаем данные таблицы:', props.tableId);
-        await fetchTable();
-                  // console.log('[UserTableView] Данные таблицы перезагружены:', props.tableId);
-      } catch (error) {
-                  // console.error('[UserTableView] Ошибка при обновлении после tags-updated:', error);
-        // Fallback: полная перезагрузка при ошибке
-        cacheService.clearTableCache(props.tableId);
-        await fetchTable();
-      }
+  unsubscribeFromTagsUpdate = onTagsUpdate(() => {
+    for (const col of columns.value) {
+      if (col.options?.relatedTableId) cacheService.clearTableCache(col.options.relatedTableId);
     }
+    scheduleSilentReload();
   });
 });
 
 onUnmounted(() => {
+  window.removeEventListener('clear-application-data', clearApplicationData);
+  window.removeEventListener('refresh-application-data', refreshApplicationData);
   if (unsubscribeFromTableUpdate) {
     unsubscribeFromTableUpdate();
   }
   if (unsubscribeFromTagsUpdate) {
     unsubscribeFromTagsUpdate();
   }
+  if (silentReloadTimer) clearTimeout(silentReloadTimer);
+  window.removeEventListener('resize', scheduleEditorPosition);
+  window.removeEventListener('scroll', scheduleEditorPosition, true);
+  if (editorRaf) cancelAnimationFrame(editorRaf);
+  editorResizeObserver?.disconnect();
+  endColResize();
 });
 
-// Для редактирования ячеек
-const editing = ref({ rowId: null, colId: null });
-const editValue = ref('');
-function isEditing(row, col) {
-  return editing.value.rowId === row.id && editing.value.colId === col.id;
-}
-function startEdit(row, col) {
-  editing.value = { rowId: row.id, colId: col.id };
-  editValue.value = getCellValue(row, col) || '';
-}
-function saveEdit(row, col) {
-  tablesService.saveCell({ row_id: row.id, column_id: col.id, value: editValue.value }).then(fetchTable);
-  editing.value = { rowId: null, colId: null };
-}
-function cancelEdit() {
-  editing.value = { rowId: null, colId: null };
-}
-function getCellValue(row, col) {
-  const cell = cellValues.value.find(c => c.row_id === row.id && c.column_id === col.id);
-  return cell ? cell.value : '';
-}
-
+// Сохранение ячейки: локальное обновление без полной перезагрузки,
+// изменения других пользователей приходят через table-updated.
 async function saveCellValue(rowId, colId, value) {
   await tablesService.saveCell({ row_id: rowId, column_id: colId, value });
-  await fetchTable();
+  const next = cellValues.value.slice();
+  const index = next.findIndex(c => c.row_id === rowId && c.column_id === colId);
+  if (index >= 0) next[index] = { ...next[index], value };
+  else next.push({ row_id: rowId, column_id: colId, value });
+  cellValues.value = next;
+  const col = colById.value.get(colId);
+  if (col && ROW_RELATION_TYPES.has(col.type)) await refreshRowRelations(rowId);
 }
 
 // Для редактирования названия столбца
@@ -776,8 +998,11 @@ function openColMenu(col, event) {
   showAddMenu.value = false;
   setMenuPosition(event, colMenuStyle, { minWidth: 160, minHeight: 80 });
 }
-function openRowMenu(row, event) {
-  openedRowMenuId.value = row.id;
+const openedRow = computed(() =>
+  openedRowMenuId.value == null ? null : rows.value.find(r => r.id === openedRowMenuId.value) || null
+);
+function openRowMenu(rowId, event) {
+  openedRowMenuId.value = rowId;
   openedColMenuId.value = null;
   showAddMenu.value = false;
   setMenuPosition(event, rowMenuStyle, { minWidth: 200, minHeight: 160 });
@@ -877,55 +1102,6 @@ async function rebuildIndex() {
     rebuilding.value = false;
   }
 }
-
-// Функция для точечного обновления данных конкретной строки
-async function updateRowData(rowId) {
-  const startTime = Date.now();
-      // console.log(`[UserTableView] 🔄 Начало обновления данных строки ${rowId}`);
-  
-  try {
-    // Находим строку в текущих данных
-    const rowIndex = rows.value.findIndex(row => row.id === rowId);
-    if (rowIndex === -1) {
-      // console.log(`[UserTableView] Строка ${rowId} не найдена в текущих данных`);
-      return;
-    }
-    
-    // Загружаем relations только для этой строки
-    const tagColumns = columns.value.filter(col => 
-      col.type === 'multirelation' && 
-      col.options?.relatedTableId
-    );
-    
-    if (tagColumns.length > 0) {
-      // console.log(`[UserTableView] 🔄 Загружаем relations для строки ${rowId} (${tagColumns.length} столбцов)`);
-      
-      const relationPromises = tagColumns.map(col => 
-        fetch(`/api/tables/${col.table_id}/row/${rowId}/relations`)
-          .then(res => res.json())
-          .then(relations => {
-            // Сохраняем в кэш
-            cacheService.setRelationsData(rowId, col.id, relations);
-            return { rowId, colId: col.id, relations };
-          })
-          .catch(error => {
-            // console.error(`[UserTableView] Ошибка загрузки relations для row:${rowId} col:${col.id}:`, error);
-            return { rowId, colId: col.id, relations: [] };
-          })
-      );
-      
-      await Promise.all(relationPromises);
-      // console.log(`[UserTableView] ✅ Relations для строки ${rowId} обновлены`);
-    }
-    
-    const endTime = Date.now();
-    // console.log(`[UserTableView] ✅ Завершено обновление строки ${rowId} за ${endTime - startTime}ms`);
-  } catch (error) {
-          // console.error(`[UserTableView] ❌ Ошибка при обновлении строки ${rowId}:`, error);
-    throw error;
-  }
-}
-
 </script>
 
 <style scoped>
@@ -985,18 +1161,141 @@ async function updateRowData(rowId) {
   margin: 0 auto;
   max-width: 100%;
   width: 100%;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
+  /* el-auto-resizer берёт размер от контейнера */
+  height: max(360px, calc(100vh - 280px));
+  border: 1px solid var(--theme-border, #e5e7eb);
+  border-radius: var(--radius-md, 4px);
   box-sizing: border-box;
 }
 
-.el-table__cell, .el-table th, .el-table td {
-  height: auto !important;
-  min-height: 36px;
-  white-space: normal !important;
-  word-break: break-word !important;
-  min-width: 80px;
-  max-width: 600px;
+.notion-table-wrapper :deep(.el-table-v2__header-cell) {
+  background: #f3f4f6;
+  font-weight: 600;
+  position: relative;
+  border-right: 1px solid var(--theme-border, #e5e7eb);
+}
+
+.notion-table-wrapper :deep(.el-table-v2__row-cell) {
+  border-right: 1px solid var(--theme-border, #e5e7eb);
+  align-items: flex-start;
+}
+
+.v2-header-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+.v2-header-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.v2-header-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.v2-header-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 2px 4px;
+  color: var(--theme-text-muted);
+}
+
+.v2-header-btn:hover {
+  color: var(--color-primary);
+}
+
+.col-resize-handle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 1;
+  touch-action: none;
+}
+
+.col-resize-handle:hover {
+  background: var(--color-primary);
+  opacity: 0.35;
+}
+
+.v2-select {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  cursor: pointer;
+}
+
+.v2-cell {
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  box-sizing: border-box;
+}
+
+.v2-cell.is-editable {
+  cursor: pointer;
+}
+
+.v2-cell.is-editable:hover {
+  background: #f3f4f6;
+}
+
+.v2-cell.is-editing {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
+.v2-cell-plus {
+  color: #b6c6e6;
+}
+
+.v2-cell.is-editable:hover .v2-cell-plus {
+  color: var(--color-primary);
+}
+
+.v2-cell-empty {
+  color: #bbb;
+}
+
+.v2-empty {
+  padding: var(--spacing-lg);
+  text-align: center;
+  color: var(--theme-text-muted);
+}
+
+.cell-editor-panel {
+  position: fixed;
+  z-index: 3000;
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  background: var(--theme-surface, #fff);
+  border: 2px solid var(--color-primary);
+  border-radius: var(--radius-md, 4px);
+  box-shadow: var(--shadow-md, 0 4px 16px rgba(0, 0, 0, 0.12));
+}
+
+.cell-editor-title {
+  font-size: var(--font-size-sm, 0.85rem);
+  font-weight: 600;
+  color: var(--theme-text-muted);
+  margin-bottom: 6px;
 }
 
 .notion-input {
@@ -1146,11 +1445,9 @@ async function updateRowData(rowId) {
 
 .notion-table td:empty::after {
   content: '—';
-  color: #b0b0b0;
-  font-style: italic;
-}
+  color: #b0b0b0;}
 
-.add-col-header .add-col-btn {
+.add-col-btn {
   background: none;
   border: none;
   padding: 0;
@@ -1161,11 +1458,11 @@ async function updateRowData(rowId) {
   cursor: pointer;
   transition: background 0.18s;
 }
-.add-col-header .add-col-btn:hover svg circle {
+.add-col-btn:hover svg circle {
   fill: #e5e7eb;
   stroke: var(--color-primary);
 }
-.add-col-header .add-col-btn:active svg circle {
+.add-col-btn:active svg circle {
   fill: #dbeafe;
 }
 

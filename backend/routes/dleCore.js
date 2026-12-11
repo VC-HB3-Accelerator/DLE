@@ -16,9 +16,9 @@ const { ethers } = require('ethers');
 const { DLE_GET_DLE_INFO, DLE_GET_CURRENT_CHAIN_ID } = require('../constants/dleReadAbi');
 const {
   fetchGovernanceParams,
-  ReaderNotFoundError,
 } = require('../services/dleReaderResolveService');
 const { resolveDleProvider } = require('../services/dleNetworkResolveService');
+const { errorStatus, publicErrorMessage } = require('../utils/publicError');
 
 // Чтение данных DLE из блокчейна
 router.post('/read-dle-info', async (req, res) => {
@@ -42,7 +42,7 @@ router.post('/read-dle-info', async (req, res) => {
     } catch (e) {
       return res.status(500).json({
         success: false,
-        error: e.message || 'Не удалось найти сеть, где по адресу есть контракт',
+        error: 'Не удалось найти сеть, где по адресу есть контракт',
         code: e.code,
       });
     }
@@ -193,7 +193,7 @@ router.post('/read-dle-info', async (req, res) => {
     console.error('[DLE Core] Ошибка при чтении данных DLE из блокчейна:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при чтении данных из блокчейна: ' + error.message
+      error: 'Ошибка при чтении данных из блокчейна'
     });
   }
 });
@@ -220,7 +220,7 @@ router.post('/get-governance-params', async (req, res) => {
     } catch (e) {
       return res.status(500).json({
         success: false,
-        error: e.message || 'Не удалось найти сеть, где по адресу есть контракт',
+        error: 'Не удалось найти сеть, где по адресу есть контракт',
         code: e.code,
       });
     }
@@ -247,10 +247,10 @@ router.post('/get-governance-params', async (req, res) => {
 
   } catch (error) {
     console.error('[DLE Core] Ошибка при получении параметров управления:', error);
-    const status = error instanceof ReaderNotFoundError ? 404 : 500;
+    const status = errorStatus(error);
     res.status(status).json({
       success: false,
-      error: 'Ошибка при получении параметров управления: ' + error.message,
+      error: publicErrorMessage(error, 'Ошибка при получении параметров управления', status),
       code: error.code || undefined,
     });
   }
@@ -294,7 +294,7 @@ router.post('/is-active', async (req, res) => {
     console.error('[DLE Core] Ошибка при проверке активности DLE:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при проверке активности DLE: ' + error.message
+      error: 'Ошибка при проверке активности DLE'
     });
   }
 });
@@ -356,7 +356,7 @@ router.post('/deactivate-dle', async (req, res) => {
     console.error('[DLE Core] Ошибка при проверке возможности деактивации DLE:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при проверке возможности деактивации DLE: ' + error.message
+      error: 'Ошибка при проверке возможности деактивации DLE'
     });
   }
 });

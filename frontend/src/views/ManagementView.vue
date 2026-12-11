@@ -36,7 +36,7 @@
 
         <div v-else-if="deployedDles.length === 0" class="dle-card dle-card--placeholder no-dles">
           <p>{{ t('smartcontracts.management.noDeployedDles') }}</p>
-          <i18n-t keypath="smartcontracts.management.createDleHint" tag="p">
+          <i18n-t v-if="isEditor" keypath="smartcontracts.management.createDleHint" tag="p">
             <template #link>
               <a href="/settings/dle-v2-deploy" class="link">{{ t('smartcontracts.management.deployDleLink') }}</a>
             </template>
@@ -103,7 +103,7 @@
                 </div>
               </div>
             </section>
-            <!-- Паспорт из индекса /dle-v2 сразу; RPC read-dle-info — фон с chainId; insights без veil -->
+            <!-- Паспорт из /dle-v2 сразу; кворум/supply/казна — фон в DleHubInsights, без veil на всю карточку -->
             <DleHubInsights
               :dle-address="dle.dleAddress"
               :networks="dle.insightNetworks || []"
@@ -143,8 +143,11 @@ import AdminHubCards from '../components/admin/AdminHubCards.vue';
 import DleHubInsights from '../components/admin/DleHubInsights.vue';
 import api from '@/api/axios';
 import UiGlyph from '../components/UiGlyph.vue';
+import { usePermissions } from '@/composables/usePermissions';
+import { normalizePublicDle } from '@/utils/publicDle';
 
 const { t } = useI18n();
+const { isEditor } = usePermissions();
 
 /** ISO 3166-1 numeric: РФ — ОКВЭД, остальные юрисдикции — ISIC (поле контракта одно). */
 const RF_ISO_NUMERIC = 643;
@@ -197,36 +200,18 @@ const router = useRouter();
 // Состояние для DLE
 const deployedDles = ref([]);
 const isLoadingDles = ref(true);
-/** Сброс при уходе — фоновый read-dle-info не пишет в размонтированный view */
+/** Сброс при уходе со страницы — ответ /dle-v2 не пишет в размонтированный view */
 let loadGeneration = 0;
 
 function resolveDleAddress(dle) {
   return (
     dle?.dleAddress ||
     (Array.isArray(dle?.deployedNetworks) && dle.deployedNetworks[0]?.address) ||
-    (Array.isArray(dle?.networks) && dle.networks[0]?.address) ||
     null
   );
 }
 
-/** chainId из индекса деплоя — без него read-dle-info сканирует все RPC-сети */
-function resolveDleChainId(dle) {
-  const primary = Number(dle?.currentChainId ?? dle?.chainId);
-  if (Number.isFinite(primary) && primary > 0) return primary;
-  const fromNet = dle?.deployedNetworks?.[0] || dle?.networks?.[0] || dle?.insightNetworks?.[0];
-  const cid = Number(fromNet?.chainId);
-  return Number.isFinite(cid) && cid > 0 ? cid : null;
-}
 
-function replaceDeployedDle(enriched) {
-  const address = enriched?.dleAddress;
-  if (!address) return;
-  const index = deployedDles.value.findIndex((d) => d.dleAddress === address);
-  if (index < 0) return;
-  const next = deployedDles.value.slice();
-  next[index] = enriched;
-  deployedDles.value = next;
-}
 
 // Функции для открытия страниц управления
 const openProposals = () => {
@@ -273,56 +258,10 @@ const openSettings = () => {
 };
 
 /**
- * В DLE GET /dle-v2 — лёгкий индекс деплоя (имя/локация уже есть).
- * Карточки сразу; RPC read-dle-info с chainId — в фоне (без блокировки UI/auth).
+ * Карточки хаба — только публичный GET /dle-v2 (уже blockchain-проекция + chainId).
+ * Дубль POST /blockchain/read-dle-info убран: auth/router не затрагиваем.
+ * Сводка по сетям — отдельно в DleHubInsights.
  */
-async function enrichDleFromBlockchain(dle) {
-  const dleAddress = resolveDleAddress(dle);
-  if (!dleAddress) return null;
-
-  const chainId = resolveDleChainId(dle);
-  const payload = { dleAddress };
-  if (chainId != null) payload.chainId = chainId;
-
-  try {
-    const blockchainResponse = await api.post('/blockchain/read-dle-info', payload);
-    if (!blockchainResponse.data.success) {
-      return withInsightNetworks({ ...dle, dleAddress });
-    }
-
-    const blockchainData = blockchainResponse.data.data;
-    return withInsightNetworks({
-      ...dle,
-      dleAddress,
-      name: blockchainData.name || dle.name,
-      symbol: blockchainData.symbol || dle.symbol,
-      location: blockchainData.location || dle.location,
-      coordinates: blockchainData.coordinates || dle.coordinates,
-      jurisdiction: blockchainData.jurisdiction || dle.jurisdiction,
-      okvedCodes: blockchainData.okvedCodes || dle.okvedCodes,
-      kpp: blockchainData.kpp || dle.kpp,
-      totalSupply: blockchainData.totalSupply,
-      partnerBalances: blockchainData.partnerBalances || [],
-      logoURI: blockchainData.logoURI || dle.logoURI || '',
-      participantCount: blockchainData.participantCount || 0,
-      quorumPercentage: blockchainData.quorumPercentage ?? dle.quorumPercentage,
-      creationTimestamp: blockchainData.creationTimestamp || dle.creationTimestamp,
-    });
-  } catch (error) {
-    return withInsightNetworks({ ...dle, dleAddress });
-  }
-}
-
-async function enrichDeployedDlesInBackground(dles, generation) {
-  await Promise.all(
-    dles.map(async (dle) => {
-      const enriched = await enrichDleFromBlockchain(dle);
-      if (generation !== loadGeneration || !enriched) return;
-      replaceDeployedDle(enriched);
-    })
-  );
-}
-
 async function loadDeployedDles() {
   const generation = ++loadGeneration;
   isLoadingDles.value = true;
@@ -332,16 +271,14 @@ async function loadDeployedDles() {
     if (generation !== loadGeneration) return;
 
     if (response.data.success) {
-      const cards = (response.data.data || [])
+      deployedDles.value = (response.data.data || [])
+        .map(normalizePublicDle)
         .map((dle) => {
           const dleAddress = resolveDleAddress(dle);
           if (!dleAddress) return null;
           return withInsightNetworks({ ...dle, dleAddress });
         })
         .filter(Boolean);
-
-      deployedDles.value = cards;
-      void enrichDeployedDlesInBackground(cards, generation);
     } else {
       console.error('[ManagementView] Ошибка при загрузке DLE:', response.data.message);
       deployedDles.value = [];

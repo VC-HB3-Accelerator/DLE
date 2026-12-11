@@ -34,7 +34,9 @@ class EmailBot {
     this.isInitialized = false;
     this.status = 'inactive';
     this.reconnectAttempts = 0;
-    this.maxReconnectAttempts = 3;
+    this.maxReconnectDelay = 5 * 60 * 1000;
+    this.reconnectTimer = null;
+    this.stopping = false;
     this.periodicCheckInterval = null;
     this.ignoredFromEmails = new Set();
   }
@@ -44,6 +46,7 @@ class EmailBot {
    */
   async initialize() {
     try {
+      this.stopping = false;
       logger.info('[EmailBot] 🚀 Инициализация Email Bot...');
       
       // Загружаем настройки из БД
@@ -224,35 +227,41 @@ class EmailBot {
    * Настройка обработчиков IMAP событий
    */
   setupImapHandlers() {
-    this.imap.once('ready', () => {
+    const connection = this.imap;
+    const reconnectAfterDisconnect = (event, error = new Error(`IMAP ${event}`)) => {
+      if (this.imap !== connection) return;
+      logger.info(`[EmailBot] IMAP соединение ${event}`);
+      this.cleanupImap({ endConnection: false });
+      this.handleReconnection(error);
+    };
+
+    connection.once('ready', () => {
       logger.info('[EmailBot] IMAP соединение установлено');
       this.reconnectAttempts = 0;
+      this.status = 'active';
       this.checkEmails();
       // Запускаем периодическую проверку новых писем каждые 5 минут
       this.startPeriodicCheck();
     });
     
-    this.imap.once('end', () => {
-      logger.info('[EmailBot] IMAP соединение завершено');
-      this.cleanupImap();
+    connection.once('end', () => {
+      reconnectAfterDisconnect('завершено');
     });
     
-    this.imap.once('close', () => {
-      logger.info('[EmailBot] IMAP соединение закрыто');
-      this.cleanupImap();
+    connection.once('close', () => {
+      reconnectAfterDisconnect('закрыто');
     });
     
-    this.imap.once('error', (err) => {
+    connection.once('error', (err) => {
       logger.error('[EmailBot] IMAP ошибка:', err.message);
-      this.cleanupImap();
-      this.handleReconnection(err);
+      reconnectAfterDisconnect('оборвано с ошибкой', err);
     });
   }
 
   /**
    * Очистка IMAP соединения
    */
-  cleanupImap() {
+  cleanupImap({ endConnection = true } = {}) {
     // Останавливаем периодическую проверку
     this.stopPeriodicCheck();
     
@@ -263,7 +272,7 @@ class EmailBot {
         this.imap.removeAllListeners('end');
         this.imap.removeAllListeners('close');
         
-        if (this.imap.state !== 'disconnected') {
+        if (endConnection && this.imap.state !== 'disconnected') {
           this.imap.end();
         }
       } catch (error) {
@@ -278,26 +287,45 @@ class EmailBot {
    * Обработка переподключения IMAP
    */
   handleReconnection(err) {
-    if (this.reconnectAttempts >= this.maxReconnectAttempts) {
-      logger.error('[EmailBot] Достигнут максимум попыток переподключения');
+    if (this.stopping || !this.settings || this.reconnectTimer) return;
+
+    const message = String(err?.message || '');
+    if (/auth|authentication|invalid credentials|login failed/i.test(message)) {
+      logger.error('[EmailBot] Переподключение остановлено: проверьте логин и пароль IMAP');
       this.status = 'connection_failed';
       return;
     }
 
-    let reconnectDelay = 10000;
+    let reconnectDelay = Math.min(
+      10000 * (2 ** this.reconnectAttempts),
+      this.maxReconnectDelay
+    );
     
-    if (err.message && err.message.toLowerCase().includes('timed out')) {
-      reconnectDelay = 15000;
-    } else if (err.code === 'ECONNREFUSED') {
-      reconnectDelay = 30000;
-    } else if (err.code === 'ENOTFOUND') {
-      reconnectDelay = 60000;
+    if (message.toLowerCase().includes('timed out')) {
+      reconnectDelay = Math.max(reconnectDelay, 15000);
+    } else if (err?.code === 'ECONNREFUSED') {
+      reconnectDelay = Math.max(reconnectDelay, 30000);
+    } else if (err?.code === 'ENOTFOUND') {
+      reconnectDelay = Math.max(reconnectDelay, 60000);
     }
 
     this.reconnectAttempts++;
-    logger.warn(`[EmailBot] Переподключение через ${reconnectDelay/1000}с (попытка ${this.reconnectAttempts}/${this.maxReconnectAttempts})`);
-    
-    setTimeout(() => this.initializeImap(), reconnectDelay);
+    this.status = 'reconnecting';
+    logger.warn(`[EmailBot] Переподключение через ${reconnectDelay / 1000}с (попытка ${this.reconnectAttempts})`);
+
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.initializeImap().catch((error) => {
+        logger.error('[EmailBot] Переподключение IMAP не удалось:', error);
+        this.handleReconnection(error);
+      });
+    }, reconnectDelay);
+  }
+
+  clearReconnectTimer() {
+    if (!this.reconnectTimer) return;
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
   }
 
   /**
@@ -313,7 +341,8 @@ class EmailBot {
         logger.info('[EmailBot] Периодическая проверка новых писем...');
         this.checkEmails();
       } else {
-        logger.warn('[EmailBot] IMAP соединение не активно, пропускаем периодическую проверку');
+        logger.warn('[EmailBot] IMAP соединение не активно, запускаем переподключение');
+        this.handleReconnection(new Error('IMAP inactive during periodic check'));
       }
     }, 5 * 60 * 1000); // 5 минут
     
@@ -422,6 +451,20 @@ class EmailBot {
                   return;
                 }
 
+                try {
+                  const broadcastReply = await require('./broadcastChatRelayService').handleEmailReply(parsed);
+                  if (broadcastReply.handled) {
+                    logger.info(`[EmailBot] Письмо ${seqno} — ответ на рассылку: ${JSON.stringify(broadcastReply)}`);
+                    processedCount++;
+                    if (processedCount >= totalMessages) {
+                      logger.info('[EmailBot] Обработка всех писем завершена');
+                    }
+                    return;
+                  }
+                } catch (broadcastReplyError) {
+                  logger.error(`[EmailBot] Ответ на рассылку ${seqno}:`, broadcastReplyError);
+                }
+
                 const messageData = await this.extractMessageData(parsed, messageId, uid);
                 if (messageData && this.messageProcessor) {
                   try {
@@ -516,6 +559,11 @@ class EmailBot {
       const fromEmail = parsed.from?.value?.[0]?.address;
       const subject = parsed.subject || '';
       const text = parsed.text || '';
+      const notificationHeader = parsed.headers?.get?.('x-b2b4-notification');
+      if (String(notificationHeader || '').trim() === '1') {
+        logger.info(`[EmailBot] Служебное уведомление B2-B4 пропущено: ${String(subject).slice(0, 80)}`);
+        return null;
+      }
 
       // Фильтруем системные email адреса
       const systemEmails = [
@@ -652,8 +700,11 @@ class EmailBot {
     try {
       await this.ensureTransporter();
 
+      const fromAddress = String(this.settings.from_email || '');
       const mailOptions = {
-        from: this.settings.from_email,
+        from: options.fromName
+          ? { name: options.fromName, address: (fromAddress.match(/<([^>]+)>/)?.[1] || fromAddress).trim() }
+          : this.settings.from_email,
         to,
         subject,
         text,
@@ -663,12 +714,21 @@ class EmailBot {
       if (options.html) {
         mailOptions.html = options.html;
       }
+      if (options.messageId) {
+        mailOptions.messageId = options.messageId;
+      }
+      if (options.headers) {
+        mailOptions.headers = options.headers;
+      }
       
-      await this.transporter.sendMail(mailOptions);
-      
+      const info = await this.transporter.sendMail(mailOptions);
+
       logger.info(`[EmailBot] Email отправлен успешно: ${to}`);
-      return true;
-      
+      return {
+        success: true,
+        messageId: info?.messageId || mailOptions.messageId || null
+      };
+
     } catch (error) {
       logger.error('[EmailBot] Ошибка отправки email:', error);
       this.transporter = null;
@@ -802,7 +862,9 @@ class EmailBot {
   async stop() {
     try {
       logger.info('[EmailBot] 🛑 Остановка Email Bot...');
-      
+
+      this.stopping = true;
+      this.clearReconnectTimer();
       this.cleanupImap();
       
       if (this.transporter) {

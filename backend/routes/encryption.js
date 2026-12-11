@@ -73,7 +73,8 @@ router.post('/encryption-key/generate', requireAdmin, (req, res) => {
       res.status(500).json({ success: false, message: 'Failed to save encryption key' });
     }
   } catch (error) {
-    res.status(500).json({ success: false, message: `Failed to generate encryption key: ${error.message}` });
+    console.error('[encryption] generate key:', error);
+    res.status(500).json({ success: false, message: 'Failed to generate encryption key' });
   }
 });
 

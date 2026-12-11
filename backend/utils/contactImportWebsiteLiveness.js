@@ -3,8 +3,8 @@
  * Мёртвый = DNS не резолвится. HTTP — подтверждение; таймаут/сеть при живом DNS = оставляем.
  */
 
-const dns = require('dns').promises;
 const { normalizeWebsiteUrl } = require('./contactImportMulti');
+const { resolveAndAssertPublic, safeFetchBuffer } = require('./safeHttpFetch');
 
 const DNS_TIMEOUT_MS = 2500;
 const HTTP_TIMEOUT_MS = 4000;
@@ -36,7 +36,7 @@ function withTimeout(promise, ms, label) {
 
 async function probeHost(hostname) {
   try {
-    await withTimeout(dns.lookup(hostname, { all: false }), DNS_TIMEOUT_MS, 'dns');
+    await withTimeout(resolveAndAssertPublic(hostname), DNS_TIMEOUT_MS, 'dns');
   } catch {
     return false;
   }
@@ -44,14 +44,14 @@ async function probeHost(hostname) {
   // DNS ок = живой для импорта. HTTP не блокируем (иначе 100k строк «замирают» на 0%).
   // Фоновая проверка только прогревает кэш ответов — на решение alive не влияет.
   setImmediate(() => {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), HTTP_TIMEOUT_MS);
-    fetch(`https://${hostname}/`, {
-      method: 'GET',
-      redirect: 'follow',
-      signal: ctrl.signal,
-      headers: { 'user-agent': 'DLE-ContactImport/1.0' }
-    }).catch(() => {}).finally(() => clearTimeout(t));
+    safeFetchBuffer(`https://${hostname}/`, {
+      timeoutMs: HTTP_TIMEOUT_MS,
+      maxBytes: 64 * 1024,
+      maxRedirects: 3,
+      truncate: true,
+      allowedContentTypes: ['text/', 'application/'],
+      headers: { 'user-agent': 'DLE-ContactImport/1.0' },
+    }).catch(() => {});
   });
 
   return true;

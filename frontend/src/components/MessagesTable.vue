@@ -15,15 +15,20 @@
     <div class="messages-table-header">
       <h2>{{ t('messages.newMessages') }}</h2>
     </div>
-    <div v-if="!messages.length" class="empty">{{ t('messages.noNewMessages') }}</div>
+    <div v-if="!visibleMessages.length" class="empty">{{ t('messages.noNewMessages') }}</div>
     <div v-else class="messages-list">
-      <Message v-for="msg in messages" :key="msg.id" :message="msg" />
+      <Message
+        v-for="msg in visibleMessages"
+        :key="msg.id"
+        :message="msg"
+        @hide-for-me="handleHideForMe"
+      />
     </div>
   </div>
 </template>
 
 <script setup>
-import { defineProps } from 'vue';
+import { computed, defineProps, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import Message from './Message.vue';
 
@@ -31,6 +36,19 @@ const { t } = useI18n();
 const props = defineProps({
   messages: { type: Array, required: true }
 });
+
+const hiddenMessageIds = ref(new Set());
+
+const visibleMessages = computed(() => (
+  (props.messages || []).filter((msg) => !(msg?.id != null && hiddenMessageIds.value.has(msg.id)))
+));
+
+function handleHideForMe(messageId) {
+  if (messageId == null || messageId === '') return;
+  const next = new Set(hiddenMessageIds.value);
+  next.add(messageId);
+  hiddenMessageIds.value = next;
+}
 </script>
 
 <style scoped>

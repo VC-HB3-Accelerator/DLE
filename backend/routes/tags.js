@@ -18,6 +18,7 @@ const { requirePermission, requireEditContactsScoped } = require('../middleware/
 const { PERMISSIONS } = require('../shared/permissions');
 const { broadcastTagsUpdate } = require('../wsHub');
 const contactViewerTagsService = require('../services/contactViewerTagsService');
+const { errorStatus } = require('../utils/publicError');
 
 router.use((req, res, next) => {
   next();
@@ -46,7 +47,9 @@ router.get('/my/dictionary', requireAuth, requireEditContactsScoped(), async (re
     const { tableId, tags } = await contactViewerTagsService.listDictionaryTags(viewerId);
     res.json({ success: true, tableId, tags });
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    const status = errorStatus(e);
+    if (status >= 500) console.error('[tags]', req.method, req.originalUrl, e);
+    res.status(status).json({ error: status >= 500 ? 'Ошибка обработки тегов' : e.message });
   }
 });
 
@@ -59,7 +62,9 @@ router.post('/my/dictionary', requireAuth, requireEditContactsScoped(), async (r
     });
     res.json({ success: true, tag });
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    const status = errorStatus(e);
+    if (status >= 500) console.error('[tags]', req.method, req.originalUrl, e);
+    res.status(status).json({ error: status >= 500 ? 'Ошибка обработки тегов' : e.message });
   }
 });
 
@@ -83,7 +88,9 @@ router.get('/my/contact/:contactId', requireAuth, requirePermission(PERMISSIONS.
     const my_tag_ids = await contactViewerTagsService.getMyTagIdsForContact(viewerId, contactId);
     res.json({ my_tag_ids });
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    const status = errorStatus(e);
+    if (status >= 500) console.error('[tags]', req.method, req.originalUrl, e);
+    res.status(status).json({ error: status >= 500 ? 'Ошибка обработки тегов' : e.message });
   }
 });
 
@@ -120,7 +127,9 @@ router.patch('/my/contact/:contactId', requireAuth, requireEditContactsScoped(),
     broadcastTagsUpdate(null, contactId);
     res.json({ success: true, my_tag_ids });
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    const status = errorStatus(e);
+    if (status >= 500) console.error('[tags]', req.method, req.originalUrl, e);
+    res.status(status).json({ error: status >= 500 ? 'Ошибка обработки тегов' : e.message });
   }
 });
 
@@ -138,7 +147,9 @@ router.delete('/my/contact/:contactId/tag/:tagId', requireAuth, requireEditConta
     broadcastTagsUpdate(null, contactId);
     res.json({ success: true });
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    const status = errorStatus(e);
+    if (status >= 500) console.error('[tags]', req.method, req.originalUrl, e);
+    res.status(status).json({ error: status >= 500 ? 'Ошибка обработки тегов' : e.message });
   }
 });
 
@@ -160,7 +171,9 @@ router.post('/my/contacts/bulk-add', requireAuth, requireEditContactsScoped(), a
     for (const uid of scoped) broadcastTagsUpdate(null, uid);
     res.json({ success: true, ...result });
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    const status = errorStatus(e);
+    if (status >= 500) console.error('[tags]', req.method, req.originalUrl, e);
+    res.status(status).json({ error: status >= 500 ? 'Ошибка обработки тегов' : e.message });
   }
 });
 
@@ -179,7 +192,9 @@ router.post('/my/contacts/bulk-remove', requireAuth, requireEditContactsScoped()
     for (const uid of scoped) broadcastTagsUpdate(null, uid);
     res.json({ success: true, ...result });
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    const status = errorStatus(e);
+    if (status >= 500) console.error('[tags]', req.method, req.originalUrl, e);
+    res.status(status).json({ error: status >= 500 ? 'Ошибка обработки тегов' : e.message });
   }
 });
 
@@ -215,7 +230,8 @@ router.patch('/user/:userId', requireAuth, requirePermission(PERMISSIONS.MANAGE_
 
     res.json({ success: true });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    console.error('[tags]', req.method, req.originalUrl, e);
+    res.status(500).json({ error: 'Ошибка обработки тегов' });
   }
 });
 
@@ -255,7 +271,8 @@ router.post('/users/bulk-add', requireAuth, requirePermission(PERMISSIONS.MANAGE
       tagsAdded: uniqueTagIds.length
     });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    console.error('[tags]', req.method, req.originalUrl, e);
+    res.status(500).json({ error: 'Ошибка обработки тегов' });
   }
 });
 
@@ -295,7 +312,8 @@ router.post('/users/bulk-remove', requireAuth, requirePermission(PERMISSIONS.MAN
       tagsRemoved: uniqueTagIds.length
     });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    console.error('[tags]', req.method, req.originalUrl, e);
+    res.status(500).json({ error: 'Ошибка обработки тегов' });
   }
 });
 
@@ -315,13 +333,20 @@ router.get('/user/:userId', requireAuth, requirePermission(PERMISSIONS.VIEW_CONT
   }
   
   try {
+    const viewerId = req.user?.id || req.session?.userId;
+    const accessResolver = require('../services/accessResolverService');
+    const access = await accessResolver.resolveAccess(viewerId);
+    if (!(await accessResolver.canViewContact(access, userId, viewerId))) {
+      return res.status(403).json({ error: 'Доступ к этому контакту запрещен' });
+    }
     const result = await db.getQuery()(
       'SELECT tag_id FROM user_tag_links WHERE user_id = $1',
       [userId]
     );
     res.json({ tags: result.rows.map(r => r.tag_id) });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    console.error('[tags]', req.method, req.originalUrl, e);
+    res.status(500).json({ error: 'Ошибка обработки тегов' });
   }
 });
 
@@ -353,7 +378,8 @@ router.delete('/user/:userId/tag/:tagId', requireAuth, requirePermission(PERMISS
     
     res.json({ success: true });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    console.error('[tags]', req.method, req.originalUrl, e);
+    res.status(500).json({ error: 'Ошибка обработки тегов' });
   }
 });
 

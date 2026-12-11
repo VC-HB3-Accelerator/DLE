@@ -27,7 +27,8 @@
         </div>
 
         <template v-else>
-          <CatalogTaxonomySettings />
+          <CatalogBrandRequests @approved="taxonomyKey += 1" />
+          <CatalogTaxonomySettings :key="taxonomyKey" />
 
           <section class="feed-settings__section">
             <div class="feed-settings__section-header">
@@ -242,6 +243,7 @@ import { useI18n } from 'vue-i18n';
 import BaseLayout from '../components/BaseLayout.vue';
 import PageCloseButton from '@/components/PageCloseButton.vue';
 import CatalogTaxonomySettings from '@/components/blog/CatalogTaxonomySettings.vue';
+import CatalogBrandRequests from '@/components/blog/CatalogBrandRequests.vue';
 import blogFeedService from '../services/blogFeedService';
 import pagesService from '../services/pagesService';
 import { usePermissions } from '../composables/usePermissions';
@@ -263,6 +265,8 @@ const canManage = computed(() => hasPermission(PERMISSIONS.MANAGE_LEGAL_DOCS));
 
 const isLoading = ref(true);
 const isSaving = ref(false);
+/** После добавления бренда из заявки — перезагрузить справочник разделов, чтобы не затереть его старой копией. */
+const taxonomyKey = ref(0);
 const saveError = ref('');
 const saveSuccess = ref('');
 const filters = ref([]);

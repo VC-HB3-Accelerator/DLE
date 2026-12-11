@@ -402,6 +402,30 @@ async function processMessage(messageData) {
     const userMessageId = rows[0].id;
     logger.info('[UnifiedMessageProcessor] Сообщение пользователя сохранено:', userMessageId);
 
+    const inboundOwnerId = normalizeNumericUserId(recipientId);
+    if ((messageType === 'public' || messageType === 'admin_chat') && inboundOwnerId && inboundOwnerId !== Number(userId)) {
+      await require('./contactInboundLinkService').record({
+        ownerId: inboundOwnerId,
+        senderId: userId,
+        cardType: metadata?.page_id ? 'page' : null,
+        cardId: metadata?.page_id,
+      });
+      require('./messageEmailNotifyService').notifyNewMessage({
+        conversationId,
+        recipientId: inboundOwnerId,
+        senderId: userId,
+        sourceChannel: channel,
+      });
+      require('./inboxNoticeService').notifyNewMessageInBackground({
+        recipientId: inboundOwnerId,
+        senderId: userId,
+        conversationId,
+        messageId: userMessageId,
+        messageType,
+        content: messageContent,
+      });
+    }
+
     // 8. Генерируем AI ответ (если нужно)
     let aiResponse = null;
     // Инициализируем finalAiResponse для использования в результатах (должен быть доступен везде)

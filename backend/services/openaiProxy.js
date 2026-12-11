@@ -58,6 +58,7 @@ function assertManualProxyUrl(raw) {
   if (!proxyUrl) {
     const err = new Error('Укажите URL прокси');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   let parsed;
@@ -66,6 +67,7 @@ function assertManualProxyUrl(raw) {
   } catch {
     const err = new Error('Некорректный URL прокси');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   const proto = parsed.protocol.replace(':', '').toLowerCase();
@@ -73,11 +75,13 @@ function assertManualProxyUrl(raw) {
   if (!allowed.has(proto)) {
     const err = new Error('Прокси: только http(s):// или socks5://');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   if (!parsed.hostname) {
     const err = new Error('В URL прокси нет хоста');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   return proxyUrl;
@@ -132,6 +136,7 @@ function createOpenAIClient(settings, extra = {}) {
   if (!settings?.api_key) {
     const err = new Error('OpenAI API key не настроен');
     err.status = 400;
+    err.expose = true;
     err.code = 'OPENAI_KEY_MISSING';
     throw err;
   }

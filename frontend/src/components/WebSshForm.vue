@@ -128,7 +128,7 @@
           >
             <span class="log-icon">{{ getLogIcon(log.type) }}</span>
             <span class="log-time">{{ formatTime(log.timestamp) }}</span>
-            <span class="log-message" v-html="log.message"></span>
+            <span class="log-message">{{ log.message }}</span>
           </div>
         </div>
       </div>
@@ -671,9 +671,7 @@ const resetForm = () => {
 
 .no-logs {
   text-align: center;
-  color: var(--color-text-secondary);
-  font-style: italic;
-  padding: 2rem;
+  color: var(--color-text-secondary);  padding: 2rem;
 }
 
 .log-entry {

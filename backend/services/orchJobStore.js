@@ -67,7 +67,19 @@ function mapJobRow(row) {
   };
 }
 
-function createJobStore({ query = defaultQuery } = {}) {
+const REFS_DONE = new Set(['done', 'failed', 'error', 'cancelled']);
+
+function defaultDropRefs(jobId) {
+  return require('./orchJobRefs').removeRefs(jobId);
+}
+
+function createJobStore({ query = defaultQuery, dropRefs = defaultDropRefs } = {}) {
+  function releaseRefs(jobId) {
+    Promise.resolve()
+      .then(() => dropRefs(jobId))
+      .catch(() => {});
+  }
+
   async function saveJob(job) {
     if (!job?.id) throw new Error('orchJobStore.saveJob: job.id is required');
     const now = new Date().toISOString();
@@ -143,10 +155,12 @@ function createJobStore({ query = defaultQuery } = {}) {
       const error = new Error(`Job ${job.id} изменён другим worker`);
       error.code = 'JOB_VERSION_CONFLICT';
       error.status = 409;
+      error.expose = true;
       throw error;
     }
     const saved = mapJobRow({ ...rows[0], persisted_steps: steps });
     job._store_version = saved._store_version;
+    if (REFS_DONE.has(saved.status)) releaseRefs(saved.id);
     return saved;
   }
 
@@ -218,6 +232,7 @@ function createJobStore({ query = defaultQuery } = {}) {
       const error = new Error('Недопустимое решение approval');
       error.code = 'APPROVAL_DECISION_INVALID';
       error.status = 400;
+      error.expose = true;
       throw error;
     }
     const { rows } = await query(
@@ -247,6 +262,7 @@ function createJobStore({ query = defaultQuery } = {}) {
       const error = new Error('План уже обработан или его версия изменилась');
       error.code = 'APPROVAL_STALE';
       error.status = 409;
+      error.expose = true;
       throw error;
     }
     return rows[0];
@@ -308,8 +324,10 @@ function createJobStore({ query = defaultQuery } = {}) {
       const error = new Error('Задачу нельзя отменить в текущем состоянии');
       error.code = 'JOB_NOT_CANCELLABLE';
       error.status = 409;
+      error.expose = true;
       throw error;
     }
+    releaseRefs(job.id);
     return job;
   }
 
@@ -339,6 +357,7 @@ function createJobStore({ query = defaultQuery } = {}) {
       const error = new Error(`Задача ${jobId} отменена`);
       error.code = 'JOB_CANCELLED';
       error.status = 409;
+      error.expose = true;
       throw error;
     }
     return true;
@@ -404,6 +423,7 @@ function createJobStore({ query = defaultQuery } = {}) {
       const error = new Error(`Конфликт idempotency key для шага ${stepId}`);
       error.code = 'IDEMPOTENCY_CONFLICT';
       error.status = 409;
+      error.expose = true;
       throw error;
     }
     return rows[0];
@@ -429,6 +449,7 @@ function createJobStore({ query = defaultQuery } = {}) {
       const error = new Error(`Worker потерял lease шага ${stepId}`);
       error.code = 'STEP_LEASE_LOST';
       error.status = 409;
+      error.expose = true;
       throw error;
     }
     return true;
@@ -457,6 +478,7 @@ function createJobStore({ query = defaultQuery } = {}) {
       const error = new Error(`Worker потерял lease шага ${stepId}`);
       error.code = 'STEP_LEASE_LOST';
       error.status = 409;
+      error.expose = true;
       throw error;
     }
     return rows[0];
@@ -489,6 +511,7 @@ function createJobStore({ query = defaultQuery } = {}) {
       const error = new Error(`Результат шага ${stepId} отклонён: lease потерян`);
       error.code = 'STEP_LEASE_LOST';
       error.status = 409;
+      error.expose = true;
       throw error;
     }
     return rows[0];

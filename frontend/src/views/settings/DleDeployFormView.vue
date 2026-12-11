@@ -2291,7 +2291,14 @@ const loadAvailableNetworks = async () => {
     console.log('Response:', response.data);
     
     if (response.data && response.data.success) {
-      const networksData = response.data.data || [];
+      // Несколько RPC на одну сеть — в списке для деплоя одна карточка на network_id (первая по порядку БД)
+      const seenNetworkIds = new Set();
+      const networksData = (response.data.data || []).filter((network) => {
+        const key = String(network.network_id || '');
+        if (seenNetworkIds.has(key)) return false;
+        seenNetworkIds.add(key);
+        return true;
+      });
       
       // Преобразуем данные из базы в формат для мульти-чейн деплоя
       availableNetworks.value = networksData.map(network => {
@@ -3344,9 +3351,7 @@ async function submitDeploy() {
 }
 
 .help-text {
-  color: #666;
-  font-style: italic;
-  padding: 1rem;
+  color: #666;  padding: 1rem;
   background: #f8f9fa;
   border-radius: 6px;
 }
@@ -3407,9 +3412,7 @@ async function submitDeploy() {
 }
 
 .searching-indicator {
-  color: #666;
-  font-style: italic;
-  margin-top: 0.5rem;
+  color: #666;  margin-top: 0.5rem;
 }
 
 .address-suggestions {
@@ -3583,9 +3586,7 @@ async function submitDeploy() {
 
 .address-status {
   font-size: 0.85rem;
-  color: #6c757d;
-  font-style: italic;
-  margin-top: 0.25rem;
+  color: #6c757d;  margin-top: 0.25rem;
 }
 
 /* Стили для формы адреса и блоков деплоя */
@@ -3752,9 +3753,7 @@ async function submitDeploy() {
   display: block;
   color: var(--theme-text-muted, #6c757d);
   font-size: 0.9rem;
-  margin: 0;
-  font-style: italic;
-  line-height: 1.35;
+  margin: 0;  line-height: 1.35;
 }
 
 .logo-preview {
@@ -4013,9 +4012,7 @@ async function submitDeploy() {
 
 .preview-empty {
   text-align: center;
-  color: #6c757d;
-  font-style: italic;
-  padding: 2rem 1rem;
+  color: #6c757d;  padding: 2rem 1rem;
 }
 
 .preview-empty p {
@@ -4187,9 +4184,7 @@ async function submitDeploy() {
   .private-key-help {
     color: #6c757d;
     font-size: 0.9rem;
-    margin-bottom: 1rem;
-    font-style: italic;
-  }
+    margin-bottom: 1rem;  }
 
   /* ==================== МУЛЬТИ-ЧЕЙН СТИЛИ ==================== */
   

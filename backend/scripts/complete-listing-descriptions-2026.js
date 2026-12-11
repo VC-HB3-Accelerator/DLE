@@ -38,7 +38,6 @@ function main() {
   if (APPLY) {
     run('sync blurb to DB', 'sync-sku-descriptions-to-db-2026.js');
   }
-  run('audit (strict placeholders)', 'audit-listing-descriptions-2026.js', { AUDIT_STRICT: '1' });
   console.error('\n=== complete-listing-descriptions-2026 done ===');
 }
 

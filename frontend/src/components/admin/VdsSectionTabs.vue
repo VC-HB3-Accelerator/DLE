@@ -8,14 +8,14 @@
 <template>
   <nav class="vds-section-tabs" aria-label="VDS">
     <router-link
-      :to="{ name: 'vds-management', query: { tab: 'hosting' } }"
+      :to="{ name: targetRouteName, query: { tab: 'hosting' } }"
       class="vds-section-tabs__link"
       :class="{ 'is-active': isHosting }"
     >
       {{ t('vds.tabHosting') }}
     </router-link>
     <router-link
-      :to="{ name: 'vds-management', query: { tab: 'settings' } }"
+      :to="{ name: targetRouteName, query: { tab: 'settings' } }"
       class="vds-section-tabs__link"
       :class="{ 'is-active': isSettings }"
     >
@@ -31,6 +31,10 @@ import { useI18n } from 'vue-i18n';
 
 const { t } = useI18n();
 const route = useRoute();
+const props = defineProps({
+  demoMode: { type: Boolean, default: false }
+});
+const targetRouteName = computed(() => props.demoMode ? 'demo-vds' : 'vds-management');
 
 const isSettings = computed(() => String(route.query.tab || '') === 'settings');
 const isHosting = computed(() => !isSettings.value);

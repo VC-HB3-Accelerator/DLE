@@ -4,13 +4,14 @@
  *
  * Пункты личного сайдбара — страница 1 (мой workspace).
  * Страница 2 (карточка CRM) — usePersonalSidebarCard.js.
- * Лента/магазин без ?owner= только при dataScope=global (не isEditor).
+ * Лента/магазин — всегда ?owner=<свой id>, в том числе при dataScope=global.
  */
 
 import { computed } from 'vue';
 import { useRoute } from 'vue-router';
 import { useAuthContext } from '@/composables/useAuth';
 import { canAccessPath, ensureScreenAccessLoaded } from '@/composables/useScreenAccess.js';
+import { LISTINGS_PATH } from '@/constants/listingsPath';
 import { usePersonalSidebarCard } from '@/composables/usePersonalSidebarCard';
 
 export function usePersonalSidebarItems() {
@@ -67,21 +68,18 @@ export function usePersonalSidebarItems() {
     return route.name === name;
   }
 
-  /** global — без owner; own/domain — свой owner. */
-  const ownOwnerQuery = computed(() => {
-    if (isGlobalScope.value) return {};
-    return ownContactId.value ? { owner: String(ownContactId.value) } : {};
-  });
+  /** Лента и магазин профиля — только свои карточки, у редактора тоже; чужие — со страницы чужого профиля. */
+  const ownOwnerQuery = computed(() => (
+    ownContactId.value ? { owner: String(ownContactId.value) } : {}
+  ));
 
   function isFeedNavActive() {
     if (route.name !== 'blog' && route.name !== 'blog-article') return false;
-    if (isGlobalScope.value) return !route.query.owner;
     return String(route.query.owner || '') === String(ownContactId.value);
   }
 
   function isStoreNavActive() {
     if (route.name !== 'storefront' && route.name !== 'store-product') return false;
-    if (isGlobalScope.value) return !route.query.owner;
     return String(route.query.owner || '') === String(ownContactId.value);
   }
 
@@ -126,7 +124,7 @@ export function usePersonalSidebarItems() {
       });
     }
 
-    if (canAccessPath('/blog')) {
+    if (canAccessPath(LISTINGS_PATH)) {
       items.push({
         id: 'feed',
         labelKey: 'personalSidebar.feed',

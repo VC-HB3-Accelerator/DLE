@@ -80,6 +80,13 @@
       <!-- Токеномика -->
       <div class="tokenomics-section">
         <h2>{{ t('smartcontracts.analytics.tokenomics') }}</h2>
+        <p v-if="tokenomicsMeta.error" class="tokenomics-error">{{ tokenomicsMeta.error }}</p>
+        <p v-else-if="tokenomicsMeta.blockNumber" class="tokenomics-meta">
+          {{ t('smartcontracts.analytics.holdersBlock', {
+            block: tokenomicsMeta.blockNumber,
+            confirmations: tokenomicsMeta.confirmations
+          }) }}
+        </p>
         <div class="tokenomics-grid">
           <div class="tokenomics-card">
             <h3>{{ t('smartcontracts.analytics.totalSupply') }}</h3>
@@ -403,6 +410,11 @@ const multichain = ref({
 
 const topHolders = ref([]);
 const treasuryHoldings = ref([]);
+const tokenomicsMeta = ref({
+  blockNumber: null,
+  confirmations: null,
+  error: '',
+});
 
 // Загрузка данных DLE
 async function loadDleData() {
@@ -426,7 +438,6 @@ async function loadDleData() {
         loadProposalsStats(),
         loadModules(),
         loadMultichain(),
-        loadTopHolders(),
         loadTreasuryHoldings(),
       ]);
     } else {
@@ -441,30 +452,47 @@ async function loadDleData() {
 
 // Загрузка токеномики
 async function loadTokenomics() {
+  tokenomicsMeta.value = { blockNumber: null, confirmations: null, error: '' };
   try {
-    const response = await api.post('/dle-tokens/get-total-supply', withChain());
-    
+    const response = await api.post('/dle-tokens/get-token-holders', withChain({
+      limit: 50
+    }));
+
     if (response.data.success) {
-      tokenomics.value.totalSupply = response.data.data.totalSupply;
-      
-      // Получаем держателей токенов
-      const holdersResponse = await api.post('/dle-tokens/get-token-holders', withChain({
-        limit: 50
-      }));
-      
-      if (holdersResponse.data.success) {
-        const holders = holdersResponse.data.data.holders;
-        tokenomics.value.holdersCount = holders.length;
-        
-        if (holders.length > 0) {
-          const topHolder = holders[0];
-          tokenomics.value.topHolderAddress = topHolder.address;
-          tokenomics.value.topHolderPercentage = topHolder.percentage;
-        }
+      const data = response.data.data || {};
+      const holders = data.holders || [];
+      tokenomics.value.totalSupply = data.totalSupply || 0;
+      tokenomics.value.holdersCount = Number(data.holdersCount ?? data.total ?? 0);
+      topHolders.value = holders;
+      tokenomicsMeta.value = {
+        blockNumber: data.blockNumber || null,
+        confirmations: data.confirmations ?? null,
+        error: '',
+      };
+
+      if (holders.length > 0) {
+        const topHolder = holders[0];
+        tokenomics.value.topHolderAddress = topHolder.address;
+        tokenomics.value.topHolderPercentage = topHolder.percentage;
+      } else {
+        tokenomics.value.topHolderAddress = '';
+        tokenomics.value.topHolderPercentage = 0;
       }
     }
   } catch (error) {
     console.error('[AnalyticsView] Ошибка загрузки токеномики:', error);
+    tokenomics.value = {
+      totalSupply: 0,
+      holdersCount: 0,
+      topHolderAddress: '',
+      topHolderPercentage: 0,
+    };
+    topHolders.value = [];
+    tokenomicsMeta.value = {
+      blockNumber: null,
+      confirmations: null,
+      error: error.response?.data?.error || t('smartcontracts.analytics.holdersLoadError'),
+    };
   }
 }
 
@@ -600,21 +628,6 @@ async function loadMultichain() {
     }
   } catch (error) {
     console.error('[AnalyticsView] Ошибка загрузки мульти-чейн данных:', error);
-  }
-}
-
-// Загрузка топ держателей
-async function loadTopHolders() {
-  try {
-    const response = await api.post('/dle-tokens/get-token-holders', withChain({
-      limit: 50
-    }));
-    
-    if (response.data.success) {
-      topHolders.value = response.data.data.holders || [];
-    }
-  } catch (error) {
-    console.error('[AnalyticsView] Ошибка загрузки топ держателей:', error);
   }
 }
 
@@ -840,6 +853,20 @@ watch(votingChain, (cid) => {
   color: var(--color-grey-dark, #666);
   font-size: 0.875rem;
   margin: 0;
+}
+
+.tokenomics-meta,
+.tokenomics-error {
+  margin: -8px 0 14px;
+  font-size: 0.85rem;
+}
+
+.tokenomics-meta {
+  color: var(--color-grey-dark, #666);
+}
+
+.tokenomics-error {
+  color: var(--color-danger, #c0392b);
 }
 
 .proposals-grid,

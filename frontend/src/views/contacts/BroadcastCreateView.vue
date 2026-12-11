@@ -128,6 +128,14 @@
           <div class="field-hint">{{ t('contacts.broadcast.legalFooterHint') }}</div>
         </el-form-item>
 
+        <BroadcastEmailPreview
+          :subject="subject"
+          :greeting="greeting"
+          :message="message"
+          :signature="signature"
+          :legal-footer="legalFooter"
+        />
+
         <el-form-item :label="t('contacts.broadcast.attachments')">
           <div class="attachments-box">
             <input ref="fileInputRef" class="file-input" type="file" multiple @change="onFilesSelected" />
@@ -170,12 +178,6 @@
         <section class="delivery-settings">
           <div class="section-heading">
             <h2>{{ t('contacts.broadcast.deliverySettings') }}</h2>
-            <el-switch
-              v-model="warmupMode"
-              :active-text="t('contacts.broadcast.warmupMode')"
-              :inactive-text="t('contacts.broadcast.normalMode')"
-              :disabled="settingsLocked"
-            />
           </div>
 
           <div class="ai-personalize-row">
@@ -186,7 +188,7 @@
             />
             <router-link
               class="ai-settings-link"
-              :to="{ name: 'contacts-broadcast-agent', query: route.query.ids ? { ids: route.query.ids } : {} }"
+              :to="{ name: 'ai-broadcast-agent-settings', query: route.query.ids ? { ids: route.query.ids } : {} }"
             >
               {{ t('contacts.broadcast.aiPersonalizeSettings') }}
             </router-link>
@@ -201,22 +203,6 @@
           </el-form-item>
 
           <div class="settings-grid">
-            <el-form-item :label="t('contacts.broadcast.schedule.hourStart')">
-              <el-input-number
-                v-model="scheduleHourStart"
-                :min="0"
-                :max="23"
-                :disabled="settingsLocked"
-              />
-            </el-form-item>
-            <el-form-item :label="t('contacts.broadcast.schedule.hourEnd')">
-              <el-input-number
-                v-model="scheduleHourEnd"
-                :min="0"
-                :max="23"
-                :disabled="settingsLocked"
-              />
-            </el-form-item>
             <el-form-item :label="t('contacts.broadcast.delayBetween')">
               <el-input-number
                 v-model="delaySeconds"
@@ -226,15 +212,6 @@
                 :disabled="settingsLocked"
               />
               <span class="field-hint">{{ t('contacts.broadcast.seconds') }}</span>
-            </el-form-item>
-            <el-form-item :label="t('contacts.broadcast.maxRecipients')">
-              <el-input-number
-                v-model="maxRecipients"
-                :min="1"
-                :max="Math.max(eligibleUserIds.length, 1)"
-                :disabled="settingsLocked"
-              />
-              <span class="field-hint">{{ t('contacts.broadcast.willSend', { send: recipientsToSend.length, total: eligibleUserIds.length }) }}</span>
             </el-form-item>
           </div>
 
@@ -247,8 +224,8 @@
             <template #title>
               {{ t('contacts.broadcast.schedule.hint', {
                 days: scheduleDaysLabel,
-                start: scheduleHourStart,
-                end: scheduleHourEnd
+                count: eligibleUserIds.length,
+                delay: delaySeconds
               }) }}
             </template>
           </el-alert>
@@ -278,18 +255,6 @@
           </el-alert>
 
           <el-alert
-            v-if="warmupMode"
-            type="success"
-            :closable="false"
-            show-icon
-            class="delivery-alert"
-          >
-            <template #title>
-              {{ t('contacts.broadcast.warmupAlert') }}
-            </template>
-          </el-alert>
-
-          <el-alert
             v-if="attachments.length"
             type="warning"
             :closable="false"
@@ -306,7 +271,10 @@
           <div class="section-heading">
             <h2>{{ t('contacts.broadcast.agent.historyTitle') }}</h2>
             <div class="history-heading-actions">
-              <span v-if="generatedHistory.length" class="drafts-count">
+              <span
+                v-if="showWaveDraftsCount"
+                class="drafts-count"
+              >
                 {{ t('contacts.broadcast.drafts.readyCount', { ready: draftsReadyCount, total: draftsPlannedTotal }) }}
               </span>
               <el-button :loading="historyLoading" @click="loadGeneratedHistory">
@@ -317,7 +285,7 @@
           <p class="history-hint">{{ t('contacts.broadcast.agent.historyHint') }}</p>
 
           <el-alert
-            v-if="generatedHistory.length"
+            v-if="generatedHistory.length && waveDraftsReviewable"
             type="success"
             :closable="false"
             show-icon
@@ -350,10 +318,10 @@
           </div>
         </section>
 
-        <div v-if="loading || (activeCampaignId && ['in_progress', 'paused', 'preparing'].includes(campaignStatus))" class="send-progress">
+        <div v-if="loading || prepareStalled || (activeCampaignId && ['in_progress', 'paused', 'preparing'].includes(campaignStatus))" class="send-progress">
           <div class="progress-text">
-            <template v-if="campaignStatus === 'preparing'">
-              {{ t('contacts.broadcast.drafts.preparing') }}
+            <template v-if="campaignStatus === 'preparing' || prepareStalled">
+              {{ prepareStalled ? t('contacts.broadcast.drafts.prepareStalled') : t('contacts.broadcast.drafts.preparing') }}
               <span class="drafts-count">
                 {{ t('contacts.broadcast.drafts.readyCount', { ready: draftsReadyCount, total: draftsPlannedTotal }) }}
               </span>
@@ -364,8 +332,9 @@
             </template>
           </div>
           <el-progress
-            v-if="campaignStatus === 'preparing'"
+            v-if="campaignStatus === 'preparing' || prepareStalled"
             :percentage="prepareProgressPercentage"
+            :status="prepareStalled ? 'warning' : undefined"
           />
           <el-progress v-else :percentage="progressPercentage" />
           <p v-if="campaignStatus" class="status-line">
@@ -438,9 +407,15 @@
         <template #header>{{ t('contacts.broadcast.resultTitle') }}</template>
         <p>{{ t('contacts.broadcast.successSent', { count: result.successCount, total: result.totalCount }) }}</p>
         <p v-if="result.errorCount">{{ t('contacts.broadcast.errorsCount', { count: result.errorCount }) }}</p>
-        <p v-if="result.skippedCount">{{ t('contacts.broadcast.skippedDueToLimit', { count: result.skippedCount }) }}</p>
+        <p v-if="result.limitExcludedCount">{{ t('contacts.broadcast.skippedDueToLimit', { count: result.limitExcludedCount }) }}</p>
+        <p v-if="result.skippedCount">{{ t('contacts.broadcast.skippedNotSent', { count: result.skippedCount }) }}</p>
         <p v-if="result.campaignId">
-          <router-link :to="{ name: 'contacts-broadcast-history' }">
+          <router-link
+            :to="{
+              name: 'contacts-broadcast-campaign',
+              params: { id: String(result.campaignId) }
+            }"
+          >
             {{ t('contacts.broadcast.openHistory') }}
           </router-link>
         </p>
@@ -464,6 +439,7 @@ import { useI18n } from 'vue-i18n';
 import { useRoute } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import messagesService from '@/services/messagesService.js';
+import BroadcastEmailPreview from '@/components/contacts/BroadcastEmailPreview.vue';
 import BroadcastTemplatesDialog from './BroadcastTemplatesDialog.vue';
 
 const { t } = useI18n();
@@ -479,14 +455,10 @@ const loading = ref(false);
 const actionLoading = ref(false);
 const result = ref(null);
 const fileInputRef = ref(null);
-const warmupMode = ref(true);
 const aiPersonalize = ref(true);
 const aiAgentEnabled = ref(false);
 const delaySeconds = ref(60);
-const maxRecipients = ref(20);
 const scheduleDays = ref([1, 2, 3, 4, 5]);
-const scheduleHourStart = ref(10);
-const scheduleHourEnd = ref(18);
 const scheduleTimezone = ref('Europe/Moscow');
 const selectedChannels = ref(['web', 'email', 'telegram']);
 const sentAttempts = ref(0);
@@ -501,14 +473,21 @@ const serverDraftsReady = ref(0);
 const pollTimer = ref(null);
 const drafts = ref([]);
 const preparing = ref(false);
+const prepareStalled = ref(false);
+const prepareInflight = ref(null);
+const prepareEverInflight = ref(false);
+const prepareWatchStartedAt = ref(0);
 const starting = ref(false);
 const historyLoading = ref(false);
 const generatedHistory = ref([]);
 const pollInFlight = ref(false);
 let campaignWs = null;
+let prepareStallWarned = false;
 
 const PREVIEW_HISTORY_KEY = 'broadcastPreviewHistory';
 const FALLBACK_POLL_MS = 30000;
+const PREPARE_POLL_MS = 3000;
+const PREPARE_STALL_GRACE_MS = 45000;
 
 function clearCampaignSession() {
   sessionStorage.removeItem('broadcastActiveCampaignId');
@@ -523,6 +502,7 @@ function sameIdSet(a = [], b = []) {
 
 /** Блокировка настроек только пока готовим/шлём — не на весь срок жизни кампании. */
 const settingsLocked = computed(() => {
+  if (prepareStalled.value) return false;
   if (preparing.value) return true;
   if (starting.value) return true;
   const st = campaignStatus.value;
@@ -532,6 +512,7 @@ const settingsLocked = computed(() => {
 const canResetCampaign = computed(() => {
   if (!activeCampaignId.value) return false;
   if (preparing.value || starting.value || actionLoading.value) return false;
+  if (prepareStalled.value) return true;
   return !['preparing', 'in_progress'].includes(campaignStatus.value);
 });
 
@@ -556,12 +537,26 @@ const draftsReadyCount = computed(() => {
 });
 
 const draftsPlannedTotal = computed(() => {
+  if (!activeCampaignId.value) {
+    return Number(plannedRecipientsCount.value) || recipientsToSend.value.length || 0;
+  }
   return Math.max(
     Number(plannedRecipientsCount.value) || 0,
-    recipientsToSend.value.length,
     drafts.value.length
   );
 });
+
+/** Счётчик «N из M» — только у живой волны, не от чужих «отправлено». */
+const showWaveDraftsCount = computed(() => (
+  Boolean(activeCampaignId.value)
+  && draftsPlannedTotal.value > 0
+  && ['preparing', 'ready', 'paused', 'interrupted', 'queued', 'in_progress'].includes(campaignStatus.value)
+));
+
+const waveDraftsReviewable = computed(() => (
+  Boolean(activeCampaignId.value)
+  && ['preparing', 'ready', 'paused', 'interrupted'].includes(campaignStatus.value)
+));
 
 const canPrepare = computed(() => {
   return recipientsToSend.value.length > 0
@@ -577,7 +572,8 @@ const canPrepare = computed(() => {
 
 const canRePrepare = computed(() => {
   if (!activeCampaignId.value) return false;
-  if (!['paused', 'interrupted'].includes(campaignStatus.value)) return false;
+  const stalledPreparing = prepareStalled.value && campaignStatus.value === 'preparing';
+  if (!stalledPreparing && !['paused', 'interrupted'].includes(campaignStatus.value)) return false;
   if (preparing.value || starting.value) return false;
   if (!subject.value.trim() || !message.value.trim()) return false;
   if (aiPersonalize.value && !aiAgentEnabled.value) return false;
@@ -613,19 +609,19 @@ const userIds = computed(() => {
   return [...new Set(ids)];
 });
 
+/** ?campaign= — кампания, подготовленная агентом: открыть её, а не искать в sessionStorage. */
+const linkedCampaignId = computed(() => {
+  const id = Number(route.query.campaign);
+  return Number.isInteger(id) && id > 0 ? id : null;
+});
+
 const blockedIdSet = computed(() => new Set(recipientsSummary.value?.blockedIds || []));
 
 const eligibleUserIds = computed(() => {
   return userIds.value.filter(id => !blockedIdSet.value.has(id));
 });
 
-const normalizedMaxRecipients = computed(() => {
-  return Math.max(1, Math.min(Number(maxRecipients.value) || 1, Math.max(eligibleUserIds.value.length, 1)));
-});
-
-const recipientsToSend = computed(() => {
-  return eligibleUserIds.value.slice(0, normalizedMaxRecipients.value);
-});
+const recipientsToSend = computed(() => eligibleUserIds.value);
 
 const attachmentsTotalSize = computed(() => {
   return attachments.value.reduce((sum, file) => sum + (file.size || 0), 0);
@@ -709,65 +705,70 @@ function toHistoryItem(entry) {
 async function loadGeneratedHistory() {
   historyLoading.value = true;
   try {
-    const local = readLocalPreviewHistory().map(toHistoryItem);
-    let serverDrafts = [];
-
-    try {
-      const response = await messagesService.getBroadcastAiAgentHistory({ limit: 50 });
-      serverDrafts = (response?.drafts || [])
-        .filter((d) => String(d.body || '').trim())
-        .map((d) => toHistoryItem({
-          userId: d.recipient_user_id,
-          campaignId: d.campaign_id,
-          subject: d.subject,
-          body: d.body,
-          status: d.status,
-          at: d.updated_at ? new Date(d.updated_at).getTime() : Date.now()
-        }));
-    } catch (_) {
-      if (activeCampaignId.value) {
-        try {
-          const response = await messagesService.getBroadcastDrafts(activeCampaignId.value);
-          serverDrafts = (response?.drafts || [])
-            .filter((d) => String(d.body || '').trim())
-            .map((d) => toHistoryItem({
-              userId: d.recipient_user_id,
-              campaignId: activeCampaignId.value,
-              subject: d.subject,
-              body: d.body,
-              status: d.status,
-              at: d.updated_at ? new Date(d.updated_at).getTime() : Date.now()
-            }));
-        } catch {
-          // ignore
-        }
-      }
-    }
-
-    // Черновики текущей кампании (пока готовится / после prepare)
-    const campaignDrafts = (drafts.value || [])
-      .filter((d) => String(d.body || '').trim())
-      .map((d) => toHistoryItem({
-        userId: d.recipient_user_id,
-        campaignId: activeCampaignId.value,
-        subject: d.subject,
-        body: d.body,
-        status: d.status,
-        at: d.updated_at ? new Date(d.updated_at).getTime() : Date.now()
-      }));
-
+    const campaignId = activeCampaignId.value
+      ? Number(activeCampaignId.value)
+      : null;
     const selected = new Set(userIds.value);
-    const filterBySelected = selected.size > 0;
     const merged = new Map();
-    [...campaignDrafts, ...serverDrafts, ...local].forEach((item) => {
-      if (!item.userId) return;
-      if (filterBySelected && !selected.has(item.userId)) return;
+
+    const pushItem = (item) => {
+      if (!item?.userId) return;
+      // Форма запуска: только текущая волна (или локальное превью до prepare).
+      if (campaignId) {
+        if (Number(item.campaignId) !== campaignId) return;
+      } else if (item.campaignId) {
+        return;
+      }
+      if (selected.size > 0 && !selected.has(item.userId)) return;
       const key = `${item.campaignId || 'local'}:${item.userId}`;
       const prev = merged.get(key);
       if (!prev || Number(item.at) >= Number(prev.at)) {
         merged.set(key, item);
       }
-    });
+    };
+
+    if (campaignId) {
+      let serverDrafts = [];
+      try {
+        const response = await messagesService.getBroadcastDrafts(campaignId);
+        serverDrafts = response?.drafts || [];
+      } catch (_) {
+        // оставляем drafts.value
+      }
+
+      const onlyUnsentDraft = (d) => (
+        String(d?.status || '') === 'draft' && String(d.body || '').trim()
+      );
+
+      const fromServer = serverDrafts
+        .filter(onlyUnsentDraft)
+        .map((d) => toHistoryItem({
+          userId: d.recipient_user_id,
+          campaignId,
+          subject: d.subject,
+          body: d.body,
+          status: d.status,
+          at: d.updated_at ? new Date(d.updated_at).getTime() : Date.now()
+        }));
+
+      const fromState = (drafts.value || [])
+        .filter(onlyUnsentDraft)
+        .map((d) => toHistoryItem({
+          userId: d.recipient_user_id,
+          campaignId,
+          subject: d.subject,
+          body: d.body,
+          status: d.status,
+          at: d.updated_at ? new Date(d.updated_at).getTime() : Date.now()
+        }));
+
+      [...fromServer, ...fromState].forEach(pushItem);
+    } else {
+      // До «Подготовить черновики» — только локальные превью AI, без чужих sent.
+      readLocalPreviewHistory()
+        .map(toHistoryItem)
+        .forEach(pushItem);
+    }
 
     generatedHistory.value = [...merged.values()].sort((a, b) => Number(b.at) - Number(a.at));
   } finally {
@@ -831,7 +832,8 @@ function handleCampaignWsMessage(raw) {
 
   applyCampaignStatus({
     campaign: data.campaign,
-    progress: data.progress
+    progress: data.progress,
+    prepareInflight: data.prepareInflight
   });
 
   if (['ready', 'completed', 'interrupted', 'paused'].includes(data.campaign?.status)) {
@@ -857,6 +859,18 @@ function ensureCampaignWs() {
   };
 }
 
+function markPrepareStalled() {
+  if (prepareStalled.value) return;
+  prepareStalled.value = true;
+  preparing.value = false;
+  loading.value = false;
+  stopPolling();
+  if (!prepareStallWarned) {
+    prepareStallWarned = true;
+    ElMessage.warning(t('contacts.broadcast.drafts.prepareStalled'));
+  }
+}
+
 function applyCampaignStatus(data) {
   const campaign = data?.campaign;
   const progress = data?.progress;
@@ -872,6 +886,14 @@ function applyCampaignStatus(data) {
     serverDraftsReady.value = Number(progress.draftsReady) || 0;
   }
 
+  if (data.prepareInflight != null) {
+    prepareInflight.value = Boolean(data.prepareInflight);
+    if (prepareInflight.value) {
+      prepareEverInflight.value = true;
+      prepareStalled.value = false;
+    }
+  }
+
   if (campaign.status === 'preparing' || campaign.status === 'ready' || campaign.status === 'paused') {
     plannedRecipientsCount.value = Number(
       campaign.planned_recipients
@@ -881,9 +903,27 @@ function applyCampaignStatus(data) {
     );
   }
 
-  if (campaign.status === 'ready' && preparing.value) {
+  if (campaign.status === 'preparing' && prepareInflight.value === false) {
+    // Уже есть черновики, а процесс prepare не крутится — типичный hang после рестарта backend
+    const hadProgress = Number(progress.draftsReady || serverDraftsReady.value || 0) > 0;
+    const pastGrace = prepareEverInflight.value
+      || hadProgress
+      || (prepareWatchStartedAt.value > 0
+        && Date.now() - prepareWatchStartedAt.value >= PREPARE_STALL_GRACE_MS);
+    if (pastGrace) {
+      markPrepareStalled();
+    }
+  } else if (campaign.status === 'preparing' && prepareInflight.value === true) {
+    prepareStalled.value = false;
+    preparing.value = true;
+  } else if (campaign.status !== 'preparing') {
+    prepareStalled.value = false;
+  }
+
+  if (campaign.status === 'ready' && (preparing.value || prepareStalled.value)) {
     stopCampaignWatch();
     preparing.value = false;
+    prepareStalled.value = false;
     loading.value = false;
     loadDrafts(campaign.id);
     ElMessage.success(t('contacts.broadcast.drafts.prepared', {
@@ -892,9 +932,10 @@ function applyCampaignStatus(data) {
     return;
   }
 
-  if (campaign.status === 'paused' && preparing.value) {
+  if (campaign.status === 'paused' && (preparing.value || prepareStalled.value)) {
     stopCampaignWatch();
     preparing.value = false;
+    prepareStalled.value = false;
     loading.value = false;
     loadDrafts(campaign.id);
     ElMessage.warning(
@@ -903,9 +944,10 @@ function applyCampaignStatus(data) {
     return;
   }
 
-  if (campaign.status === 'interrupted' && preparing.value) {
+  if (campaign.status === 'interrupted' && (preparing.value || prepareStalled.value)) {
     stopCampaignWatch();
     preparing.value = false;
+    prepareStalled.value = false;
     loading.value = false;
     loadDrafts(campaign.id);
     ElMessage.error(
@@ -932,6 +974,7 @@ function applyCampaignStatus(data) {
       errorCount: progress.errorCount,
       totalCount: progress.total,
       skippedCount: Number(campaign.skipped_count || 0),
+      limitExcludedCount: 0,
       campaignId: campaign.id
     };
 
@@ -972,13 +1015,19 @@ function startCampaignWatch(campaignId, { preparingMode = false } = {}) {
   loading.value = true;
   if (preparingMode) {
     preparing.value = true;
+    prepareStalled.value = false;
+    prepareInflight.value = null;
+    prepareEverInflight.value = false;
+    prepareWatchStartedAt.value = Date.now();
+    prepareStallWarned = false;
     campaignStatus.value = 'preparing';
   }
   stopCampaignWatch();
   ensureCampaignWs();
   refreshCampaignStatus();
-  // Редкий HTTP fallback, если WS недоступен / событие потеряно
-  pollTimer.value = setInterval(refreshCampaignStatus, FALLBACK_POLL_MS);
+  // Во время prepare — частый poll; иначе редкий fallback если WS потерял событие
+  const intervalMs = preparingMode ? PREPARE_POLL_MS : FALLBACK_POLL_MS;
+  pollTimer.value = setInterval(refreshCampaignStatus, intervalMs);
 }
 
 function startPolling(campaignId) {
@@ -991,13 +1040,6 @@ function startPreparePolling(campaignId) {
 
 onBeforeUnmount(() => {
   stopCampaignWatch();
-});
-
-watch(warmupMode, (enabled) => {
-  if (enabled) {
-    delaySeconds.value = Math.max(Number(delaySeconds.value) || 0, 60);
-    maxRecipients.value = Math.min(20, Math.max(eligibleUserIds.value.length, 1));
-  }
 });
 
 watch([subject, greeting, message, signature, legalFooter], () => {
@@ -1021,13 +1063,9 @@ watch(userIds, async (ids) => {
     return;
   }
 
-  maxRecipients.value = Math.min(Number(maxRecipients.value) || ids.length, ids.length);
-
   try {
     const data = await messagesService.getBroadcastRecipientsSummary(ids);
     recipientsSummary.value = data.summary || null;
-    const eligibleCount = ids.filter(id => !(data.summary?.blockedIds || []).includes(id)).length;
-    maxRecipients.value = Math.min(Number(maxRecipients.value) || eligibleCount, Math.max(eligibleCount, 1));
   } catch (error) {
     recipientsSummary.value = null;
     console.error('[BroadcastCreateView] Failed to load recipients summary:', error);
@@ -1035,13 +1073,13 @@ watch(userIds, async (ids) => {
 
   // Восстанавливаем активную кампанию только если eligible ids совпадают с сохранёнными
   if (!activeCampaignId.value) {
-    const storedId = Number(sessionStorage.getItem('broadcastActiveCampaignId'));
+    const storedId = linkedCampaignId.value || Number(sessionStorage.getItem('broadcastActiveCampaignId'));
     const storedRecipients = String(sessionStorage.getItem('broadcastRecipientIds') || '')
       .split(',')
       .map((id) => Number(id.trim()))
       .filter((id) => Number.isInteger(id) && id > 0);
 
-    if (sameIdSet(eligibleUserIds.value, storedRecipients)
+    if ((linkedCampaignId.value || sameIdSet(eligibleUserIds.value, storedRecipients))
       && Number.isInteger(storedId)
       && storedId > 0) {
       activeCampaignId.value = storedId;
@@ -1100,25 +1138,12 @@ function hydrateFormFromCampaign(campaign) {
   if (Array.isArray(campaign.schedule_days) && campaign.schedule_days.length) {
     scheduleDays.value = campaign.schedule_days.map((d) => Number(d)).filter((d) => d >= 1 && d <= 7);
   }
-  if (campaign.schedule_hour_start != null) {
-    scheduleHourStart.value = Number(campaign.schedule_hour_start);
-  }
-  if (campaign.schedule_hour_end != null) {
-    scheduleHourEnd.value = Number(campaign.schedule_hour_end);
-  }
   if (campaign.schedule_timezone) {
     scheduleTimezone.value = String(campaign.schedule_timezone);
   }
   if (campaign.delay_seconds != null) {
     const n = Number(campaign.delay_seconds);
     if (Number.isFinite(n)) delaySeconds.value = n;
-  }
-  if (campaign.max_recipients != null) {
-    const n = Number(campaign.max_recipients);
-    if (Number.isFinite(n) && n > 0) maxRecipients.value = n;
-  }
-  if (campaign.warmup_mode != null) {
-    warmupMode.value = Boolean(campaign.warmup_mode);
   }
   if (campaign.ai_personalize != null) {
     aiPersonalize.value = Boolean(campaign.ai_personalize);
@@ -1161,6 +1186,11 @@ onMounted(() => {
 async function rePrepareDrafts() {
   if (!canRePrepare.value || !activeCampaignId.value) return;
   preparing.value = true;
+  prepareStalled.value = false;
+  prepareInflight.value = null;
+  prepareEverInflight.value = false;
+  prepareWatchStartedAt.value = Date.now();
+  prepareStallWarned = false;
   loading.value = true;
   campaignStatus.value = 'preparing';
   try {
@@ -1295,15 +1325,15 @@ async function prepareDrafts() {
       signature: signature.value.trim(),
       legalFooter: legalFooter.value.trim(),
       recipientIds: eligibleUserIds.value,
-      warmupMode: warmupMode.value,
+      warmupMode: false,
       delaySeconds: delaySeconds.value,
-      maxRecipients: normalizedMaxRecipients.value,
+      maxRecipients: eligibleUserIds.value.length,
       attachments: attachments.value,
       autoPrepare: true,
       aiPersonalize: aiPersonalize.value,
       scheduleDays: scheduleDays.value,
-      scheduleHourStart: scheduleHourStart.value,
-      scheduleHourEnd: scheduleHourEnd.value,
+      scheduleHourStart: 0,
+      scheduleHourEnd: 0,
       scheduleTimezone: scheduleTimezone.value,
       channels: selectedChannels.value
     });

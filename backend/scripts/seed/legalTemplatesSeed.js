@@ -350,10 +350,12 @@ async function upsertPublishedPrivacyDoc(tableName, template, orderIndex) {
       return { updated: 0, inserted: 0, skipped: 1 };
     }
 
+    // Каркас с {{…}} не публикуем: посетители и роботы видели бы подстановки вместо реквизитов.
+    // Конструктор (/content/settings) заполнит и опубликует; visibility остаётся public, чтобы seed нашёл запись снова.
     await db.getQuery()(
       `UPDATE ${tableName}
        SET summary = $2, content = $3, seo = $4,
-           status = 'published', visibility = 'public',
+           status = 'draft', visibility = 'public',
            required_permission = NULL, format = $5, mime_type = $6, storage_type = $7,
            is_system_template = FALSE, show_in_blog = FALSE,
            category = $8, slug = $9, order_index = $10,
@@ -380,7 +382,7 @@ async function upsertPublishedPrivacyDoc(tableName, template, orderIndex) {
     `INSERT INTO ${tableName}
       (author_address, title, summary, content, seo, status, visibility, required_permission,
        format, mime_type, storage_type, is_system_template, show_in_blog, category, slug, order_index)
-     VALUES (NULL, $1, $2, $3, $4, 'published', 'public', NULL,
+     VALUES (NULL, $1, $2, $3, $4, $11, 'public', NULL,
              $5, $6, $7, FALSE, FALSE, $8, $9, $10)`,
     [
       template.title,
@@ -393,6 +395,7 @@ async function upsertPublishedPrivacyDoc(tableName, template, orderIndex) {
       category,
       slug,
       orderIndex,
+      isSkeletonContent(template.content) ? 'draft' : 'published',
     ]
   );
   return { updated: 0, inserted: 1, skipped: 0 };

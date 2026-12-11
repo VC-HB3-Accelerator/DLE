@@ -11,6 +11,7 @@
  */
 
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const router = express.Router();
 const UnifiedDeploymentService = require('../services/unifiedDeploymentService');
 const unifiedDeploymentService = new UnifiedDeploymentService();
@@ -28,6 +29,14 @@ const deploymentTracker = require('../utils/deploymentTracker');
 const create2 = require('../utils/create2');
 // verificationStore удален - используем contractVerificationService
 // ContractVerificationService удален - используем Hardhat verify
+
+const publicDleReadLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: Number(process.env.PUBLIC_DLE_RATE_LIMIT || 60),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Слишком много запросов, повторите позже' },
+});
 
 /**
  * Асинхронная функция для выполнения деплоя в фоне
@@ -233,10 +242,11 @@ router.put('/module-deployer', auth.requireAuth, requirePermission(PERMISSIONS.M
  * @desc    Получить список всех DLE v2
  * @access  Public (доступно всем пользователям)
  */
-router.get('/', async (req, res, next) => {
+router.get('/', publicDleReadLimiter, async (req, res, next) => {
   try {
-    const { stripDeploymentSecrets } = require('../services/dleAttachService');
-    const dles = (await unifiedDeploymentService.getAllDeployments()).map(stripDeploymentSecrets);
+    const { buildPublicDleList } = require('../services/dlePublicProjectionService');
+    const deploymentIndex = await unifiedDeploymentService.getAllDeployments();
+    const dles = await buildPublicDleList(deploymentIndex);
     
     res.json({
       success: true,
@@ -247,7 +257,7 @@ router.get('/', async (req, res, next) => {
     logger.error('Ошибка при получении списка DLE v2:', error);
     res.status(500).json({
       success: false,
-      message: error.message || 'Произошла ошибка при получении списка DLE v2'
+      message: 'Произошла ошибка при получении списка DLE v2'
     });
   }
 });
@@ -285,7 +295,7 @@ router.get('/default-params', auth.requireAuth, async (req, res, next) => {
     logger.error('Ошибка при получении параметров по умолчанию:', error);
     res.status(500).json({
       success: false,
-      message: error.message || 'Произошла ошибка при получении параметров по умолчанию'
+      message: 'Произошла ошибка при получении параметров по умолчанию'
     });
   }
 });
@@ -525,7 +535,7 @@ router.get('/check-admin-tokens', async (req, res, next) => {
     logger.error('Ошибка при проверке админских токенов:', error);
     res.status(500).json({
       success: false,
-      message: error.message || 'Произошла ошибка при проверке админских токенов'
+      message: 'Произошла ошибка при проверке админских токенов'
     });
   }
 });
@@ -758,65 +768,7 @@ router.get('/verify/status/:address', auth.requireAuth, async (req, res) => {
     const data = {};
     return res.json({ success: true, data });
   } catch (e) {
-    return res.status(500).json({ success: false, message: e.message });
-  }
-});
-
-// Обновить статусы верификации, опросив Etherscan V2
-router.post('/verify/refresh/:address', auth.requireAuth, requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
-  try {
-    const { address } = req.params;
-    const ApiKeyManager = require('../utils/apiKeyManager');
-    const etherscanApiKey = ApiKeyManager.getEtherscanApiKey({}, req.body);
-    // verificationStore удален - возвращаем пустые данные
-    const data = {};
-    if (!data || !data.chains) return res.json({ success: true, data });
-
-    // Если guid отсутствует или ранее была ошибка chainid — попробуем автоматически переотправить верификацию (resubmit)
-    const needResubmit = Object.values(data.chains).some(c => !c.guid || /Missing or unsupported chainid/i.test(c.status || ''));
-    if (needResubmit && etherscanApiKey) {
-      // Найти карточку DLE
-        const list = unifiedDeploymentService.getAllDLEs();
-      const card = list.find(x => x?.dleAddress && x.dleAddress.toLowerCase() === address.toLowerCase());
-      if (card) {
-        const deployParams = {
-          name: card.name,
-          symbol: card.symbol,
-          location: card.location,
-          coordinates: card.coordinates,
-          jurisdiction: card.jurisdiction,
-          okvedCodes: Array.isArray(card.okvedCodes) ? card.okvedCodes : [],
-          kpp: card.kpp,
-          quorumPercentage: card.quorumPercentage,
-          initialPartners: Array.isArray(card.initialPartners) ? card.initialPartners : [],
-          initialAmounts: Array.isArray(card.initialAmounts) ? card.initialAmounts : [],
-          supportedChainIds: Array.isArray(card.networks) ? card.networks.map(n => n.chainId).filter(Boolean) : (card.governanceSettings?.supportedChainIds || []),
-          currentChainId: card.governanceSettings?.currentChainId || 1 // governance chain, не первая сеть
-        };
-        const deployResult = { success: true, data: { dleAddress: card.dleAddress, networks: card.networks || [] } };
-        try {
-          await unifiedDeploymentService.autoVerifyAcrossChains({ deployParams, deployResult, apiKey: etherscanApiKey });
-        } catch (_) {}
-      }
-    }
-
-    // Далее — обычный опрос по имеющимся guid
-    const latest = verificationStore.read(address);
-    const chains = Object.values(latest.chains);
-    for (const c of chains) {
-      if (!c.guid || !c.chainId) continue;
-      try {
-        const st = await etherscanV2.checkStatus(c.chainId, c.guid, etherscanApiKey);
-        // verificationStore удален - используем contractVerificationService
-      } catch (e) {
-        // verificationStore удален - используем contractVerificationService
-      }
-    }
-    // verificationStore удален - возвращаем пустые данные
-    const updated = {};
-    return res.json({ success: true, data: updated });
-  } catch (e) {
-    return res.status(500).json({ success: false, message: e.message });
+    return res.status(500).json({ success: false, message: 'Ошибка получения статуса верификации' });
   }
 });
 

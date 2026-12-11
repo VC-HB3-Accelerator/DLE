@@ -80,8 +80,6 @@ const PERMISSIONS = {
   EDIT_DOMAIN_CONTACTS: 'edit_domain_contacts',
   VIEW_DOMAIN_ARTICLES: 'view_domain_articles',
   APPROVE_DOMAIN_PUBLICATIONS: 'approve_domain_publications',
-  MANAGE_DOMAIN_AUTH: 'manage_domain_auth',
-
   // Контент: юридические документы
   VIEW_BASIC_DOCS: 'view_basic_docs',      // Базовые документы для пользователей
   VIEW_LEGAL_DOCS: 'view_legal_docs',     // Юридические документы для читателей
@@ -106,10 +104,7 @@ const PERMISSIONS_MAP = {
     PERMISSIONS.PERSONAL_CALLS,
     PERMISSIONS.SCHEDULE_CALLS,
     PERMISSIONS.VIEW_BASIC_DOCS,
-    PERMISSIONS.CREATE_OWN_ARTICLES,
-    PERMISSIONS.MANAGE_OWN_CONTACTS,
-    PERMISSIONS.IMPORT_OWN_CONTACTS,
-    PERMISSIONS.BROADCAST_OWN_CONTACTS
+    PERMISSIONS.CREATE_OWN_ARTICLES
   ],
   
   [ROLES.READONLY]: [
@@ -129,14 +124,9 @@ const PERMISSIONS_MAP = {
     PERMISSIONS.VIEW_LEGAL_DOCS,
     PERMISSIONS.GOVERNANCE_PROPOSAL,
     PERMISSIONS.CREATE_OWN_ARTICLES,
-    PERMISSIONS.MANAGE_OWN_CONTACTS,
-    PERMISSIONS.IMPORT_OWN_CONTACTS,
-    PERMISSIONS.BROADCAST_OWN_CONTACTS,
     PERMISSIONS.VIEW_DOMAIN_CONTACTS,
-    PERMISSIONS.EDIT_DOMAIN_CONTACTS,
     PERMISSIONS.VIEW_DOMAIN_ARTICLES,
-    PERMISSIONS.APPROVE_DOMAIN_PUBLICATIONS,
-    PERMISSIONS.MANAGE_DOMAIN_AUTH
+    PERMISSIONS.APPROVE_DOMAIN_PUBLICATIONS
   ],
   
   [ROLES.EDITOR]: [
@@ -173,8 +163,7 @@ const PERMISSIONS_MAP = {
     PERMISSIONS.VIEW_DOMAIN_CONTACTS,
     PERMISSIONS.EDIT_DOMAIN_CONTACTS,
     PERMISSIONS.VIEW_DOMAIN_ARTICLES,
-    PERMISSIONS.APPROVE_DOMAIN_PUBLICATIONS,
-    PERMISSIONS.MANAGE_DOMAIN_AUTH
+    PERMISSIONS.APPROVE_DOMAIN_PUBLICATIONS
   ]
 };
 
@@ -284,21 +273,6 @@ function canSendMessage(senderRole, recipientRole, senderId, recipientId) {
   };
 }
 
-// Экспорты для CommonJS (Node.js)
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = {
-    ROLES,
-    PERMISSIONS,
-    PERMISSIONS_MAP,
-    hasPermission,
-    getPermissionsForRole,
-    hasAnyPermission,
-    hasAllPermissions,
-    getRoleDescription,
-    canSendMessage
-  };
-}
-
 // ES модули для Frontend
 export {
   ROLES,
@@ -311,19 +285,4 @@ export {
   getRoleDescription,
   canSendMessage
 };
-
-// CommonJS для Backend
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = {
-    ROLES,
-    PERMISSIONS,
-    PERMISSIONS_MAP,
-    hasPermission,
-    getPermissionsForRole,
-    hasAnyPermission,
-    hasAllPermissions,
-    getRoleDescription,
-    canSendMessage
-  };
-}
 

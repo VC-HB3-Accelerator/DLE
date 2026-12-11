@@ -97,19 +97,19 @@ function normalizeChannels(raw) {
 }
 
 const BRANCH_ACTIONS = ['send_user_message', 'inline', 'assistant_reply', 'open_link'];
-const FRONTEND_URL = String(process.env.FRONTEND_URL || '').trim().replace(/\/$/, '');
+const FRONTEND_URL = (process.env.FRONTEND_URL || 'https://b2-b4.com').replace(/\/$/, '');
 
 /** Ссылка кнопки: путь сайта «/…» или http(s)://… — иначе пусто (javascript: и т.п. не пропускаем) */
 function normalizeBranchUrl(raw) {
   const url = String(raw || '').trim().slice(0, 2048);
-  if (/^\/(?!\/)/.test(url)) return url;
+  // Пробелы/управляющие символы браузер вырезает: «/<TAB>/evil.com» и «/\evil.com» становятся //evil.com
+  if (/[\s\x00-\x1f\x7f]/.test(url)) return '';
+  if (/^\/(?![/\\])/.test(url)) return url;
   return /^https?:\/\/[^\s/]+/i.test(url) ? url : '';
 }
 
-/** Для Telegram и письма путь «/…» нужен полным адресом; без FRONTEND_URL — пусто, ссылкой не делаем */
 function absoluteBranchUrl(url) {
-  if (!url || !url.startsWith('/')) return url || '';
-  return FRONTEND_URL ? `${FRONTEND_URL}${url}` : '';
+  return url.startsWith('/') ? `${FRONTEND_URL}${url}` : url;
 }
 
 function normalizeI18n(raw) {
@@ -313,7 +313,7 @@ async function createMessage(payload, userId = null) {
   const persist = kind === 'welcome' ? false : Boolean(payload.persist_to_history);
   const i18n = normalizeI18n(payload.i18n);
   const slug = String(payload.slug || '').trim();
-  if (!slug) throw Object.assign(new Error('slug required'), { status: 400 });
+  if (!slug) throw Object.assign(new Error('slug required'), { expose: true, status: 400 });
 
   if (status === 'published' && kind === 'welcome') {
     for (const ch of channels) {
@@ -321,7 +321,7 @@ async function createMessage(payload, userId = null) {
       if (c > 0) {
         throw Object.assign(
           new Error(`Уже есть published welcome для канала ${ch}`),
-          { status: 409 }
+          { expose: true, status: 409 }
         );
       }
     }
@@ -361,7 +361,7 @@ async function createMessage(payload, userId = null) {
 async function updateMessage(id, payload, userId = null) {
   const existing = await getById(id);
   if (!existing) {
-    throw Object.assign(new Error('Not found'), { status: 404 });
+    throw Object.assign(new Error('Not found'), { expose: true, status: 404 });
   }
 
   const kind = payload.kind != null
@@ -393,7 +393,7 @@ async function updateMessage(id, payload, userId = null) {
       if (c > 0) {
         throw Object.assign(
           new Error(`Уже есть published welcome для канала ${ch}`),
-          { status: 409 }
+          { expose: true, status: 409 }
         );
       }
     }
@@ -456,7 +456,7 @@ async function deleteMessage(id) {
 async function bulkSetStatus(ids, status) {
   if (!Array.isArray(ids) || !ids.length) return { updated: 0 };
   if (!['published', 'draft'].includes(status)) {
-    throw Object.assign(new Error('Invalid status'), { status: 400 });
+    throw Object.assign(new Error('Invalid status'), { expose: true, status: 400 });
   }
   if (status === 'published') {
     for (const id of ids) {
@@ -468,7 +468,7 @@ async function bulkSetStatus(ids, status) {
           if (c > 0) {
             throw Object.assign(
               new Error(`Уже есть published welcome для канала ${ch}`),
-              { status: 409 }
+              { expose: true, status: 409 }
             );
           }
         }
@@ -613,8 +613,7 @@ function formatWelcomeText(msg, { locale = 'ru', channel = 'web' } = {}) {
   if (channel === 'email' && branches.length) {
     text += '\n\n';
     branches.forEach((b, i) => {
-      const href = b.action === 'open_link' ? absoluteBranchUrl(b.url) : '';
-      const link = href ? ` — ${href}` : '';
+      const link = b.action === 'open_link' && b.url ? ` — ${absoluteBranchUrl(b.url)}` : '';
       text += `${i + 1}. ${b.label || b.payload}${link}\n`;
     });
   }
@@ -642,13 +641,12 @@ function telegramInlineKeyboard(msg, locale = 'ru') {
   const { branches } = formatWelcomeText(msg, { locale, channel: 'telegram' });
   const buttons = branches
     .filter((b) => b.ui === 'button' || b.ui === 'text')
-    .map((b) => {
-      const text = String(b.label || '').slice(0, 64);
-      const href = b.action === 'open_link' ? absoluteBranchUrl(b.url) : '';
-      return [href
-        ? { text, url: href }
-        : { text, callback_data: `sysmsg:${msg.slug}:${b.id}`.slice(0, 64) }];
-    });
+    .map((b) => [b.action === 'open_link' && b.url
+      ? { text: String(b.label || '').slice(0, 64), url: absoluteBranchUrl(b.url) }
+      : {
+          text: String(b.label || '').slice(0, 64),
+          callback_data: `sysmsg:${msg.slug}:${b.id}`.slice(0, 64),
+        }]);
   return buttons.length ? buttons : null;
 }
 

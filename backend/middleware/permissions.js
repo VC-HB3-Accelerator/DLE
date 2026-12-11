@@ -25,12 +25,15 @@ async function getUserRole(req) {
   }
 
   try {
-    // Уже посчитали в этом запросе (requirePermission / loadViewerAccess) — не второй вызов
+    // Уже посчитали в этом запросе (requirePermission / loadViewerAccess) — не второй RPC
     if (req.viewerAccess?.role) {
       return req.viewerAccess.role || 'user';
     }
     const accessResolver = require('../services/accessResolverService');
-    const access = await accessResolver.resolveAccess(userId, { fresh: requestWantsFreshAccess(req) });
+    // Мутации (не GET/HEAD) — свежий balanceOf; чтение UI — короткий кэш
+    const method = String(req.method || 'GET').toUpperCase();
+    const fresh = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+    const access = await accessResolver.resolveAccess(userId, { fresh });
     req.viewerAccess = access;
     return access.role || 'user';
   } catch (error) {
@@ -223,4 +226,5 @@ module.exports = {
   requireEditContactsScoped,
   requireBroadcastScoped,
   loadViewerAccess,
+  requestWantsFreshAccess,
 };

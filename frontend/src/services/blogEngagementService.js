@@ -8,10 +8,43 @@ import { getPrivacyDocsUrl } from '../constants/publishedDocs';
 
 const recordViewInFlight = new Set();
 
+const SUMMARY_BATCH_MAX = 100;
+/** Карточки ленты, ждущие счётчиков: pageId → [{ resolve, reject }] */
+const summaryQueue = new Map();
+let summaryTimer = null;
+
+async function flushSummaries() {
+  summaryTimer = null;
+  const batch = [...summaryQueue.entries()];
+  summaryQueue.clear();
+  for (let i = 0; i < batch.length; i += SUMMARY_BATCH_MAX) {
+    const part = batch.slice(i, i + SUMMARY_BATCH_MAX);
+    try {
+      const res = await api.get('/blog/engagement', {
+        params: { ids: part.map(([id]) => id).join(',') },
+      });
+      const items = res.data?.items || {};
+      for (const [id, waiters] of part) waiters.forEach((w) => w.resolve(items[id] || null));
+    } catch (error) {
+      for (const [, waiters] of part) waiters.forEach((w) => w.reject(error));
+    }
+  }
+}
+
 const blogEngagementService = {
   async getEngagement(pageId) {
     const res = await api.get(`/blog/pages/${pageId}/engagement`);
     return res.data;
+  },
+
+  /** Счётчики карточки ленты; вызовы одного тика уходят одним запросом. */
+  getEngagementSummary(pageId) {
+    return new Promise((resolve, reject) => {
+      const waiters = summaryQueue.get(pageId) || [];
+      waiters.push({ resolve, reject });
+      summaryQueue.set(pageId, waiters);
+      if (!summaryTimer) summaryTimer = setTimeout(flushSummaries, 0);
+    });
   },
 
   async toggleReaction(pageId, type) {

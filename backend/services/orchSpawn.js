@@ -47,6 +47,7 @@ function assertLeafBrief(brief, parentJob) {
     const err = new Error('spawn_agent: brief required');
     err.code = 'BAD_BRIEF';
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   const agentId = String(brief.agent_id || '').trim();
@@ -54,6 +55,7 @@ function assertLeafBrief(brief, parentJob) {
     const err = new Error(`spawn_agent: unknown agent_id «${agentId}»`);
     err.code = 'UNKNOWN_AGENT';
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   const spawnRole = brief.spawn_role || 'leaf';
@@ -61,6 +63,7 @@ function assertLeafBrief(brief, parentJob) {
     const err = new Error('v1: только spawn_role=leaf (без саб-оркестраторов)');
     err.code = 'SPAWN_DEPTH';
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   // Parent must not itself be a leaf child
@@ -68,6 +71,7 @@ function assertLeafBrief(brief, parentJob) {
     const err = new Error('leaf worker cannot spawn_agent');
     err.code = 'LEAF_NO_SPAWN';
     err.status = 403;
+    err.expose = true;
     throw err;
   }
   const registry = loadRegistry();
@@ -77,6 +81,7 @@ function assertLeafBrief(brief, parentJob) {
       const err = new Error(`agent ${agentId} disabled`);
       err.code = 'AGENT_DISABLED';
       err.status = 400;
+      err.expose = true;
       throw err;
     }
   }

@@ -19,6 +19,7 @@
 
     <RouterView v-slot="{ Component }">
       <component 
+        v-if="Component"
         :is="Component" 
         :isAuthenticated="isLoggedIn"
         :identities="identities"
@@ -27,6 +28,10 @@
         :formattedLastUpdate="formattedLastUpdate" 
         @auth-action-completed="handleAuthActionCompleted"
       />
+      <div v-else class="startup-fallback" role="status">
+        <span class="startup-fallback__ru">Страница загружается. Если сервер временно недоступен, попробуйте обновить страницу.</span>
+        <span class="startup-fallback__en">The page is loading. If the server is temporarily unavailable, try refreshing the page.</span>
+      </div>
     </RouterView>
 
     <!-- Один личный сайдбар на всё приложение (Teleport внутри компонента) -->
@@ -34,6 +39,26 @@
       v-if="isLoggedIn"
       v-model="showPersonalSidebar"
     />
+
+    <!-- Входящие звонки гостей: оверлей редактора из пула, живёт поверх смены страниц -->
+    <InboundCallOverlay v-if="isLoggedIn" />
+
+    <!-- Приглашение в идущую конференцию («Начать сейчас»): на любой странице -->
+    <ConferenceInviteOverlay v-if="isLoggedIn" />
+    <NewMessageOverlay v-if="isLoggedIn" />
+    <CalendarReminderOverlay v-if="isLoggedIn" />
+
+    <!-- Звонок с объявления / из чата: живёт поверх смены страниц, можно свернуть -->
+    <VoiceCallModal
+      v-if="showVoiceCall"
+      v-model:minimized="voiceCallMinimized"
+      :page-id="voiceCallPayload.pageId"
+      :initial-mode="voiceCallPayload.mode"
+      @call-active="voiceCallActive = $event"
+      @close="closeVoiceCall"
+    />
+
+    <CookieConsentBanner />
     
     <!-- Отладочная информация -->
     <div v-if="false" style="position: fixed; top: 10px; right: 10px; background: white; padding: 10px; border: 1px solid black; z-index: 9999;">
@@ -47,7 +72,7 @@
 </template>
 
 <script setup>
-  import { ref, watch, onMounted, computed, onUnmounted } from 'vue';
+  import { ref, watch, onMounted, computed, onUnmounted, defineAsyncComponent } from 'vue';
   import { RouterView, useRouter } from 'vue-router';
   import { useI18n } from 'vue-i18n';
   import { elementPlusLocales } from './locales';
@@ -56,6 +81,12 @@
   import { useTokenBalancesWebSocket } from './composables/useTokenBalancesWebSocket';
   import { usePersonalSidebarState } from './composables/usePersonalSidebarState';
   import PersonalSidebar from './components/PersonalSidebar.vue';
+  import CookieConsentBanner from './components/CookieConsentBanner.vue';
+  const InboundCallOverlay = defineAsyncComponent(() => import('./components/chat/InboundCallOverlay.vue'));
+  const ConferenceInviteOverlay = defineAsyncComponent(() => import('./components/ConferenceInviteOverlay.vue'));
+  const NewMessageOverlay = defineAsyncComponent(() => import('./components/NewMessageOverlay.vue'));
+  const CalendarReminderOverlay = defineAsyncComponent(() => import('./components/CalendarReminderOverlay.vue'));
+  const VoiceCallModal = defineAsyncComponent(() => import('./components/chat/VoiceCallModal.vue'));
   import eventBus from './utils/eventBus';
   import wsClient from './utils/websocket';
   import { fetchRegionUrls } from './services/regionUrlsService';
@@ -226,14 +257,39 @@
     });
     
     // WebSocket события для токенов обрабатываются в useTokenBalancesWebSocket
+
+    const unsubscribeVoiceCall = eventBus.on('open-voice-call', openVoiceCall);
     
     // Отписываемся при размонтировании компонента
     onUnmounted(() => {
       if (unsubscribe) {
         unsubscribe();
       }
+      unsubscribeVoiceCall?.();
     });
   });
+
+  const showVoiceCall = ref(false);
+  const voiceCallMinimized = ref(false);
+  const voiceCallActive = ref(false);
+  const voiceCallPayload = ref({ pageId: null, mode: 'staff' });
+
+  /** Идущий разговор не пересоздаём — только разворачиваем; без разговора — к новому объявлению */
+  function openVoiceCall(payload = {}) {
+    voiceCallMinimized.value = false;
+    if (showVoiceCall.value && voiceCallActive.value) return;
+    voiceCallPayload.value = {
+      pageId: payload?.pageId ?? null,
+      mode: payload?.mode === 'ai' ? 'ai' : 'staff',
+    };
+    showVoiceCall.value = true;
+  }
+
+  function closeVoiceCall() {
+    showVoiceCall.value = false;
+    voiceCallMinimized.value = false;
+    voiceCallActive.value = false;
+  }
 </script>
 
 <style>

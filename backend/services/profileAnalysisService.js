@@ -164,7 +164,9 @@ async function extractName(message) {
 async function findTableByName(tableName) {
   try {
     const tables = await encryptedDb.getData('user_tables', {});
-    return tables.find(table => table.name === tableName) || null;
+    return [...tables]
+      .sort((a, b) => Number(a.id) - Number(b.id))
+      .find(table => table.name === tableName) || null;
   } catch (error) {
     logger.error(`[ProfileAnalysis] Ошибка поиска таблицы "${tableName}":`, error.message);
     return null;

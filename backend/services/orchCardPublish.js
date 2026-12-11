@@ -4,6 +4,7 @@
  *
  * Выкладка карточки. Только отдельное согласие. Капслок не согласие.
  * published у магазина — только отсюда. Модерацию ленты не обходим.
+ * Полноту проверяем по записи в базе: описание из запроса клиента не в счёт.
  */
 
 const cardBrief = require('./orchCardBrief');
@@ -12,14 +13,14 @@ const ownerGuard = require('./orchOwnerGuard');
 function fail(code, message, status = 400, extra = {}) {
   const error = new Error(message);
   error.status = status;
+  error.expose = status < 500;
   error.code = code;
   Object.assign(error, extra);
   return error;
 }
 
-function readyOrAsk(brief, kind) {
-  if (!brief || typeof brief !== 'object') return { ok: true, brief: null, questions: [] };
-  const report = cardBrief.validate({ ...brief, kind: brief.kind || kind }, { intent: 'ready' });
+function readyOrAsk(brief) {
+  const report = cardBrief.validate(brief, { intent: 'ready' });
   if (!report.ok) {
     throw fail('CARD_BRIEF_INCOMPLETE', 'До выкладки пустые обязательные — вопросы.', 400, {
       questions: report.questions,
@@ -29,11 +30,52 @@ function readyOrAsk(brief, kind) {
   return report;
 }
 
+function parseSettings(raw) {
+  if (raw && typeof raw === 'object') return raw;
+  if (typeof raw !== 'string') return null;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
+function listingPhotoCount(row) {
+  const photos = parseSettings(row?.settings)?.listing_media?.photos;
+  const inSettings = Array.isArray(photos) ? photos.filter(Boolean).length : 0;
+  return Math.max(inSettings, Number(row?.attached_photos) || 0);
+}
+
+function briefFromListing(row) {
+  const brief = cardBrief.emptyBrief({ kind: 'listing', owner_user_id: row?.owner_user_id });
+  brief.title = String(row?.title || '');
+  brief.excerpt = String(row?.summary || '');
+  brief.catalog = {
+    section: row?.catalog_section_id ? String(row.catalog_section_id) : null,
+    attrs: {},
+  };
+  brief.media = { ...brief.media, photo_count: listingPhotoCount(row) || null };
+  return brief;
+}
+
+function briefFromProduct(row) {
+  const brief = cardBrief.emptyBrief({ kind: 'store', owner_user_id: row?.owner_user_id });
+  brief.title = String(row?.title || '');
+  brief.excerpt = String(row?.summary || '');
+  brief.store = {
+    ...brief.store,
+    price_units: row?.price_units == null ? null : String(row.price_units).split('.')[0],
+    pay_token_address: row?.pay_token_address || null,
+  };
+  return brief;
+}
+
 async function loadListing(pageId, hooks) {
   if (hooks.loadListing) return hooks.loadListing(pageId);
   const db = require('../db');
   const { rows } = await db.getQuery()(
-    'SELECT id, owner_user_id, status FROM admin_pages_simple WHERE id = $1 LIMIT 1',
+    `SELECT p.id, p.owner_user_id, p.status, p.title, p.summary, p.catalog_section_id, p.settings,
+            (SELECT COUNT(*)::int FROM content_media cm
+              WHERE cm.page_id = p.id AND cm.mime_type LIKE 'image/%') AS attached_photos
+     FROM admin_pages_simple p
+     WHERE p.id = $1
+     LIMIT 1`,
     [pageId]
   );
   return rows[0] || null;
@@ -42,29 +84,33 @@ async function loadListing(pageId, hooks) {
 async function loadProduct(productId, hooks) {
   if (hooks.loadProduct) return hooks.loadProduct(productId);
   const db = require('../db');
-  const { rows } = await db.getQuery()(
-    'SELECT id, created_by, published, moderation_status FROM store_products WHERE id = $1 LIMIT 1',
-    [productId]
-  );
+  let rows;
+  try {
+    ({ rows } = await db.getQuery()(
+      `SELECT id, created_by, published, moderation_status, title, summary, price_units, pay_token_address
+       FROM store_products WHERE id = $1 LIMIT 1`,
+      [productId]
+    ));
+  } catch (error) {
+    if (error.code === '22P02') return null;
+    throw error;
+  }
   const row = rows[0];
   if (!row) return null;
   return {
-    id: row.id,
+    ...row,
     owner_user_id: row.created_by,
-    created_by: row.created_by,
-    published: row.published,
-    moderation_status: row.moderation_status,
   };
 }
 
-async function publishListing({ pageId, ownerUserId, canPublishDirectly, brief }, hooks = {}) {
+async function publishListing({ pageId, ownerUserId, canPublishDirectly }, hooks = {}) {
   const page = await loadListing(pageId, hooks);
   ownerGuard.assertOwned(
     { owner_user_id: page?.owner_user_id },
     ownerUserId,
     'Карточка не найдена'
   );
-  readyOrAsk(brief, 'listing');
+  readyOrAsk(briefFromListing(page));
   const status = canPublishDirectly ? 'published' : 'pending';
   if (hooks.publishListing) {
     return hooks.publishListing({
@@ -91,14 +137,17 @@ async function publishListing({ pageId, ownerUserId, canPublishDirectly, brief }
   };
 }
 
-async function publishStore({ productId, ownerUserId, canPublishDirectly, brief }, hooks = {}) {
+async function publishStore({ productId, ownerUserId, canPublishDirectly }, hooks = {}) {
   const product = await loadProduct(productId, hooks);
   ownerGuard.assertOwned(
     { owner_user_id: product?.owner_user_id || product?.created_by },
     ownerUserId,
     'Карточка не найдена'
   );
-  readyOrAsk(brief, 'store');
+  readyOrAsk(briefFromProduct({
+    ...product,
+    owner_user_id: product.owner_user_id || product.created_by,
+  }));
   const published = Boolean(canPublishDirectly);
   const status = published ? 'published' : 'pending';
   if (hooks.publishProduct) {
@@ -132,7 +181,6 @@ async function publishStore({ productId, ownerUserId, canPublishDirectly, brief 
 async function publishCard({
   pageId = null,
   productId = null,
-  brief = null,
   ownerUserId,
   canPublishDirectly = false,
 } = {}, hooks = {}) {
@@ -140,14 +188,14 @@ async function publishCard({
     return {
       tool: 'card.publish',
       kind: 'store',
-      ...await publishStore({ productId, ownerUserId, canPublishDirectly, brief }, hooks),
+      ...await publishStore({ productId, ownerUserId, canPublishDirectly }, hooks),
     };
   }
   if (pageId) {
     return {
       tool: 'card.publish',
       kind: 'listing',
-      ...await publishListing({ pageId, ownerUserId, canPublishDirectly, brief }, hooks),
+      ...await publishListing({ pageId, ownerUserId, canPublishDirectly }, hooks),
     };
   }
   throw fail('CARD_ID_REQUIRED', 'Какую карточку выложить?');
@@ -157,4 +205,6 @@ module.exports = {
   publishCard,
   publishListing,
   publishStore,
+  briefFromListing,
+  briefFromProduct,
 };

@@ -8,6 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const logger = require('../utils/logger');
+const { safeFetchText } = require('../utils/safeHttpFetch');
 
 const CONFIG_DIR = process.env.BLANC_XRAY_CONFIG_DIR || '/app/blanc-xray-data';
 const SOCKS_URL = process.env.BLANC_XRAY_SOCKS_URL || 'socks5://dapp-blanc-xray:1080';
@@ -40,11 +41,13 @@ function assertBlancSubscriptionUrl(raw) {
   if (!s) {
     const err = new Error('Укажите ссылку подписки BlancVPN');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   if (!isBlancSubscriptionUrl(s)) {
     const err = new Error('Ожидается https://…/s/… (Blanc), vless:// или ss://');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   return s;
@@ -263,17 +266,15 @@ async function fetchSubscriptionLinks(subscriptionUrl) {
   if (/^vless:\/\//i.test(url) || /^ss:\/\//i.test(url)) {
     return [url];
   }
-  const res = await fetch(url, {
+  const res = await safeFetchText(url, {
+    timeoutMs: 20000,
+    maxBytes: 2 * 1024 * 1024,
+    maxRedirects: 3,
+    allowedContentTypes: ['text/', 'application/octet-stream'],
+    truncate: false,
     headers: { 'User-Agent': 'DLE-BlancXray/1.0' },
-    signal: AbortSignal.timeout(20000)
   });
-  if (!res.ok) {
-    const err = new Error(`Не удалось скачать подписку BlancVPN (HTTP ${res.status})`);
-    err.status = 502;
-    throw err;
-  }
-  const text = await res.text();
-  return decodeSubscriptionBody(text);
+  return decodeSubscriptionBody(res.body);
 }
 
 async function resolveNodeFromSubscription(subscriptionUrl) {
@@ -282,6 +283,7 @@ async function resolveNodeFromSubscription(subscriptionUrl) {
   if (!nodes.length) {
     const err = new Error('В подписке нет рабочих vless:// / ss:// узлов');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   const node = pickPreferredNode(nodes);

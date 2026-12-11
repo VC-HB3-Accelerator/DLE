@@ -13,7 +13,7 @@
 <template>
   <BaseLayout>
     <div class="parser-page page-with-close">
-      <PageCloseButton :on-navigate="goBack" />
+      <PageCloseButton :before-close="clearOnLeave" />
       <div class="parser-topbar">
         <div>
           <h1 class="parser-title">{{ t('contacts.parser.title') }}</h1>
@@ -29,14 +29,14 @@
 <script setup>
 import { watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRoute, useRouter } from 'vue-router';
+import { useRoute } from 'vue-router';
 import BaseLayout from '@/components/BaseLayout.vue';
 import PageCloseButton from '@/components/PageCloseButton.vue';
 
 const PARSER_IDS_STORAGE_KEY = 'contactSiteParserIds';
+const PARSER_SECTION_PATH = '/contacts-list/parser';
 
 const { t } = useI18n();
-const router = useRouter();
 const route = useRoute();
 
 watch(
@@ -49,9 +49,9 @@ watch(
   { immediate: true }
 );
 
-function goBack() {
+function clearOnLeave({ backPath }) {
+  if (backPath?.startsWith(PARSER_SECTION_PATH)) return;
   sessionStorage.removeItem(PARSER_IDS_STORAGE_KEY);
-  router.push({ name: 'contacts-list' });
 }
 </script>
 

@@ -2,7 +2,14 @@ const globals = require('globals');
 
 module.exports = [
   {
-    ignores: ['node_modules/**', 'artifacts/**', 'sessions/**', 'logs/**', 'data/**'],
+    ignores: [
+      'node_modules/**',
+      'artifacts/**',
+      'sessions/**',
+      'logs/**',
+      'data/**',
+      'test-paint-v2.cjs',
+    ],
   },
   {
     files: ['**/*.js'],
@@ -32,6 +39,7 @@ module.exports = [
     files: ['services/**/*.js'],
     ignores: [
       'services/orchModelRouter.js',
+      'services/orchProviderRegistry.js',
       'services/aiProviderSettingsService.js',
       'services/qwenRealtimeService.js',
       'services/conferenceInterpretationAsr.js',

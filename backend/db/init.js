@@ -128,8 +128,7 @@ async function initializeDatabase() {
 }
 
 const initDb = async () => {
-  await createTables();
-  // await initRoles(); // Вызов тоже удаляем
+  await initializeDatabase();
 };
 
 module.exports = initDb;

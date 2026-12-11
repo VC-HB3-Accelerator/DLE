@@ -154,7 +154,7 @@ async function fetchSourceCatalog(baseUrl) {
     timeoutMs: FETCH_TIMEOUT_MS,
     maxBytes: FETCH_MAX_BYTES,
     allowedContentTypes: ['application/json'],
-    accept: 'application/json',
+    headers: { Accept: 'application/json' },
   });
   let data;
   try {

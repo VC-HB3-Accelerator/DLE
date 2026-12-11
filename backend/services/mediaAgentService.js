@@ -2,8 +2,8 @@
  * Copyright (c) 2024-2026 Тарабанов Александр Викторович
  * All rights reserved.
  *
- * ИИ-агент медиатеки: чат → картинка/видео (DashScope / Qwen Cloud),
- * результат пишется в content_media.
+ * Окно агента: ход отдаётся ведущему (orchLeadLoop).
+ * Здесь же генерация картинок и видео (DashScope / Qwen Cloud) с записью в content_media.
  */
 
 const fsp = require('fs/promises');
@@ -14,13 +14,9 @@ const axios = require('axios');
 const logger = require('../utils/logger');
 const { getProviderSettings } = require('./aiProviderSettingsService');
 const contentMediaStore = require('./contentMediaStore');
-const mediaAgentSkills = require('./mediaAgentSkills');
+const mediaAgentSkills = require('./agentSkillsService');
 const orchJobStore = require('./orchJobStore');
-const {
-  evaluateImageReferencePolicy,
-  looksLikeNamedEquipment,
-  referenceQuestion,
-} = require('./mediaImagePolicy');
+const { safeFetchBuffer } = require('../utils/safeHttpFetch');
 
 const QWEN_COMPAT_DEFAULT = 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1';
 const JOBS = new Map();
@@ -184,38 +180,6 @@ async function generateVideo({ route, prompt, duration }) {
   if (!url) throw new Error('Нет URL видео в ответе');
   return { url, model: route.model };
 }
-const SYSTEM_INTENT = `Ты агент студии медиа для объявлений (авто, спецтехника, оборудование).
-По описанию, примерам и активному skill решаешь: ответить текстом, задать уточнения карточками, сделать картинку или видео.
-
-Верни ТОЛЬКО JSON без markdown:
-{
-  "kind": "chat" | "image" | "video" | "ask",
-  "reply": "короткий ответ пользователю на его языке",
-  "prompt": "детальный промпт для генерации на английском (пустая строка если kind=chat или ask)",
-  "size": "1280*1280",
-  "duration": 5,
-  "actions": [{ "type": "read_file" | "run_command", "label": "Read file" }],
-  "questions": [
-    {
-      "id": "format",
-      "prompt": "Какой формат подготовить?",
-      "options": [
-        { "id": "story", "label": "История 9:16", "recommended": true }
-      ]
-    }
-  ]
-}
-
-Правила kind:
-- ask: не хватает исходника, формата (1:1 / 9:16 / 16:9), цвета, площадки или режима качества. 1–3 вопроса, у каждого 2–4 option, ровно один recommended.
-- image: фото, обложка, инстаграм, ракурс, ретушь, замена фона, несколько вариантов оформления.
-- video: ролик, анимация, видео, mp4, 5–10 секунд.
-- chat: обычный ответ без генерации и без карточек.
-
-actions: если пользователь приложил файлы — type=read_file, label="Read file". Если запускаешь генерацию — можно добавить run_command с label="Run command".
-
-Промпт: фотореализм, техника целиком в кадре, чистый фон или площадка как просил пользователь, без водяных знаков и текста на картинке, если не просили.`;
-
 function gcJobs() {
   const now = Date.now();
   for (const [id, job] of JOBS.entries()) {
@@ -240,130 +204,6 @@ function dashHeaders(apiKey, extra = {}) {
     Authorization: `Bearer ${apiKey}`,
     'Content-Type': 'application/json',
     ...extra,
-  };
-}
-
-function parseJsonObject(text) {
-  const raw = String(text || '').trim();
-  const fence = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const body = fence ? fence[1].trim() : raw;
-  const start = body.indexOf('{');
-  const end = body.lastIndexOf('}');
-  if (start < 0 || end <= start) return null;
-  try {
-    return JSON.parse(body.slice(start, end + 1));
-  } catch {
-    return null;
-  }
-}
-
-function asText(raw) {
-  if (typeof raw === 'string') return raw;
-  if (raw && typeof raw === 'object' && typeof raw.text === 'string') return raw.text;
-  if (Array.isArray(raw)) {
-    return raw.map((p) => (typeof p === 'string' ? p : (p?.text || ''))).join('\n');
-  }
-  return String(raw || '');
-}
-
-function guessKindFromText(text) {
-  const t = String(text || '').toLowerCase();
-  if (/(видео|ролик|анимац|mp4|\bvideo\b|reels)/i.test(t)) return 'video';
-  if (/(фото|картинк|изображ|обложк|инстаграм|instagram|ракурс|фон|макет|image|photo)/i.test(t)) {
-    return 'image';
-  }
-  return 'chat';
-}
-
-async function completeChat(messages) {
-  // Роль brief_chat — оркестратор сам выбирает модель под задачу (не хардкод Settings).
-  const router = require('./orchModelRouter');
-  const res = await router.chatForRole('brief_chat', messages, {
-    temperature: 0.4,
-    maxTokens: 1800,
-  });
-  return asText(res?.content ?? res?.text ?? res);
-}
-
-function toVisionContent(text, images) {
-  const parts = [];
-  for (const img of images || []) {
-    parts.push({
-      type: 'image_url',
-      image_url: { url: `data:${img.mime};base64,${img.base64}` },
-    });
-  }
-  parts.push({ type: 'text', text });
-  return parts;
-}
-
-function normalizeQuestions(raw) {
-  if (!Array.isArray(raw)) return [];
-  return raw.slice(0, 3).map((q, i) => {
-    const options = (Array.isArray(q?.options) ? q.options : [])
-      .slice(0, 6)
-      .map((o, j) => ({
-        id: String(o?.id || `opt-${j}`).slice(0, 64),
-        label: String(o?.label || '').trim().slice(0, 120),
-        recommended: Boolean(o?.recommended),
-      }))
-      .filter((o) => o.label);
-    if (!options.some((o) => o.recommended) && options[0]) options[0].recommended = true;
-    return {
-      id: String(q?.id || `q-${i}`).slice(0, 64),
-      prompt: String(q?.prompt || '').trim().slice(0, 240),
-      options,
-    };
-  }).filter((q) => q.prompt && q.options.length >= 2);
-}
-
-function normalizeActions(raw, { hasFiles, kind }) {
-  const list = Array.isArray(raw) ? raw : [];
-  const out = list
-    .filter((a) => a && (a.type === 'read_file' || a.type === 'run_command'))
-    .slice(0, 4)
-    .map((a) => ({
-      type: a.type,
-      label: String(a.label || (a.type === 'read_file' ? 'Read file' : 'Run command')).slice(0, 80),
-    }));
-  if (hasFiles && !out.some((a) => a.type === 'read_file')) {
-    out.unshift({ type: 'read_file', label: 'Read file' });
-  }
-  if ((kind === 'image' || kind === 'video') && !out.some((a) => a.type === 'run_command')) {
-    out.push({ type: 'run_command', label: 'Run command' });
-  }
-  return out;
-}
-
-async function parseIntent({ message, history, images, skillId }) {
-  const skillBlock = skillId ? await mediaAgentSkills.getSkillPrompt(skillId) : '';
-  const system = skillBlock ? `${SYSTEM_INTENT}\n\n${skillBlock}` : SYSTEM_INTENT;
-  const userContent = images?.length
-    ? toVisionContent(message, images)
-    : message;
-  const messages = [
-    { role: 'system', content: system },
-    ...(Array.isArray(history) ? history.slice(-8) : []),
-    { role: 'user', content: userContent },
-  ];
-  const raw = await completeChat(messages);
-  const parsed = parseJsonObject(raw) || {};
-  const kind = ['chat', 'image', 'video', 'ask'].includes(parsed.kind)
-    ? parsed.kind
-    : guessKindFromText(message);
-  const questions = kind === 'ask' ? normalizeQuestions(parsed.questions) : [];
-  const finalKind = (kind === 'ask' && !questions.length) ? 'chat' : kind;
-  return {
-    kind: finalKind,
-    reply: String(parsed.reply || '').trim()
-      || (finalKind === 'chat' || finalKind === 'ask'
-        ? String(raw || '').trim()
-        : 'Готовлю материал по вашему описанию.'),
-    prompt: String(parsed.prompt || message || '').trim(),
-    size: String(parsed.size || (finalKind === 'image' ? '1280*1280' : '1280*720')).replace(/x/i, '*'),
-    duration: Math.min(10, Math.max(3, Number(parsed.duration) || 5)),
-    questions,
-    actions: parsed.actions,
   };
 }
 
@@ -441,13 +281,14 @@ async function ingestRemoteUrl({
   authorAddress,
   idempotencyKey,
 }) {
-  const res = await axios.get(url, {
-    responseType: 'arraybuffer',
-    timeout: 180000,
-    maxContentLength: 80 * 1024 * 1024,
-    validateStatus: (s) => s >= 200 && s < 400,
+  const res = await safeFetchBuffer(url, {
+    timeoutMs: 180000,
+    maxBytes: 80 * 1024 * 1024,
+    maxRedirects: 3,
+    allowedContentTypes: ['image/', 'video/'],
+    headers: { Accept: 'image/*,video/*;q=0.9' },
   });
-  const mime = String(res.headers['content-type'] || mimeHint || 'application/octet-stream')
+  const mime = String(res.contentType || mimeHint || 'application/octet-stream')
     .split(';')[0]
     .trim();
   const ext = mime.includes('png') ? '.png'
@@ -457,7 +298,7 @@ async function ingestRemoteUrl({
           : mime.includes('jpeg') ? '.jpg'
             : path.extname(fileName || '') || (mime.startsWith('video/') ? '.mp4' : '.jpg');
   const tmp = path.join(os.tmpdir(), `media-agent-${crypto.randomUUID()}${ext}`);
-  await fsp.writeFile(tmp, Buffer.from(res.data));
+  await fsp.writeFile(tmp, res.body);
   const stat = await fsp.stat(tmp);
   try {
     const { row } = await contentMediaStore.ingestOneShotFromPath({
@@ -475,6 +316,7 @@ async function ingestRemoteUrl({
     if (e.code === 'USE_CHUNKED_UPLOAD') {
       const err = new Error('Сгенерированный файл слишком большой для прямой записи');
       err.status = 413;
+      err.expose = true;
       err.code = e.code;
       throw err;
     }
@@ -513,73 +355,20 @@ async function cancelJob(id) {
   return publicJob(job);
 }
 
-async function runGenerationJob(job, {
-  route,
-  intent,
-  reference,
-  ownerUserId,
-  authorAddress,
-}) {
-  if (job.status === 'cancelled') return;
-  job.status = 'generating';
-  job.updatedAt = Date.now();
-  await putJob(job);
-  try {
-    const { executeRoute } = require('./orchRouteExecution');
-    const gen = await executeRoute(
-      route,
-      () => (
-        intent.kind === 'video'
-          ? generateVideo({ route, prompt: intent.prompt, duration: intent.duration })
-          : generateImage({
-            route,
-            prompt: intent.prompt,
-            size: intent.size,
-            reference,
-          })
-      )
-    );
-    const latest = await getJob(job.id);
-    if (latest?.status === 'cancelled' || job.status === 'cancelled') return;
-    const stamp = new Date().toISOString().replace(/[:.]/g, '').slice(0, 15);
-    const fileName = intent.kind === 'video'
-      ? `listing_animation_${stamp}.mp4`
-      : `listing_photo_${stamp}.jpg`;
-    const media = await ingestRemoteUrl({
-      url: gen.url,
-      fileName,
-      mimeHint: intent.kind === 'video' ? 'video/mp4' : 'image/jpeg',
-      ownerUserId,
-      authorAddress,
-      idempotencyKey: `${job.id}:media-ingest`,
-    });
-    if (job.status === 'cancelled') return;
-    job.status = 'done';
-    job.media = media;
-    job.model = gen.model;
-    job.error = null;
-  } catch (e) {
-    if (job.status === 'cancelled') return;
-    logger.error('[mediaAgent] generation failed:', e.message);
-    job.status = 'error';
-    job.error = e.message || 'Ошибка генерации';
-    job.code = e.code || 'MEDIA_AGENT_GEN_FAILED';
-  }
-  job.updatedAt = Date.now();
-  await putJob(job);
-}
-
 function absMediaPath(rel) {
   const root = path.join(__dirname, '..');
   return path.resolve(root, String(rel || ''));
 }
 
-async function imagesFromDriveIds(ids) {
+async function imagesFromDriveIds(ids, ownerUserId) {
   const list = Array.isArray(ids) ? ids : [];
+  const owner = Number(ownerUserId);
+  if (!Number.isInteger(owner) || owner <= 0) return [];
   const out = [];
   for (const rawId of list.slice(0, 4)) {
     const row = await contentMediaStore.loadReadyMetaById(rawId);
-    if (!row || !String(row.mime_type || '').startsWith('image/')) continue;
+    if (!row || Number(row.owner_user_id) !== owner) continue;
+    if (!String(row.mime_type || '').startsWith('image/')) continue;
     if (!row.file_path) continue;
     try {
       const abs = absMediaPath(row.file_path);
@@ -602,186 +391,45 @@ function parseIdList(raw) {
   return list.map((x) => parseInt(x, 10)).filter((n) => n > 0).slice(0, 4);
 }
 
-async function startTurn({
-  message,
-  history,
-  images,
-  skillId,
-  ownerUserId,
-  authorAddress,
-  targetOwnerUserId,
-  csvText,
-  sourceFile,
-  documents,
-  sessionId,
-}) {
-  const text = String(message || '').trim();
-  const hasDocs = Boolean(documents && documents.length);
-  if (!text && !(images && images.length) && !String(csvText || '').trim() && !hasDocs) {
+/** CSV из окна агента — обычный файл хода: ведущий читает его file.parse или пускает в пакет. */
+function csvDocument(csvText, sourceFile) {
+  const text = String(csvText || '');
+  if (!text.trim()) return null;
+  return {
+    buffer: Buffer.from(text, 'utf8'),
+    filename: sourceFile || 'upload.csv',
+    mime: 'text/csv',
+    text,
+  };
+}
+
+async function startTurn(input) {
+  const text = String(input.message || '').trim();
+  const csv = csvDocument(input.csvText, input.sourceFile);
+  const documents = [...(input.documents || []), ...(csv ? [csv] : [])].slice(0, 4);
+  if (!text && !(input.images && input.images.length) && !documents.length) {
     const err = new Error('Напишите описание или приложите пример');
     err.status = 400;
+    err.expose = true;
     err.code = 'EMPTY_TURN';
     throw err;
   }
-
-  const hasFiles = Boolean(images && images.length);
-  const listingCsv = require('./listingCsv');
-  const csvParsed = csvText ? listingCsv.parseListingCsv(csvText) : { candidates: [] };
-  const planner = require('./orchPlanner');
-  const goal = await planner.classifyGoalLead({
+  const lead = require('./orchLeadLoop');
+  const result = await lead.startTurn({
     message: text,
-    csvText,
-    images,
-    csvParsed,
+    history: input.history,
     documents,
-  });
-  const cardGoal = goal === 'listing_card' || goal === 'store_card' || goal === 'tables';
-  const skipImageGate = cardGoal
-    || hasDocs
-    || Boolean(csvParsed.candidates.length)
-    || planner.defersMedia(text)
-    || /объявлен|карточк|описан/i.test(planner.normalizeGoalText(text));
-  const guessedKind = guessKindFromText(text);
-  const policyKind = looksLikeNamedEquipment(text) || guessedKind === 'image'
-    ? 'image'
-    : guessedKind;
-  const imagePolicy = evaluateImageReferencePolicy({
-    message: text,
-    kind: policyKind,
-    hasReference: hasFiles || Boolean(csvParsed.candidates.length) || hasDocs,
-  });
-  /* Гейт исходника для карточки — после принятого описания (orchCardMedia), не здесь. */
-  if (!skipImageGate && !imagePolicy.allowed) {
-    logger.info('[media-agent] turn', {
-      goal,
-      code: 'NEED_INPUT',
-      reason: imagePolicy.reason,
-      preview: text.slice(0, 160),
-    });
-    return {
-      kind: 'ask',
-      code: 'NEED_INPUT',
-      reply: imagePolicy.reason === 'named_equipment_requires_reference'
-        ? 'Не запускаю генерацию конкретной техники без исходного фото.'
-        : 'Сначала выберите источник изображения.',
-      questions: [referenceQuestion(imagePolicy.reason)],
-      actions: [],
-      job: null,
-    };
-  }
-
-  const continued = await planner.continueCardBrief({
-    message: text,
-    ownerUserId,
-    sessionId,
-  });
-  if (continued) {
-    logger.info('[media-agent] turn', {
-      goal,
-      kind: continued.kind,
-      job: continued.job?.id || null,
-      stage: 'continue_brief',
-      preview: text.slice(0, 160),
-    });
-    return continued;
-  }
-
-  const enriched = await planner.continueTableEnrich({
-    message: text,
-    ownerUserId,
-  });
-  if (enriched) {
-    logger.info('[media-agent] turn', {
-      goal,
-      kind: enriched.kind,
-      job: enriched.job?.id || null,
-      stage: 'table_enrich',
-      preview: text.slice(0, 160),
-    });
-    return enriched;
-  }
-
-  const planned = await planner.startFromTurn({
-    message: text,
-    csvText,
-    csvParsed,
-    images,
-    documents,
-    ownerUserId,
-    targetOwnerUserId: targetOwnerUserId || ownerUserId,
-    sourceFile,
-    skillId,
-    sessionId,
-  });
-  if (planned) {
-    logger.info('[media-agent] turn', {
-      goal,
-      kind: planned.kind,
-      options: (planned.options || []).map((item) => item.id),
-      job: planned.job?.id || null,
-      preview: text.slice(0, 160),
-    });
-    return planned;
-  }
-
-  const intent = await parseIntent({
-    message: text || 'Сделай продающее фото по приложенным примерам.',
-    history,
-    images,
-    skillId,
-  });
-  const actions = normalizeActions(intent.actions, { hasFiles, kind: intent.kind });
-  const latePolicy = evaluateImageReferencePolicy({
-    message: text,
-    kind: intent.kind,
-    hasReference: hasFiles,
-  });
-  if (!skipImageGate && !latePolicy.allowed) {
-    logger.info('[media-agent] turn', {
-      goal,
-      code: 'NEED_INPUT',
-      reason: latePolicy.reason,
-      stage: 'late',
-      preview: text.slice(0, 160),
-    });
-    return {
-      kind: 'ask',
-      code: 'NEED_INPUT',
-      reply: latePolicy.reason === 'named_equipment_requires_reference'
-        ? 'Не запускаю генерацию конкретной техники без исходного фото.'
-        : 'Сначала выберите источник изображения.',
-      questions: [referenceQuestion(latePolicy.reason)],
-      actions,
-      job: null,
-    };
-  }
-
-  if (intent.kind === 'chat' || intent.kind === 'ask') {
-    return {
-      kind: intent.kind,
-      reply: intent.reply,
-      questions: intent.questions || [],
-      actions,
-      job: null,
-    };
-  }
-
-  const mediaPlan = await planner.startFromTurn({
-    message: text,
-    images,
-    ownerUserId,
-    targetOwnerUserId: targetOwnerUserId || ownerUserId,
-    sourceFile,
-    skillId,
-  });
-  if (mediaPlan) return mediaPlan;
-  return {
-    kind: 'ask',
-    reply: intent.reply || 'Нужен явный выбор варианта до генерации.',
-    questions: intent.questions || [],
-    actions,
-    job: null,
-  };
+    images: input.images || [],
+    ownerUserId: input.ownerUserId,
+    sessionId: input.sessionId,
+    skill: input.skillId ? await mediaAgentSkills.getSkillPrompt(input.skillId) : '',
+    mentions: input.mentions || [],
+    planMode: Boolean(input.planMode),
+    model: String(input.leadModel || ''),
+    can: input.can,
+  }, { ...(input.leadHooks || {}), background: input.background === true });
+  logger.info('[media-agent] lead turn', { job: result.job?.id || null, status: result.job?.status || null });
+  return result;
 }
 
 function publicJob(job) {

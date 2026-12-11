@@ -12,47 +12,72 @@
 
 <template>
   <nav class="broadcast-nav">
-    <router-link
+    <a
       v-for="item in navItems"
       :key="item.name"
-      :to="getNavTarget(item.name)"
+      href="#"
       class="broadcast-nav-link"
-      active-class="is-active"
+      :class="{ 'is-active': isNavActive(item.name) }"
+      @click.prevent="goNav(item.name)"
     >
       {{ t(item.labelKey) }}
-    </router-link>
+    </a>
   </nav>
 </template>
 
 <script setup>
-import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 
 const BROADCAST_IDS_STORAGE_KEY = 'broadcastRecipientIds';
+const BROADCAST_SELECTED_CAMPAIGN_IDS_KEY = 'broadcastSelectedCampaignIds';
 
 const { t } = useI18n();
 const route = useRoute();
+const router = useRouter();
 
 const navItems = [
   { name: 'contacts-broadcast', labelKey: 'contacts.broadcast.nav.create' },
-  { name: 'contacts-broadcast-agent', labelKey: 'contacts.broadcast.nav.agent' },
+  { name: 'ai-broadcast-agent-settings', labelKey: 'contacts.broadcast.nav.agent' },
   { name: 'contacts-broadcast-analytics', labelKey: 'contacts.broadcast.nav.analytics' },
   { name: 'contacts-broadcast-history', labelKey: 'contacts.broadcast.nav.history' },
 ];
 
-const preservedQuery = computed(() => {
-  const ids = route.query.ids || sessionStorage.getItem(BROADCAST_IDS_STORAGE_KEY);
-  return ids ? { ids: String(ids) } : {};
-});
-
 function getNavTarget(routeName) {
-  const query = preservedQuery.value;
-  if (Object.keys(query).length) {
-    return { name: routeName, query };
+  // Аналитика — чекбоксы Истории (sessionStorage) или ?campaignIds= в URL
+  if (routeName === 'contacts-broadcast-analytics') {
+    const fromQuery = route.query.campaignIds || route.query.campaign_ids;
+    const fromHistorySelection = sessionStorage.getItem(BROADCAST_SELECTED_CAMPAIGN_IDS_KEY);
+    const campaignIds = fromQuery || fromHistorySelection;
+    return campaignIds
+      ? { name: routeName, query: { campaignIds: String(campaignIds) } }
+      : { name: routeName };
+  }
+
+  // Создание / агент — сохраняем выбор контактов
+  if (routeName === 'contacts-broadcast' || routeName === 'ai-broadcast-agent-settings') {
+    const ids = route.query.ids || sessionStorage.getItem(BROADCAST_IDS_STORAGE_KEY);
+    return ids
+      ? { name: routeName, query: { ids: String(ids) } }
+      : { name: routeName };
   }
 
   return { name: routeName };
+}
+
+function goNav(routeName) {
+  // Читаем sessionStorage в момент клика (computed не видит запись из Истории)
+  router.push(getNavTarget(routeName));
+}
+
+function isNavActive(routeName) {
+  if (route.name === routeName) return true;
+  // Детали кампании — тоже «История»
+  if (routeName === 'contacts-broadcast-history'
+    && route.name === 'contacts-broadcast-campaign') {
+    return true;
+  }
+  return false;
 }
 </script>
 
@@ -74,6 +99,7 @@ function getNavTarget(routeName) {
   text-decoration: none;
   font-size: var(--font-size-md);
   transition: background 0.2s, border-color 0.2s, color 0.2s;
+  cursor: pointer;
 }
 
 .broadcast-nav-link:hover {

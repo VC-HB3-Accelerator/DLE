@@ -112,6 +112,12 @@ function parsePageSettings(settings) {
   return {};
 }
 
+function listingPriceFromSettings(settings) {
+  const v = parsePageSettings(settings).listing_price;
+  if (v == null) return '';
+  return String(v).trim();
+}
+
 function parseListingMedia(settings) {
   const lm = parsePageSettings(settings).listing_media;
   if (!lm || typeof lm !== 'object') return { photos: [], video: null };
@@ -181,7 +187,28 @@ function attachCoverToPage(page) {
   };
 }
 
-function buildCoverHtml(cover, title, escapeHtml) {
+/** Ширина колонки карточки объявления — для выбора размера из srcset. */
+const LISTING_COVER_SIZES = '(max-width: 840px) 100vw, 800px';
+
+/** Уменьшенные WebP для фото /v/<id> (?w=&fm=, см. mediaWatermarkService); '' — для других адресов. */
+function listingCoverSrcset(url) {
+  const s = String(url || '').trim();
+  if (!/\/v\/[A-Za-z0-9_-]+/.test(s)) return '';
+  const { VARIANT_WIDTHS } = require('../services/mediaWatermarkService');
+  const sep = s.includes('?') ? '&' : '?';
+  return VARIANT_WIDTHS.map((w) => `${s}${sep}w=${w}&fm=webp ${w}w`).join(', ');
+}
+
+/** <link rel="preload"> для обложки карточки: браузер грузит фото первым, до скриптов. */
+function buildCoverPreloadHtml(cover, escapeHtml) {
+  if (!cover?.cover_url || cover.cover_type === 'video') return '';
+  const srcset = listingCoverSrcset(cover.cover_url);
+  if (!srcset) return '';
+  return `\n  <link rel="preload" as="image" type="image/webp" imagesrcset="${escapeHtml(srcset)}" imagesizes="${LISTING_COVER_SIZES}" fetchpriority="high">`;
+}
+
+/** eager: обложка в первом экране (карточка) — без lazy, с высоким приоритетом загрузки (LCP). */
+function buildCoverHtml(cover, title, escapeHtml, { eager = false } = {}) {
   if (!cover?.cover_url) return '';
   const coverSrc = cover.cover_url.startsWith('http')
     ? cover.cover_url
@@ -191,7 +218,11 @@ function buildCoverHtml(cover, title, escapeHtml) {
     return `<div class="article-cover"><video src="${escapeHtml(coverSrc)}" muted playsinline preload="metadata" class="article-cover-video"></video></div>`;
   }
 
-  return `<div class="article-cover"><img src="${escapeHtml(coverSrc)}" alt="${escapeHtml(title || '')}" loading="lazy"></div>`;
+  const loadAttrs = eager ? 'fetchpriority="high" decoding="async"' : 'loading="lazy"';
+  const img = `<img src="${escapeHtml(coverSrc)}" alt="${escapeHtml(title || '')}" ${loadAttrs}>`;
+  const srcset = eager ? listingCoverSrcset(coverSrc) : '';
+  if (!srcset) return `<div class="article-cover">${img}</div>`;
+  return `<div class="article-cover"><picture><source type="image/webp" srcset="${escapeHtml(srcset)}" sizes="${LISTING_COVER_SIZES}">${img}</picture></div>`;
 }
 
 function parsePageSeo(seo) {
@@ -206,6 +237,25 @@ function parsePageSeo(seo) {
     }
   }
   return {};
+}
+
+/** Копия LISTING_META_TITLE_SUFFIX из frontend/src/constants/listingSeo.js (менять обе). */
+const LISTING_META_TITLE_SUFFIX = ' | Маркетплейс для бизнеса — B2-B4.COM';
+
+/** <title> объявления: полное название + окончание сайта (seo.title из БД не используется). */
+function listingMetaTitle(title) {
+  const text = String(title || '').trim();
+  return text ? `${text}${LISTING_META_TITLE_SUFFIX}` : '';
+}
+
+/** Видимый заголовок объявления (лента, H1): Meta Title без окончания; иначе полный title. */
+function listingDisplayTitle(title, seo) {
+  const meta = String(parsePageSeo(seo).title || '').trim();
+  if (meta.endsWith(LISTING_META_TITLE_SUFFIX)) {
+    const short = meta.slice(0, -LISTING_META_TITLE_SUFFIX.length).trim();
+    if (short) return short;
+  }
+  return String(title || '').trim();
 }
 
 function absolutizeMediaUrl(url, baseUrl) {
@@ -303,9 +353,14 @@ module.exports = {
   attachCoverToPage,
   normalizeCoverUrl,
   isUploadMediaUrl,
+  listingCoverSrcset,
+  buildCoverPreloadHtml,
   buildCoverHtml,
   parsePageSeo,
+  listingMetaTitle,
+  listingDisplayTitle,
   parsePageSettings,
+  listingPriceFromSettings,
   parseListingMedia,
   resolveSharePreview,
   stripWatermarkQuery,

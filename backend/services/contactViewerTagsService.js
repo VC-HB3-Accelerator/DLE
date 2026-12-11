@@ -185,7 +185,7 @@ async function listDictionaryTags(viewerUserId) {
 async function createDictionaryTag(viewerUserId, { name, description = '' } = {}) {
   const label = String(name || '').trim();
   if (!label) {
-    throw Object.assign(new Error('name required'), { status: 400 });
+    throw Object.assign(new Error('name required'), { expose: true, status: 400 });
   }
   const tableId = await ensureMyTagsDictionary(viewerUserId);
   const key = encryptionKey();
@@ -239,7 +239,7 @@ async function assertTagsInMyDictionary(viewerUserId, tagIds) {
   const ok = new Set(rows.map((r) => Number(r.id)));
   const bad = ids.filter((id) => !ok.has(id));
   if (bad.length) {
-    throw Object.assign(new Error('tag_id не из словаря «Мои теги»'), { status: 400, badTagIds: bad });
+    throw Object.assign(new Error('tag_id не из словаря «Мои теги»'), { expose: true, status: 400, badTagIds: bad });
   }
   return ids;
 }

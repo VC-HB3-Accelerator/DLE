@@ -26,6 +26,7 @@ async function createTable({ name, description = '', ragSource = false, ownerUse
   if (!title) {
     const error = new Error('Как назвать таблицу?');
     error.status = 400;
+    error.expose = true;
     error.code = 'TABLE_NAME_REQUIRED';
     throw error;
   }
@@ -33,6 +34,7 @@ async function createTable({ name, description = '', ragSource = false, ownerUse
   if (!Number.isInteger(owner) || owner <= 0) {
     const error = new Error('Нет владельца беседы');
     error.status = 403;
+    error.expose = true;
     error.code = 'OWNER_REQUIRED';
     throw error;
   }
@@ -80,12 +82,14 @@ async function addColumns({ tableId, columns, ownerUserId }, hooks = {}) {
   if (!specs.length) {
     const error = new Error('Какие колонки?');
     error.status = 400;
+    error.expose = true;
     error.code = 'COLUMNS_REQUIRED';
     throw error;
   }
   if (hooks.addColumns) {
     return hooks.addColumns({ tableId, columns: specs, ownerUserId });
   }
+  await assertOwner(tableId, ownerUserId);
   const db = require('../db');
   const encryptionUtils = require('../utils/encryptionUtils');
   const encryptionKey = encryptionUtils.getEncryptionKey();
@@ -120,23 +124,34 @@ async function addRows({ tableId, columns, rows, ownerUserId }, hooks = {}) {
   if (!list.length) {
     const error = new Error('Нет строк для записи');
     error.status = 400;
+    error.expose = true;
     error.code = 'ROWS_REQUIRED';
     throw error;
   }
   if (hooks.addRows) {
     return hooks.addRows({ tableId, columns, rows: list, ownerUserId });
   }
+  const id = await assertOwner(tableId, ownerUserId);
   const db = require('../db');
   const encryptionUtils = require('../utils/encryptionUtils');
   const encryptionKey = encryptionUtils.getEncryptionKey();
+  const own = (await db.getQuery()(
+    `SELECT id, decrypt_text(name_encrypted, $2) AS name, placeholder
+     FROM user_columns WHERE table_id = $1`,
+    [id, encryptionKey]
+  )).rows;
+  const asked = Array.isArray(columns) && columns.length
+    ? new Set(columns.map((col) => Number(col?.id)).filter((n) => n > 0))
+    : null;
+  const targets = asked ? own.filter((col) => asked.has(Number(col.id))) : own;
   const created = [];
   for (const row of list) {
     const inserted = await db.getQuery()(
       'INSERT INTO user_rows (table_id) VALUES ($1) RETURNING id',
-      [tableId]
+      [id]
     );
     const rowId = inserted.rows[0].id;
-    for (const col of columns || []) {
+    for (const col of targets) {
       const value = row[col.name] ?? row[col.placeholder] ?? '';
       if (value === '' || value == null) continue;
       await db.getQuery()(
@@ -150,7 +165,7 @@ async function addRows({ tableId, columns, rows, ownerUserId }, hooks = {}) {
     created.push({ id: rowId });
   }
   return {
-    table_id: tableId,
+    table_id: id,
     row_count: created.length,
     rows: created,
     owner_user_id: ownerUserId,
@@ -163,12 +178,14 @@ async function assertOwner(tableId, ownerUserId) {
   if (!Number.isInteger(owner) || owner <= 0) {
     const error = new Error('Нет владельца беседы');
     error.status = 403;
+    error.expose = true;
     error.code = 'OWNER_REQUIRED';
     throw error;
   }
   if (!Number.isInteger(id) || id <= 0) {
     const error = new Error('Нет таблицы');
     error.status = 400;
+    error.expose = true;
     error.code = 'TABLE_REQUIRED';
     throw error;
   }
@@ -180,12 +197,14 @@ async function assertOwner(tableId, ownerUserId) {
   if (!rows[0]) {
     const error = new Error('Таблица не найдена');
     error.status = 404;
+    error.expose = true;
     error.code = 'TABLE_NOT_FOUND';
     throw error;
   }
   if (Number(rows[0].created_by) !== owner) {
     const error = new Error('Чужая таблица');
     error.status = 404;
+    error.expose = true;
     error.code = 'TABLE_NOT_FOUND';
     throw error;
   }
@@ -236,18 +255,80 @@ async function loadGrid({ tableId, ownerUserId }, hooks = {}) {
   };
 }
 
+async function listTables({ ownerUserId, query = '' }, hooks = {}) {
+  const owner = Number(ownerUserId);
+  if (!Number.isInteger(owner) || owner <= 0) {
+    const error = new Error('Нет владельца беседы');
+    error.status = 403;
+    error.expose = true;
+    error.code = 'OWNER_REQUIRED';
+    throw error;
+  }
+  const found = hooks.listTables
+    ? await hooks.listTables({ ownerUserId: owner })
+    : await (async () => {
+      const db = require('../db');
+      const encryptionUtils = require('../utils/encryptionUtils');
+      const encryptionKey = encryptionUtils.getEncryptionKey();
+      const { rows } = await db.getQuery()(
+        `SELECT t.id, decrypt_text(t.name_encrypted, $2) AS name,
+                decrypt_text(t.description_encrypted, $2) AS description,
+                t.is_rag_source_id, t.created_by,
+                (SELECT COUNT(*)::int FROM user_rows r WHERE r.table_id = t.id) AS row_count
+         FROM user_tables t
+         WHERE t.created_by = $1 OR t.is_rag_source_id = 1
+         ORDER BY t.id DESC
+         LIMIT 300`,
+        [owner, encryptionKey]
+      );
+      return rows;
+    })();
+  const needle = String(query || '').trim().toLowerCase();
+  return {
+    tables: found
+      .filter((row) => !needle || String(row.name || '').toLowerCase().includes(needle))
+      .slice(0, 50)
+      .map((row) => ({
+        table_id: Number(row.id),
+        name: row.name || '',
+        description: row.description || '',
+        row_count: Number(row.row_count) || 0,
+        rag_source: Number(row.is_rag_source_id) === 1,
+        own: Number(row.created_by) === owner,
+      })),
+  };
+}
+
 async function applyPatches({ tableId, patches, ownerUserId }, hooks = {}) {
   if (hooks.applyPatches) return hooks.applyPatches({ tableId, patches, ownerUserId });
   const id = await assertOwner(tableId, ownerUserId);
   const db = require('../db');
   const encryptionUtils = require('../utils/encryptionUtils');
   const encryptionKey = encryptionUtils.getEncryptionKey();
+  const list = patches || [];
+  const [ownRows, ownCols] = await Promise.all([
+    db.getQuery()(
+      'SELECT id FROM user_rows WHERE table_id = $1 AND id = ANY($2::int[])',
+      [id, list.map((patch) => Number(patch.row_id)).filter((n) => Number.isInteger(n) && n > 0)]
+    ),
+    db.getQuery()('SELECT id FROM user_columns WHERE table_id = $1', [id]),
+  ]);
+  const rowSet = new Set(ownRows.rows.map((row) => Number(row.id)));
+  const colSet = new Set(ownCols.rows.map((col) => Number(col.id)));
+  const current = new Map(rowSet.size ? (await db.getQuery()(
+    `SELECT row_id, column_id, decrypt_text(value_encrypted, $2) AS value
+     FROM user_cell_values WHERE row_id = ANY($1::int[])`,
+    [[...rowSet], encryptionKey]
+  )).rows.map((cell) => [`${cell.row_id}:${cell.column_id}`, cell.value ?? '']) : []);
+  const before = [];
   let count = 0;
-  for (const patch of patches || []) {
+  for (const patch of list) {
     const rowId = Number(patch.row_id);
     const columnId = Number(patch.column_id);
     const value = String(patch.value || '').trim();
-    if (!rowId || !columnId || !value) continue;
+    if (!rowSet.has(rowId) || !colSet.has(columnId) || !value) continue;
+    const key = `${rowId}:${columnId}`;
+    before.push({ row_id: rowId, column_id: columnId, value: current.has(key) ? current.get(key) : null, after: value });
     await db.getQuery()(
       `INSERT INTO user_cell_values (row_id, column_id, value_encrypted)
        VALUES ($1, $2, encrypt_text($3, $4))
@@ -257,7 +338,11 @@ async function applyPatches({ tableId, patches, ownerUserId }, hooks = {}) {
     );
     count += 1;
   }
-  return { table_id: id, count };
+  return {
+    table_id: id,
+    count,
+    ...(before.length ? { undo: { kind: 'cells', table_id: id, label: `Таблица #${id}`, before } } : {}),
+  };
 }
 
 module.exports = {
@@ -265,6 +350,7 @@ module.exports = {
   addColumns,
   addRows,
   loadGrid,
+  listTables,
   applyPatches,
   tableEditorPath,
   columnType,

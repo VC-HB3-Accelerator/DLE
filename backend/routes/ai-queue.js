@@ -85,7 +85,7 @@ router.post('/task', requireAuth, async (req, res) => {
     logger.error('[AIQueue] Error adding task:', error);
     res.status(500).json({
       success: false,
-      error: error.message || 'Failed to add task to queue'
+      error: 'Failed to add task to queue'
     });
   }
 });

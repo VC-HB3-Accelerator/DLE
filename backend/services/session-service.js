@@ -43,6 +43,20 @@ class SessionService {
   }
 
   /**
+   * Новый id сессии при входе (защита от подмены сессии): данные гостя (guestId, pendingEmail и т.п.) переносятся.
+   * После вызова работать только с req.session — старый объект сессии больше не сохраняется.
+   * @param {import('express').Request} req
+   */
+  async regenerateKeepingData(req) {
+    const keep = { ...req.session };
+    delete keep.cookie;
+    await new Promise((resolve, reject) => {
+      req.session.regenerate((err) => (err ? reject(err) : resolve()));
+    });
+    Object.assign(req.session, keep);
+  }
+
+  /**
    * Связывает гостевые сообщения с пользователем после аутентификации
    * @param {Object} session - Объект сессии Express
    * @param {number} userId - ID пользователя

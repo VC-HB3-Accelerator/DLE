@@ -93,6 +93,16 @@ function initWSS(server) {
       wsClients.set('anonymous', new Set());
     }
     wsClients.get('anonymous').add(ws);
+
+    // Пользователь сокета — только из серверной сессии (cookie), не из сообщения клиента.
+    ws.sessionUser = resolveSessionUser(req).then((user) => {
+      if (user && ws.readyState === WebSocket.OPEN) {
+        ws.userId = user.userId;
+        ws.dataScope = user.dataScope;
+        authenticateUser(ws, user.userId);
+      }
+      return user;
+    });
     
     // Обработка сообщений от клиента
     ws.on('message', (message) => {
@@ -101,8 +111,24 @@ function initWSS(server) {
         // console.log('📨 [WebSocket] Получено сообщение:', data);
         
         if (data.type === 'auth' && data.userId) {
-          // Аутентификация пользователя
-          authenticateUser(ws, data.userId);
+          ws.sessionUser.then((user) => {
+            if (user && String(user.userId) === String(data.userId) && ws.readyState === WebSocket.OPEN) {
+              clearGuestRegistration(ws);
+              authenticateUser(ws, user.userId);
+              ws.send(JSON.stringify({ type: 'auth-success', userId: user.userId }));
+            }
+          });
+        }
+
+        // Web-гость: подписка на live-обновления своей ленты (без session userId)
+        if (data.type === 'guest-auth' && data.guestId) {
+          const ok = registerGuestSocket(ws, data.guestId);
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({
+              type: ok ? 'guest-auth-success' : 'guest-auth-error',
+              guestId: ok ? normalizeWebGuestId(data.guestId) : null
+            }));
+          }
         }
         
         if (data.type === 'ping') {
@@ -173,9 +199,79 @@ function initWSS(server) {
   // console.log('🚀 [WebSocket] Сервер запущен на /ws');
 }
 
+function resolveSessionUser(req) {
+  return new Promise((resolve) => {
+    try {
+      const sessionConfig = require('./config/session');
+      sessionConfig.sessionMiddleware(req, {}, (err) => {
+        const s = req.session;
+        const authed = !err && s && s.userId && (s.authenticated || s.authType);
+        if (!authed) return resolve(null);
+        const userId = Number(s.userId);
+        require('./services/accessResolverService').resolveAccess(userId)
+          .then((access) => resolve({ userId, dataScope: access?.dataScope || null }))
+          .catch(() => resolve({ userId, dataScope: null }));
+      });
+    } catch (error) {
+      logger.debug('[WebSocket] session parse:', error.message);
+      resolve(null);
+    }
+  });
+}
+
+function normalizeWebGuestId(raw) {
+  const id = String(raw || '').trim().toLowerCase();
+  if (!/^guest_[a-f0-9]{16,64}$/.test(id)) return null;
+  return id;
+}
+
+function guestWsKey(guestId) {
+  const id = normalizeWebGuestId(guestId);
+  return id ? `guest:${id}` : null;
+}
+
+/** guestId из localStorage или identifier `web:guest_…` */
+function webGuestIdFromIdentifier(identifier) {
+  const raw = String(identifier || '').trim();
+  if (!raw) return null;
+  if (raw.startsWith('web:')) {
+    return normalizeWebGuestId(raw.slice(4));
+  }
+  return normalizeWebGuestId(raw);
+}
+
+function clearGuestRegistration(ws) {
+  if (!ws?.guestWsKey) return;
+  const set = wsClients.get(ws.guestWsKey);
+  if (set) {
+    set.delete(ws);
+    if (set.size === 0) wsClients.delete(ws.guestWsKey);
+  }
+  ws.guestWsKey = null;
+  ws.guestId = null;
+}
+
+function registerGuestSocket(ws, guestIdRaw) {
+  const guestId = normalizeWebGuestId(guestIdRaw);
+  const key = guestWsKey(guestId);
+  if (!ws || !key) return false;
+
+  clearGuestRegistration(ws);
+  if (wsClients.has('anonymous')) {
+    wsClients.get('anonymous').delete(ws);
+  }
+
+  if (!wsClients.has(key)) {
+    wsClients.set(key, new Set());
+  }
+  wsClients.get(key).add(ws);
+  ws.guestWsKey = key;
+  ws.guestId = guestId;
+  return true;
+}
+
 function authenticateUser(ws, userId) {
-  // console.log(`🔐 [WebSocket] Аутентификация пользователя ${userId}`);
-  
+  clearGuestRegistration(ws);
   // Удаляем из анонимных
   if (wsClients.has('anonymous')) {
     wsClients.get('anonymous').delete(ws);
@@ -186,23 +282,39 @@ function authenticateUser(ws, userId) {
     wsClients.set(userId.toString(), new Set());
   }
   wsClients.get(userId.toString()).add(ws);
-  
-  // Отправляем подтверждение
-  ws.send(JSON.stringify({ 
-    type: 'auth-success', 
-    userId: userId 
-  }));
+  ws.userId = userId;
+}
+
+function forEachAuthenticatedClient(callback) {
+  for (const [userId, clients] of wsClients.entries()) {
+    if (userId === 'anonymous' || String(userId).startsWith('guest:')) continue;
+    for (const ws of clients) {
+      if (ws.readyState === WebSocket.OPEN && ws.userId) callback(ws);
+    }
+  }
+}
+
+function broadcastToAuthenticatedClients(message) {
+  forEachAuthenticatedClient((ws) => ws.send(message));
+}
+
+function sendToGuestSockets(guestId, payload) {
+  const key = guestWsKey(guestId);
+  if (!key || !wsClients.has(key)) return 0;
+  const message = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  let n = 0;
+  for (const ws of wsClients.get(key)) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(message);
+      n += 1;
+    }
+  }
+  return n;
 }
 
 function broadcastContactsUpdate() {
   // console.log('📢 [WebSocket] Отправка обновления контактов всем клиентам');
-  for (const [userId, clients] of wsClients.entries()) {
-    for (const ws of clients) {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'contacts-updated' }));
-      }
-    }
-  }
+  broadcastToAuthenticatedClients(JSON.stringify({ type: 'contacts-updated' }));
 }
 
 function broadcastMessagesUpdate(arg) {
@@ -215,13 +327,25 @@ function broadcastMessagesUpdate(arg) {
     conversationId,
     timestamp: Date.now()
   });
-  for (const [, clients] of wsClients.entries()) {
-    for (const ws of clients) {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(message);
-      }
-    }
+  broadcastToAuthenticatedClients(message);
+}
+
+/**
+ * Лайв гостевого чата: пуш web-вкладке гостя + редакторам (список/карточка).
+ * @param {string} identifierOrGuestId — `web:guest_…` или `guest_…`
+ */
+function broadcastGuestChatUpdate(identifierOrGuestId) {
+  const guestId = webGuestIdFromIdentifier(identifierOrGuestId);
+  const payload = {
+    type: 'messages-updated',
+    guestId: guestId || null,
+    timestamp: Date.now()
+  };
+  if (guestId) {
+    sendToGuestSockets(guestId, payload);
   }
+  broadcastMessagesUpdate();
+  broadcastContactsUpdate();
 }
 
 /** Участникам конференции: обновить карточки invites без F5. */
@@ -230,7 +354,7 @@ function broadcastConferenceInvitesUpdate() {
     type: 'conference-invites-updated',
     timestamp: Date.now()
   });
-  broadcastToAllClients(message);
+  broadcastToAuthenticatedClients(message);
 }
 
 function broadcastChatMessage(message, targetUserId = null) {
@@ -253,18 +377,26 @@ function broadcastChatMessage(message, targetUserId = null) {
       }
     }
   } else {
-    // Отправляем всем
-    for (const [userId, clients] of wsClients.entries()) {
-      for (const ws of clients) {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ 
-            type: 'chat-message', 
-            message 
-          }));
-        }
-      }
+    broadcastToAuthenticatedClients(JSON.stringify({
+      type: 'chat-message',
+      message
+    }));
+  }
+}
+
+/** Событие ведущего агента — только сокетам владельца задачи. */
+function sendLeadEvent(userId, event) {
+  const clients = userId ? wsClients.get(String(userId)) : null;
+  if (!clients) return 0;
+  const message = JSON.stringify({ type: 'lead-event', ...event });
+  let sent = 0;
+  for (const ws of clients) {
+    if (ws.readyState === WebSocket.OPEN && Number(ws.userId) === Number(userId)) {
+      ws.send(message);
+      sent += 1;
     }
   }
+  return sent;
 }
 
 function broadcastConversationUpdate(conversationId, targetUserId = null) {
@@ -289,27 +421,14 @@ function broadcastConversationUpdate(conversationId, targetUserId = null) {
       }
     }
   } else {
-    // Отправляем всем
-    for (const [userId, clients] of wsClients.entries()) {
-      for (const ws of clients) {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify(payload));
-        }
-      }
-    }
+    broadcastToAuthenticatedClients(JSON.stringify(payload));
   }
 }
 
 function broadcastTableUpdate(tableId) {
   // console.log('📢 [WebSocket] Отправка обновления таблицы', tableId);
   const payload = { type: 'table-updated', tableId };
-    for (const [userId, clients] of wsClients.entries()) {
-      for (const ws of clients) {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify(payload));
-      }
-    }
-  }
+  broadcastToAuthenticatedClients(JSON.stringify(payload));
 }
 
 function broadcastTableRelationsUpdate(tableId, rowId, targetUserId = null) {
@@ -336,14 +455,7 @@ function broadcastTableRelationsUpdate(tableId, rowId, targetUserId = null) {
       }
     }
   } else {
-    // Отправляем всем
-    for (const [userId, clients] of wsClients.entries()) {
-      for (const ws of clients) {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify(payload));
-        }
-      }
-    }
+    broadcastToAuthenticatedClients(JSON.stringify(payload));
   }
 }
 
@@ -363,12 +475,9 @@ function broadcastTagsUpdate(targetUserId = null, rowId = null) {
     });
     
     let sentCount = 0;
-    // Отправляем всем подключенным клиентам
-    wss.clients.forEach((client) => {
-      if (client.readyState === WebSocket.OPEN) {
-        client.send(message);
-        sentCount++;
-      }
+    forEachAuthenticatedClient((client) => {
+      client.send(message);
+      sentCount++;
     });
     
     // console.log(`🔔 [WebSocket] Отправлено tags-updated ${sentCount} клиентам`);
@@ -410,16 +519,10 @@ function getStats() {
 // Функция для отправки уведомлений о статусе AI
 function broadcastAIStatus(status) {
   // console.log('📢 [WebSocket] Отправка статуса AI всем клиентам');
-  for (const [userId, clients] of wsClients.entries()) {
-    for (const ws of clients) {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ 
-          type: 'ai-status', 
-          status 
-        }));
-      }
-    }
-  }
+  broadcastToAuthenticatedClients(JSON.stringify({
+    type: 'ai-status',
+    status
+  }));
 }
 
 // Blockchain уведомления
@@ -485,7 +588,7 @@ function broadcastAuthTokenAdded(tokenData) {
     }
   });
   
-  broadcastToAllClients(message);
+  broadcastToAuthenticatedClients(message);
 }
 
 function broadcastAuthTokenDeleted(tokenData) {
@@ -497,7 +600,7 @@ function broadcastAuthTokenDeleted(tokenData) {
     }
   });
   
-  broadcastToAllClients(message);
+  broadcastToAuthenticatedClients(message);
 }
 
 function broadcastAuthTokenUpdated(tokenData) {
@@ -509,7 +612,7 @@ function broadcastAuthTokenUpdated(tokenData) {
     }
   });
   
-  broadcastToAllClients(message);
+  broadcastToAuthenticatedClients(message);
 }
 
 // Функции для балансов токенов
@@ -568,14 +671,11 @@ function broadcastDeploymentUpdate(data) {
   
   logger.debug('📡 [WebSocket] Отправляем сообщение:', message);
   
-  // Отправляем всем подключенным клиентам
-  wss.clients.forEach(client => {
-    if (client.readyState === WebSocket.OPEN) {
-      try {
-        client.send(message);
-      } catch (error) {
-        logger.error('[WebSocket] Ошибка при отправке deployment update:', error);
-      }
+  forEachAuthenticatedClient((client) => {
+    try {
+      client.send(message);
+    } catch (error) {
+      logger.error('[WebSocket] Ошибка при отправке deployment update:', error);
     }
   });
   
@@ -586,7 +686,8 @@ function broadcastDeploymentUpdate(data) {
  * Прогресс / статус кампании рассылки (prepare + send).
  * Клиент слушает type: broadcast-campaign-updated вместо частого HTTP poll.
  */
-function broadcastCampaignUpdate(payload = {}) {
+function broadcastCampaignUpdate(payload = {}, { senderId = null } = {}) {
+  if (!wss) return;
   const message = JSON.stringify({
     type: 'broadcast-campaign-updated',
     campaign: payload.campaign || null,
@@ -596,17 +697,91 @@ function broadcastCampaignUpdate(payload = {}) {
     timestamp: Date.now()
   });
 
-  broadcastToAllClients(message);
+  wss.clients.forEach((client) => {
+    if (client.readyState !== WebSocket.OPEN || !client.userId) return;
+    const isSender = senderId != null && Number(client.userId) === Number(senderId);
+    if (isSender || client.dataScope === 'global') {
+      client.send(message);
+    }
+  });
 }
 
 // broadcastModulesUpdate удалена - используем deploymentWebSocketService.broadcastToDLE
+
+function isUserOnline(userId) {
+  const clients = userId ? wsClients.get(String(userId)) : null;
+  if (!clients) return false;
+  for (const ws of clients) {
+    if (ws.readyState === WebSocket.OPEN && Number(ws.userId) === Number(userId)) return true;
+  }
+  return false;
+}
+
+function isGuestOnline(guestId) {
+  const key = guestWsKey(guestId);
+  const clients = key ? wsClients.get(key) : null;
+  if (!clients) return false;
+  for (const ws of clients) {
+    if (ws.readyState === WebSocket.OPEN) return true;
+  }
+  return false;
+}
+
+function sendToUser(userId, payload) {
+  const clients = userId ? wsClients.get(String(userId)) : null;
+  if (!clients) return 0;
+  const message = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  let sent = 0;
+  for (const ws of clients) {
+    if (ws.readyState === WebSocket.OPEN && Number(ws.userId) === Number(userId)) {
+      ws.send(message);
+      sent += 1;
+    }
+  }
+  return sent;
+}
+
+function broadcastAuthRevoked(userId, { reason = 'logout' } = {}) {
+  const clients = userId ? wsClients.get(String(userId)) : null;
+  if (!clients) return 0;
+  let sent = 0;
+  const message = JSON.stringify({
+    type: 'auth-revoked',
+    userId: Number(userId),
+    reason,
+    timestamp: Date.now()
+  });
+  for (const ws of clients) {
+    if (ws.readyState !== WebSocket.OPEN || Number(ws.userId) !== Number(userId)) continue;
+    ws.send(message);
+    sent += 1;
+    setTimeout(() => {
+      try {
+        if (ws.readyState === WebSocket.OPEN) ws.close(4001, 'auth-revoked');
+      } catch (_) {
+        /* ignore */
+      }
+    }, 250);
+  }
+  return sent;
+}
+
+/** Только сокеты с dataScope global (редакторы платформы). */
+function broadcastToEditors(payload) {
+  const message = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  forEachAuthenticatedClient((ws) => {
+    if (ws.dataScope === 'global') ws.send(message);
+  });
+}
 
 module.exports = { 
   initWSS, 
   broadcastContactsUpdate, 
   broadcastMessagesUpdate,
+  broadcastGuestChatUpdate,
   broadcastConferenceInvitesUpdate,
   broadcastChatMessage,
+  sendLeadEvent,
   broadcastConversationUpdate,
   broadcastTableUpdate,
   broadcastTableRelationsUpdate,
@@ -623,7 +798,15 @@ module.exports = {
   broadcastDeploymentUpdate,
   broadcastCampaignUpdate,
   getConnectedUsers,
-  getStats
+  getStats,
+  normalizeWebGuestId,
+  webGuestIdFromIdentifier,
+  isUserOnline,
+  isGuestOnline,
+  sendToUser,
+  broadcastAuthRevoked,
+  sendToGuestSockets,
+  broadcastToEditors,
 };
 
 // Обработчик запроса балансов токенов
@@ -709,13 +892,7 @@ function broadcastSystemReady() {
   });
   
   // Отправляем всем подключенным клиентам
-  wsClients.forEach((clientSet) => {
-    clientSet.forEach((ws) => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(message);
-      }
-    });
-  });
+  broadcastToAuthenticatedClients(message);
   
   logger.debug('📢 [WebSocket] Уведомление о готовности системы отправлено всем клиентам');
 } 

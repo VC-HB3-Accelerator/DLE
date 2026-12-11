@@ -14,6 +14,7 @@ const express = require('express');
 const router = express.Router();
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const multer = require('multer');
 const db = require('../db');
 const logger = require('../utils/logger');
@@ -45,6 +46,41 @@ const SELF_EMAIL_VERIFY_REQUIRED =
   'Для своего профиля email добавляется только после подтверждения кода';
 const SELF_TELEGRAM_VERIFY_REQUIRED =
   'Для своего профиля Telegram привязывается только через бота';
+const SELF_PRIMARY_EMAIL_CODE_REQUIRED = 'Основная почта меняется только через код';
+const SELF_PRIMARY_EMAIL_DELETE_FORBIDDEN =
+  'Основную почту нельзя удалить: сначала сделайте основной другую почту через код';
+
+/** Смена основной почты чужого контакта (редактор, без кода) — в журнал. */
+async function withPrimaryEmailLog(req, userId, action) {
+  const identityService = require('../services/identity-service');
+  const before = await identityService.getPrimaryIdentityValue(userId, 'email');
+  const result = await action();
+  if (result?.success === false) return result;
+  const after = await identityService.getPrimaryIdentityValue(userId, 'email');
+  if (before !== after) {
+    await identityService.logIdentityChange({
+      userId,
+      action: 'primary_changed',
+      oldValue: before,
+      newValue: after,
+      actorId: req.session?.userId || req.user?.id || null,
+    });
+  }
+  return result;
+}
+
+async function getIdentityRowMeta(userId, identityId) {
+  const encryptionKey = require('../utils/encryptionUtils').getEncryptionKey();
+  const { rows } = await db.getQuery()(
+    `SELECT decrypt_text(provider_encrypted, $2) AS provider,
+            decrypt_text(provider_id_encrypted, $2) AS value,
+            COALESCE(is_primary, false) AS is_primary
+     FROM user_identities WHERE id = $1 AND user_id = $3`,
+    [identityId, encryptionKey, userId]
+  );
+  if (!rows[0]) return null;
+  return { ...rows[0], provider: String(rows[0].provider || '').toLowerCase() };
+}
 
 const { deleteUserById, deleteUsersByIds, listConsentsForUser, buildConsentsPayload, revokeIdentityConsent } = require('../services/userDeleteService');
 const { getPrivacyDocsUrlPath } = (() => {
@@ -57,7 +93,10 @@ const { getPrivacyDocsUrlPath } = (() => {
 const userContactFilesService = require('../services/userContactFilesService');
 const contactViewerFieldsService = require('../services/contactViewerFieldsService');
 const contactViewerTagsService = require('../services/contactViewerTagsService');
+const contactInboundLinkService = require('../services/contactInboundLinkService');
 const { broadcastContactsUpdate } = require('../wsHub');
+const { errorStatus, publicErrorMessage, httpError } = require('../utils/publicError');
+const { setSafeMediaHeaders } = require('../utils/safeMediaHeaders');
 const {
   getPreference,
   setPreference,
@@ -67,13 +106,28 @@ const {
 
 // console.log('[users.js] ROUTER LOADED');
 
+const CONTACT_FILE_EXT_BY_MIME = Object.freeze({
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+  'image/avif': '.avif',
+  'image/bmp': '.bmp',
+  'application/pdf': '.pdf',
+  'text/plain': '.txt',
+  'text/csv': '.csv',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+  'application/zip': '.zip',
+});
+
 const contactFilesUpload = multer({
   storage: multer.diskStorage({
     destination(req, file, cb) {
       const uid = Number(req.params.id);
       const viewerId = Number(req.user?.id || req.session?.userId);
       if (!Number.isInteger(uid) || uid <= 0 || !Number.isInteger(viewerId) || viewerId <= 0) {
-        return cb(new Error('Invalid user ID'));
+        return cb(httpError(400, 'Invalid user ID'));
       }
       const contactViewerFilesService = require('../services/contactViewerFilesService');
       const dir = contactViewerFilesService.viewerContactDir(viewerId, uid);
@@ -85,11 +139,14 @@ const contactFilesUpload = multer({
       cb(null, dir);
     },
     filename(req, file, cb) {
-      const ext = path.extname(file.originalname || '').slice(0, 20);
-      cb(null, `contact_${Date.now()}_${Math.random().toString(36).slice(2, 8)}${ext}`);
+      cb(null, `${crypto.randomUUID()}${CONTACT_FILE_EXT_BY_MIME[file.mimetype]}`);
     }
   }),
-  limits: { fileSize: 25 * 1024 * 1024 }
+  limits: { fileSize: 25 * 1024 * 1024, files: 1 },
+  fileFilter(req, file, cb) {
+    if (CONTACT_FILE_EXT_BY_MIME[file.mimetype]) return cb(null, true);
+    return cb(httpError(400, 'Допустимы изображения, PDF, TXT, CSV, DOCX, XLSX и ZIP'));
+  },
 });
 
 router.use((req, res, next) => {
@@ -136,11 +193,13 @@ router.put('/profile', requireAuth, async (req, res) => {
 */
 
 // Получение списка пользователей с фильтрацией (CRM/Контакты)
-router.get('/', requireAuth, async (req, res, next) => {
+router.get('/', requireAuth, requirePermission(PERMISSIONS.VIEW_CONTACTS), async (req, res, next) => {
   try {
     const {
       tagIds = '',
       myTagIds = '',
+      excludeTagIds = '',
+      excludeMyTagIds = '',
       createdDateFrom = '',
       createdDateTo = '',
       messageDateFrom = '',
@@ -154,6 +213,7 @@ router.get('/', requireAuth, async (req, res, next) => {
       offset: offsetParam = '0',
       owner: ownerRaw = '',
       imported_by: importedByRaw = '',
+      ids: idsRaw = '',
     } = req.query;
     const allowedLimits = [100, 500, 1000, 0];
     const parsedLimit = parseInt(limitParam, 10);
@@ -165,7 +225,8 @@ router.get('/', requireAuth, async (req, res, next) => {
     const adminId = (req.user && req.user.id) || req.session?.userId;
 
     const accessResolver = require('../services/accessResolverService');
-    const viewerAccess = await accessResolver.resolveAccess(adminId);
+    const viewerAccess = req.viewerAccess
+      || await accessResolver.resolveAccess(adminId);
     const isPlatformEditor = accessResolver.isPlatformEditor(viewerAccess);
     await contactViewerTagsService.ensureTables();
 
@@ -185,7 +246,10 @@ router.get('/', requireAuth, async (req, res, next) => {
     const profileOwnerRaw = ownerRaw || importedByRaw;
     const profileOwnerId = accessResolver.parseProfileOwnerId(profileOwnerRaw);
     if (profileOwnerId) {
-      const gate = await accessResolver.assertCanAccessProfileOwnedData(adminId, profileOwnerId);
+      const { requestWantsFreshAccess } = require('../middleware/permissions');
+      const gate = await accessResolver.assertCanAccessProfileOwnedData(adminId, profileOwnerId, {
+        fresh: requestWantsFreshAccess(req),
+      });
       if (!gate.ok) {
         return res.status(gate.status || 403).json({ success: false, error: gate.error || 'Forbidden' });
       }
@@ -197,7 +261,25 @@ router.get('/', requireAuth, async (req, res, next) => {
       idx += 1;
     } else {
       // CRM dataScope: global / domain / own (TZ §6)
-      idx = accessResolver.appendContactsScopeWhere(viewerAccess, adminId, where, params, idx);
+      idx = accessResolver.appendContactsScopeWhere(viewerAccess, adminId, where, params, idx, {
+        includeChatPeers: true,
+      });
+    }
+
+    // Себя в списке не показываем; в скоупе доступа свой id остаётся (свой профиль, заказы, корзина)
+    if (Number.isInteger(Number(adminId)) && Number(adminId) > 0) {
+      where.push(`u.id <> $${idx++}::int`);
+      params.push(Number(adminId));
+    }
+
+    const idList = String(idsRaw || '')
+      .split(',')
+      .map((v) => Number(String(v).trim()))
+      .filter((n) => Number.isInteger(n) && n > 0)
+      .slice(0, 2000);
+    if (idList.length) {
+      where.push(`u.id = ANY($${idx++}::int[])`);
+      params.push(idList);
     }
 
     // Фильтр по дате создания контакта
@@ -234,19 +316,15 @@ router.get('/', requireAuth, async (req, res, next) => {
       params.push(encryptionKey);
     }
 
-    // Фильтр по поиску
+    // Фильтр по поиску: exact (id/email/phone/ИНН) + HMAC-токены (без decrypt LIKE-scan)
     if (search) {
-      where.push(`(
-        LOWER(decrypt_text(u.first_name_encrypted, $${idx++})) LIKE $${idx++} OR
-        LOWER(decrypt_text(u.last_name_encrypted, $${idx++})) LIKE $${idx++} OR
-        EXISTS (SELECT 1 FROM user_identities ui WHERE ui.user_id = u.id AND LOWER(decrypt_text(ui.provider_id_encrypted, $${idx++})) LIKE $${idx++})
-      )`);
-      params.push(encryptionKey); // Для first_name_encrypted
-      params.push(`%${search.toLowerCase()}%`);
-      params.push(encryptionKey); // Для last_name_encrypted
-      params.push(`%${search.toLowerCase()}%`);
-      params.push(encryptionKey); // Для provider_id_encrypted
-      params.push(`%${search.toLowerCase()}%`);
+      const contactSearchIndex = require('../services/contactSearchIndexService');
+      const identitySearchOwnOnly = !profileOwnerId && viewerAccess?.dataScope === 'own';
+      idx = await contactSearchIndex.appendSearchWhere(String(search).trim(), where, params, idx, {
+        encryptionKey,
+        identitySearchOwnOnly,
+        adminId,
+      });
     }
 
     // Фильтр по блокировке
@@ -267,12 +345,18 @@ router.get('/', requireAuth, async (req, res, next) => {
     );
 
     if (applyNewMessagesFilter) {
+      const adminIdParam = idx++;
       const unreadConditions = [
-        'm.user_id = u.id',
+        'm.sender_id = u.id',
+        `m.sender_id IS DISTINCT FROM $${adminIdParam}`,
+        `m.role = 'user'`,
+        `COALESCE(m.direction, 'incoming') = 'incoming'`,
+        `m.message_type IN ('public', 'admin_chat')`,
+        `m.user_id = $${adminIdParam}`,
         `m.created_at > COALESCE(
-          (SELECT arm.last_read_at FROM admin_read_messages arm WHERE arm.admin_id = $${idx++} AND arm.user_id = u.id),
+          (SELECT arm.last_read_at FROM admin_read_messages arm WHERE arm.admin_id = $${adminIdParam} AND arm.user_id = u.id),
           '1970-01-01'::timestamptz
-        )`
+        )`,
       ];
       params.push(adminId);
 
@@ -315,6 +399,33 @@ router.get('/', requireAuth, async (req, res, next) => {
         HAVING COUNT(DISTINCT cvtl.tag_id) = $${idx++}
       )`);
       params.push(adminId, myTagIdArr, myTagIdArr.length);
+    }
+
+    const excludeTagIdArr = excludeTagIds ? String(excludeTagIds).split(',').map(Number).filter(Boolean) : [];
+    if (excludeTagIdArr.length > 0) {
+      if (!isPlatformEditor) {
+        return res.status(400).json({
+          success: false,
+          error: 'Фильтр excludeTagIds доступен только редактору; используйте excludeMyTagIds'
+        });
+      }
+      where.push(`u.id NOT IN (
+        SELECT utl_ex.user_id
+        FROM user_tag_links utl_ex
+        WHERE utl_ex.tag_id = ANY($${idx++})
+      )`);
+      params.push(excludeTagIdArr);
+    }
+
+    const excludeMyTagIdArr = excludeMyTagIds ? String(excludeMyTagIds).split(',').map(Number).filter(Boolean) : [];
+    if (excludeMyTagIdArr.length > 0) {
+      where.push(`u.id NOT IN (
+        SELECT cvtl_ex.contact_user_id
+        FROM contact_viewer_tag_links cvtl_ex
+        WHERE cvtl_ex.viewer_user_id = $${idx++}
+          AND cvtl_ex.tag_id = ANY($${idx++})
+      )`);
+      params.push(adminId, excludeMyTagIdArr);
     }
 
     // --- COUNT для пагинации ---
@@ -408,29 +519,60 @@ router.get('/', requireAuth, async (req, res, next) => {
     );
     idx += 3;
 
-    if (where.length > 0) {
-      sql += ` WHERE ${where.join(' AND ')} `;
-    }
-
-    sql += ' ORDER BY u.id ';
+    // Редакторы (администрация сайта) — вверху списка у всех
+    const listOrder = ` ORDER BY (u.role = 'editor') DESC, u.id `;
+    const whereParts = [...where];
 
     if (!unlimited) {
-      sql += ` LIMIT $${idx++} OFFSET $${idx++}`;
-      params.push(limit, offset);
+      // Страница id — двумя запросами по индексам (role / PK): сортировка по выражению
+      // перебирает весь скоуп (у редактора ~145k строк, секунды)
+      const scopeSql = where.length > 0 ? ` AND ${where.join(' AND ')}` : '';
+      const { rows: editorRows } = await db.getQuery()(
+        `SELECT u.id FROM users u WHERE u.role = 'editor'${scopeSql} ORDER BY u.id`,
+        countParams
+      );
+      const editorIds = editorRows.map((r) => r.id);
+      const pageIds = editorIds.slice(offset, offset + limit);
+      const restLimit = limit - pageIds.length;
+      if (restLimit > 0) {
+        const restParams = [...countParams, restLimit, Math.max(offset - editorIds.length, 0)];
+        const n = countParams.length;
+        const { rows: restRows } = await db.getQuery()(
+          `SELECT u.id FROM users u WHERE u.role IS DISTINCT FROM 'editor'${scopeSql}
+           ORDER BY u.id LIMIT $${n + 1} OFFSET $${n + 2}`,
+          restParams
+        );
+        pageIds.push(...restRows.map((r) => r.id));
+      }
+      whereParts.push(`u.id = ANY($${idx++}::int[])`);
+      params.push(pageIds);
     }
+
+    if (whereParts.length > 0) {
+      sql += ` WHERE ${whereParts.join(' AND ')} `;
+    }
+    sql += listOrder;
 
     // --- Выполняем запрос ---
     const usersResult = await db.getQuery()(sql, params);
     const users = usersResult.rows;
 
+    // Собеседник из личных бесед (own, не свой импорт) — без чужих email/телефона/telegram/кошелька.
+    const isChatPeerOnly = (u) => (
+      !profileOwnerId
+      && viewerAccess?.dataScope === 'own'
+      && Number(u.id) !== Number(adminId)
+      && !u.imported_by_user_id
+    );
+
     // --- Формируем ответ для зарегистрированных пользователей ---
     const contacts = users.map(u => ({
       id: u.id,
       name: [u.first_name, u.last_name].filter(Boolean).join(' ').trim() || null,
-      email: u.email || null,
-      phone: u.phone || null,
-      telegram: u.telegram || null,
-      wallet: u.wallet || null,
+      email: isChatPeerOnly(u) ? null : (u.email || null),
+      phone: isChatPeerOnly(u) ? null : (u.phone || null),
+      telegram: isChatPeerOnly(u) ? null : (u.telegram || null),
+      wallet: isChatPeerOnly(u) ? null : (u.wallet || null),
       created_at: u.created_at,
       preferred_language: u.preferred_language || [],
       is_blocked: u.is_blocked || false,
@@ -481,12 +623,35 @@ router.get('/', requireAuth, async (req, res, next) => {
       contact.my_tag_ids = myTagsMap[contact.id] || [];
     }
 
+    // Собеседник (обращение по карточке / личная беседа): только ID и карточка обращения (TZ_CONTACTS_ACCESS_AND_MESSAGING §3.2)
+    const peerIds = users.filter(isChatPeerOnly).map((u) => Number(u.id));
+    if (peerIds.length) {
+      const peerSet = new Set(peerIds);
+      const cardsMap = await contactInboundLinkService.getCardsMap(adminId, peerIds);
+      for (const contact of contacts) {
+        if (!peerSet.has(Number(contact.id))) continue;
+        Object.assign(contact, {
+          name: null,
+          system_name: null,
+          crm_comment: null,
+          crm_link: null,
+          crm_files: [],
+          tag_ids: [],
+          my_tag_ids: [],
+          owner_domain: null,
+          peer_only: true,
+          inbound_card: cardsMap[contact.id] || null,
+        });
+      }
+    }
+
     // --- Гостевые контакты (на первой странице) + их количество в total на всех страницах ---
     let guestContacts = [];
     let guestCount = 0;
     const canIncludeGuests = viewerAccess.dataScope === 'global'
       && tagIdArr.length === 0
       && !search
+      && !idList.length
       && !createdDateFrom
       && !createdDateTo
       && !messageDateFrom
@@ -536,7 +701,7 @@ router.get('/', requireAuth, async (req, res, next) => {
         const guestContactsResult = await db.getQuery()(
           `${guestGroupsCte}
           SELECT 
-            ROW_NUMBER() OVER (ORDER BY guest_id ASC) as guest_number,
+            ROW_NUMBER() OVER (ORDER BY last_message_at DESC NULLS LAST, guest_id ASC) as guest_number,
             guest_id,
             guest_identifier,
             channel,
@@ -545,7 +710,7 @@ router.get('/', requireAuth, async (req, res, next) => {
             message_count,
             metadata
           FROM guest_groups
-          ORDER BY guest_id ASC`,
+          ORDER BY last_message_at DESC NULLS LAST, guest_id ASC`,
           [encryptionKey]
         );
 
@@ -613,8 +778,8 @@ router.get('/', requireAuth, async (req, res, next) => {
       }
     }
 
-    // Объединяем списки
-    const allContacts = [...contacts, ...guestContacts];
+    // Гости — в начале первой страницы (свежие сверху), затем обычные контакты
+    const allContacts = [...guestContacts, ...contacts];
     const total = userTotal + guestCount;
 
     res.json({
@@ -661,18 +826,13 @@ router.get('/read-contacts-status', async (req, res) => {
     res.json(result.rows.map(r => r.contact_id));
   } catch (e) {
     console.error('[ERROR] /read-contacts-status:', e);
-    res.status(500).json({ error: e.message });
+    res.status(500).json({ error: 'Внутренняя ошибка сервера' });
   }
 });
 
 // Пометить контакт как просмотренный
 router.post('/mark-contact-read', async (req, res) => {
   try {
-    console.log('[DEBUG] /mark-contact-read: req.body:', req.body);
-    console.log('[DEBUG] /mark-contact-read: req.user:', req.user);
-    console.log('[DEBUG] /mark-contact-read: req.session:', req.session);
-    console.log('[DEBUG] /mark-contact-read: req.user.userAccessLevel:', req.user?.userAccessLevel);
-    
     const { contactId } = req.body;
     
     if (!contactId) {
@@ -734,7 +894,7 @@ router.post('/mark-contact-read', async (req, res) => {
     res.json({ success: true });
   } catch (e) {
     console.error('[ERROR] /mark-contact-read:', e);
-    res.status(500).json({ error: e.message });
+    res.status(500).json({ error: 'Внутренняя ошибка сервера' });
   }
 });
 
@@ -747,7 +907,7 @@ router.patch('/:id/block', requireAuth, requirePermission(PERMISSIONS.BLOCK_USER
     res.json({ success: true, message: 'Пользователь заблокирован' });
   } catch (e) {
     logger.error('Ошибка блокировки пользователя:', e);
-    res.status(500).json({ success: false, error: e.message });
+    res.status(500).json({ success: false, error: 'Ошибка блокировки пользователя' });
   }
 });
 
@@ -760,19 +920,34 @@ router.patch('/:id/unblock', requireAuth, requirePermission(PERMISSIONS.BLOCK_US
     res.json({ success: true, message: 'Пользователь разблокирован' });
   } catch (e) {
     logger.error('Ошибка разблокировки пользователя:', e);
-    res.status(500).json({ success: false, error: e.message });
+    res.status(500).json({ success: false, error: 'Ошибка разблокировки пользователя' });
   }
 });
 
 // Обновить пользователя (в том числе is_blocked)
 // Обновление данных пользователя
-router.patch('/:id', requireAuth, requireEditContactsScoped(), async (req, res) => {
+/** Свой профиль — без права правки контактов (только своё имя); чужие — редактор. */
+function requireEditContactsOrSelf() {
+  const editorOnly = requireEditContactsScoped();
+  return async (req, res, next) => {
+    if (!isSelfContact(req, req.params.id)) return editorOnly(req, res, next);
+    try {
+      req.viewerAccess = await loadViewerAccess(req);
+      return next();
+    } catch (error) {
+      logger.error('[users] requireEditContactsOrSelf:', error);
+      return res.status(500).json({ success: false, error: 'Ошибка проверки прав доступа' });
+    }
+  };
+}
+
+router.patch('/:id', requireAuth, requireEditContactsOrSelf(), async (req, res) => {
   try {
     const userId = req.params.id;
     const viewerId = req.user?.id || req.session?.userId;
     const accessResolver = require('../services/accessResolverService');
 
-    if (!String(userId).startsWith('guest_')) {
+    if (!String(userId).startsWith('guest_') && !isSelfContact(req, userId)) {
       const allowed = await accessResolver.canEditContact(req.viewerAccess, userId, viewerId);
       if (!allowed) {
         return res.status(403).json({ success: false, error: 'Доступ к этому контакту запрещен' });
@@ -908,8 +1083,11 @@ router.patch('/:id', requireAuth, requireEditContactsScoped(), async (req, res) 
       return res.status(400).json({ success: false, error: 'Invalid user ID format' });
     }
 
-    // TZ_CRM_PERSONAL_FIELDS: non-editor — только личные имя/комментарий (self-имя → users)
+    // Не редактор — только своё имя (TZ_CONTACTS_ACCESS_AND_MESSAGING §2)
     if (!isEditor) {
+      if (!self || comment !== undefined) {
+        return res.status(403).json({ success: false, error: 'Правка контактов доступна только редактору' });
+      }
       if ([email, phone, telegram, wallet, link, is_blocked, preferred_language, language].some((v) => v !== undefined)) {
         return res.status(403).json({
           success: false,
@@ -955,6 +1133,9 @@ router.patch('/:id', requireAuth, requireEditContactsScoped(), async (req, res) 
         if (selfFields.length) {
           selfValues.push(userIdNum);
           await db.query(`UPDATE users SET ${selfFields.join(', ')} WHERE id = $${sidx}`, selfValues);
+          try {
+            require('../services/contactSearchIndexService').rebuildUserSafe(userIdNum);
+          } catch (_) { /* ignore */ }
         }
         delete personalPayload.displayName;
       }
@@ -982,12 +1163,14 @@ router.patch('/:id', requireAuth, requireEditContactsScoped(), async (req, res) 
         }
       }
       const identityService = require('../services/identity-service');
-      const identityResult = await identityService.updateContactIdentities(userIdNum, {
-        email,
-        phone,
-        telegram,
-        wallet,
-      });
+      const identityResult = await withPrimaryEmailLog(req, userIdNum, () =>
+        identityService.updateContactIdentities(userIdNum, {
+          email,
+          phone,
+          telegram,
+          wallet,
+        })
+      );
       if (!identityResult.success) {
         return res.status(400).json({ success: false, error: identityResult.error });
       }
@@ -1034,7 +1217,13 @@ router.patch('/:id', requireAuth, requireEditContactsScoped(), async (req, res) 
       }
     }
     if (comment !== undefined) {
-      await userContactFilesService.updateContactExtras(userIdNum, { comment }, encryptionKey);
+      // CRM-комментарий принадлежит списку текущего редактора, а не профилю контакта.
+      await contactViewerFieldsService.upsertFields(
+        viewerId,
+        userIdNum,
+        { comment },
+        encryptionKey
+      );
     }
     if (link !== undefined) {
       // Legacy PATCH link → primary website identity (syncs crm_link)
@@ -1080,18 +1269,26 @@ router.patch('/:id', requireAuth, requireEditContactsScoped(), async (req, res) 
       await db.query(sql, values);
     }
 
+    if (fields.length || identityUpdated) {
+      try {
+        require('../services/contactSearchIndexService').rebuildUserSafe(userIdNum);
+      } catch (_) { /* ignore */ }
+    }
+
     broadcastContactsUpdate();
     res.json({ success: true, message: 'Пользователь обновлен' });
   } catch (e) {
     logger.error('Ошибка обновления пользователя:', e);
-    res.status(500).json({ success: false, error: e.message });
+    res.status(500).json({ success: false, error: 'Ошибка обновления пользователя' });
   }
 });
 
 router.post('/:id/files', requireAuth, requireEditContactsScoped(), (req, res, next) => {
   contactFilesUpload.single('file')(req, res, (err) => {
     if (err) {
-      return res.status(400).json({ success: false, error: err.message });
+      const status = err instanceof multer.MulterError ? 400 : errorStatus(err);
+      if (status >= 500) logger.error('[users/:id/files] multer error:', err);
+      return res.status(status).json({ success: false, error: publicErrorMessage(err, 'Ошибка загрузки файла', status) });
     }
     next();
   });
@@ -1105,6 +1302,7 @@ router.post('/:id/files', requireAuth, requireEditContactsScoped(), (req, res, n
     }
     const allowed = await accessResolver.canEditContact(req.viewerAccess, userId, viewerId);
     if (!allowed) {
+      if (req.file?.path) fs.unlink(req.file.path, () => {});
       return res.status(403).json({ success: false, error: 'Доступ к этому контакту запрещен' });
     }
     if (!req.file) {
@@ -1116,7 +1314,60 @@ router.post('/:id/files', requireAuth, requireEditContactsScoped(), (req, res, n
     broadcastContactsUpdate();
     return res.json({ success: true, file });
   } catch (e) {
-    return res.status(500).json({ success: false, error: e.message });
+    if (req.file?.path) fs.unlink(req.file.path, () => {});
+    logger.error('[users/:id/files] upload error:', e);
+    return res.status(500).json({ success: false, error: 'Ошибка загрузки файла' });
+  }
+});
+
+router.get('/:id/files/:fileId', requireAuth, async (req, res) => {
+  try {
+    const userId = Number(req.params.id);
+    const fileId = Number(req.params.fileId);
+    const viewerId = Number(req.user?.id || req.session?.userId);
+    if (![userId, fileId, viewerId].every((id) => Number.isInteger(id) && id > 0)) {
+      return res.status(400).json({ success: false, error: 'Invalid file ID' });
+    }
+
+    const accessResolver = require('../services/accessResolverService');
+    const viewerAccess = req.viewerAccess
+      || await accessResolver.resolveAccess(viewerId);
+    if (!await accessResolver.canViewContact(viewerAccess, userId, viewerId)) {
+      return res.status(403).json({ success: false, error: 'Доступ к этому контакту запрещен' });
+    }
+
+    const contactViewerFilesService = require('../services/contactViewerFilesService');
+    const file = await contactViewerFilesService.getFileForViewerContact(viewerId, userId, fileId);
+    if (!file) {
+      return res.status(404).json({ success: false, error: 'Файл не найден' });
+    }
+
+    let stat;
+    try {
+      stat = await fs.promises.stat(file.storedPath);
+    } catch {
+      return res.status(404).json({ success: false, error: 'Файл не найден' });
+    }
+    if (!stat.isFile()) {
+      return res.status(404).json({ success: false, error: 'Файл не найден' });
+    }
+
+    setSafeMediaHeaders(res, {
+      mime: file.mimeType,
+      filename: file.originalName || 'attachment',
+    });
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Content-Length', String(stat.size));
+    const stream = fs.createReadStream(file.storedPath);
+    stream.on('error', (error) => {
+      logger.error('[users/:id/files/:fileId] stream error:', error);
+      if (!res.headersSent) res.status(500).end();
+      else res.destroy(error);
+    });
+    return stream.pipe(res);
+  } catch (e) {
+    logger.error('[users/:id/files/:fileId] download error:', e);
+    return res.status(500).json({ success: false, error: 'Ошибка загрузки файла' });
   }
 });
 
@@ -1125,6 +1376,9 @@ router.delete('/:id/files/:fileId', requireAuth, requireEditContactsScoped(), as
     const userId = Number(req.params.id);
     const fileId = Number(req.params.fileId);
     const viewerId = req.user?.id || req.session?.userId;
+    if (!Number.isInteger(userId) || userId <= 0 || !Number.isInteger(fileId) || fileId <= 0) {
+      return res.status(400).json({ success: false, error: 'Invalid file ID' });
+    }
     const accessResolver = require('../services/accessResolverService');
     const allowed = await accessResolver.canEditContact(req.viewerAccess, userId, viewerId);
     if (!allowed) {
@@ -1138,7 +1392,8 @@ router.delete('/:id/files/:fileId', requireAuth, requireEditContactsScoped(), as
     broadcastContactsUpdate();
     return res.json({ success: true });
   } catch (e) {
-    return res.status(400).json({ success: false, error: e.message });
+    logger.error('[users/:id/files] delete error:', e);
+    return res.status(500).json({ success: false, error: 'Ошибка удаления файла' });
   }
 });
 
@@ -1169,7 +1424,7 @@ router.post('/:id/unlink', requireAuth, requireEditContactsScoped(), async (req,
     return res.json({ success: true, unlinked: true });
   } catch (e) {
     logger.error('unlink contact:', e);
-    return res.status(500).json({ success: false, error: e.message });
+    return res.status(500).json({ success: false, error: 'Ошибка отвязки контакта' });
   }
 });
 
@@ -1219,7 +1474,7 @@ router.post(
       return res.json(result);
     } catch (e) {
       console.error('[revoke-identity-consent]', e);
-      return res.status(500).json({ success: false, error: e.message });
+      return res.status(500).json({ success: false, error: 'Ошибка отзыва согласия' });
     }
   }
 );
@@ -1286,7 +1541,7 @@ router.post('/bulk-delete', requireAuth, requirePermission(PERMISSIONS.DELETE_US
     });
   } catch (e) {
     logger.error('[users/bulk-delete]', e);
-    return res.status(500).json({ success: false, error: e.message });
+    return res.status(500).json({ success: false, error: 'Ошибка удаления контактов' });
   }
 });
 
@@ -1362,7 +1617,7 @@ router.delete('/:id', requireAuth, requirePermission(PERMISSIONS.DELETE_USER_DAT
     res.json({ success: true, deleted: deletedCount });
   } catch (e) {
     console.error('[DELETE] Ошибка при удалении:', e);
-    res.status(500).json({ error: 'DB error', details: e.message });
+    res.status(500).json({ error: 'DB error' });
   }
 });
 
@@ -1391,8 +1646,7 @@ router.get('/roles', requireAuth, async (req, res, next) => {
     console.error('[users/roles] Ошибка при получении ролей:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении ролей',
-      details: error.message
+      error: 'Ошибка при получении ролей'
     });
   }
 });
@@ -1453,168 +1707,126 @@ router.put('/me/preferences/:key', requireAuth, async (req, res) => {
   }
 });
 
+const PRIMARY_EMAIL_CODE_PROVIDER = 'email_primary';
+
+// POST /api/users/me/notify-messages-email { enabled } — уведомления о новых сообщениях на почту (TZ_CONTACTS_ACCESS_AND_MESSAGING §4.1)
+router.post('/me/notify-messages-email', requireAuth, async (req, res) => {
+  try {
+    const userId = Number(req.user?.id || req.session?.userId);
+    if (typeof req.body?.enabled !== 'boolean') {
+      return res.status(400).json({ success: false, error: 'enabled должен быть true или false' });
+    }
+    await db.getQuery()('UPDATE users SET notify_messages_email = $1 WHERE id = $2', [req.body.enabled, userId]);
+    res.json({ success: true, enabled: req.body.enabled });
+  } catch (e) {
+    logger.error('[users/me/notify-messages-email] error:', e);
+    res.status(500).json({ success: false, error: 'Не удалось сохранить настройку' });
+  }
+});
+
+// POST /api/users/me/primary-email/request { identityId } — код на почту, которую делают основной
+router.post('/me/primary-email/request', requireAuth, async (req, res) => {
+  try {
+    const userId = Number(req.session?.userId);
+    const identityId = Number(req.body?.identityId);
+    if (!userId) return res.status(401).json({ success: false, error: 'Unauthorized' });
+    if (!Number.isInteger(identityId) || identityId <= 0) {
+      return res.status(400).json({ success: false, error: 'Invalid identity id' });
+    }
+    const row = await getIdentityRowMeta(userId, identityId);
+    if (!row || row.provider !== 'email') {
+      return res.status(404).json({ success: false, error: 'Почта не найдена в профиле' });
+    }
+    if (row.is_primary) {
+      return res.status(400).json({ success: false, error: 'Эта почта уже основная' });
+    }
+    const verificationService = require('../services/verification-service');
+    const emailAuth = require('../services/emailAuth');
+    await verificationService.assertCanRequestCode(PRIMARY_EMAIL_CODE_PROVIDER, row.value);
+    const code = await verificationService.createVerificationCode(PRIMARY_EMAIL_CODE_PROVIDER, row.value, userId);
+    await emailAuth.sendVerificationCode(row.value, code);
+    req.session.pendingPrimaryEmail = { identityId, email: row.value };
+    await require('../services/session-service').saveSession(req.session);
+    return res.json({ success: true, message: 'Код отправлен на выбранную почту' });
+  } catch (error) {
+    const status = errorStatus(error);
+    if (status >= 500) logger.error('[users] primary-email request error:', error);
+    return res.status(status).json({
+      success: false,
+      error: publicErrorMessage(error, 'Не удалось отправить код', status),
+    });
+  }
+});
+
+// POST /api/users/me/primary-email/verify { code }
+router.post('/me/primary-email/verify', requireAuth, async (req, res) => {
+  try {
+    const userId = Number(req.session?.userId);
+    const pending = req.session?.pendingPrimaryEmail;
+    const code = String(req.body?.code || '').trim();
+    if (!userId) return res.status(401).json({ success: false, error: 'Unauthorized' });
+    if (!pending?.email || !pending?.identityId) {
+      return res.status(400).json({ success: false, error: 'Сначала запросите код' });
+    }
+    if (!code) return res.status(400).json({ success: false, error: 'Код подтверждения обязателен' });
+
+    const verificationService = require('../services/verification-service');
+    const check = await verificationService.verifyCode(code, PRIMARY_EMAIL_CODE_PROVIDER, pending.email);
+    if (!check.valid) {
+      return res.status(400).json({ success: false, error: check.message || 'Неверный код подтверждения' });
+    }
+
+    const row = await getIdentityRowMeta(userId, pending.identityId);
+    if (!row || row.provider !== 'email' || row.value !== pending.email) {
+      delete req.session.pendingPrimaryEmail;
+      return res.status(400).json({ success: false, error: 'Почта больше не в профиле' });
+    }
+
+    const identityService = require('../services/identity-service');
+    const before = await identityService.getPrimaryIdentityValue(userId, 'email');
+    const result = await identityService.setPrimaryIdentity(userId, pending.identityId);
+    if (!result.success) {
+      return res.status(400).json({ success: false, error: result.error });
+    }
+    if (before !== pending.email) {
+      await identityService.logIdentityChange({
+        userId,
+        action: 'primary_changed',
+        oldValue: before,
+        newValue: pending.email,
+        actorId: userId,
+        viaCode: true,
+      });
+    }
+    req.session.email = pending.email;
+    delete req.session.pendingPrimaryEmail;
+    await require('../services/session-service').saveSession(req.session);
+
+    broadcastContactsUpdate();
+    const payload = await identityService.buildContactIdentityPayload(userId);
+    return res.json({ success: true, ...payload });
+  } catch (error) {
+    logger.error('[users] primary-email verify error:', error);
+    return res.status(500).json({ success: false, error: 'Не удалось сменить основную почту' });
+  }
+});
+
 // POST /api/users/create — создать контакт (редактор: все; user/readonly: own + provenance)
 router.post('/create', requireAuth, requireEditContactsScoped(), async (req, res) => {
   try {
-    const { name, email, phone, telegram, wallet, language } = req.body;
-    const identityService = require('../services/identity-service');
-    const contactProvenanceService = require('../services/contactProvenanceService');
-    const creatorId = req.session?.userId || req.user?.id;
-
-    const rawIdentities = [
-      email ? { provider: 'email', value: email } : null,
-      phone ? { provider: 'phone', value: phone } : null,
-      telegram ? { provider: 'telegram', value: telegram } : null,
-      wallet ? { provider: 'wallet', value: wallet } : null,
-    ].filter(Boolean);
-
-    const identities = [];
-    for (const item of rawIdentities) {
-      const validation = identityService.validateContactIdentityValue(item.provider, item.value);
-      if (!validation.valid) {
-        return res.status(400).json({ success: false, error: validation.error });
-      }
-      identities.push({ provider: item.provider, provider_id: validation.value });
-    }
-
-    if (!identities.length) {
-      return res.status(400).json({
-        success: false,
-        error: 'Укажите хотя бы один идентификатор: email, телефон, telegram или кошелёк',
-      });
-    }
-
-    const encryptionUtils = require('../utils/encryptionUtils');
-    const encryptionKey = encryptionUtils.getEncryptionKey();
-    const dbq = db.getQuery();
-
-    const existingIds = new Set();
-    for (const idn of identities) {
-      const existingUserId = await identityService.findUserIdByIdentity(idn.provider, idn.provider_id);
-      if (existingUserId) existingIds.add(Number(existingUserId));
-    }
-    if (existingIds.size > 1) {
-      return res.status(400).json({
-        success: false,
-        error: 'Указанные идентификаторы принадлежат разным контактам',
-      });
-    }
-
-    // Уже есть человек с таким identity → прицепить к моему списку
-    if (existingIds.size === 1) {
-      const userId = [...existingIds][0];
-      if (creatorId) {
-        await contactProvenanceService.recordManualCreateProvenance({
-          contactUserId: userId,
-          createdBy: creatorId,
-        });
-        const accessResolver = require('../services/accessResolverService');
-        const creatorAccess = req.viewerAccess || await accessResolver.resolveAccess(creatorId);
-        if (!accessResolver.isPlatformEditor(creatorAccess) && name?.trim()) {
-          await contactViewerFieldsService.upsertFields(
-            creatorId,
-            userId,
-            { displayName: name.trim() },
-            encryptionKey
-          );
-        }
-      }
-      broadcastContactsUpdate();
-      const identityPayload = await identityService.buildContactIdentityPayload(userId);
-      let displayName = name?.trim() || null;
-      if (!displayName) {
-        const nameResult = await dbq(
-          `SELECT CASE WHEN first_name_encrypted IS NULL OR first_name_encrypted = '' THEN NULL
-                  ELSE decrypt_text(first_name_encrypted, $2) END as first_name,
-                  CASE WHEN last_name_encrypted IS NULL OR last_name_encrypted = '' THEN NULL
-                  ELSE decrypt_text(last_name_encrypted, $2) END as last_name
-           FROM users WHERE id = $1`,
-          [userId, encryptionKey]
-        );
-        const fn = nameResult.rows[0]?.first_name || '';
-        const ln = nameResult.rows[0]?.last_name || '';
-        displayName = [fn, ln].filter(Boolean).join(' ').trim() || null;
-      }
-      return res.json({
-        success: true,
-        attached: true,
-        contact: {
-          id: userId,
-          name: displayName,
-          email: identityPayload.email || null,
-          phone: identityPayload.phone || null,
-          telegram: identityPayload.telegram || null,
-          wallet: identityPayload.wallet || null,
-        },
-      });
-    }
-
-    let first_name = '';
-    let last_name = '';
-    if (name?.trim()) {
-      const parts = name.trim().split(' ');
-      first_name = parts[0] || '';
-      last_name = parts.slice(1).join(' ') || '';
-    }
-
-    const preferredLanguage = Array.isArray(language) ? language : [];
-    const ins = await dbq(
-      `INSERT INTO users (first_name_encrypted, last_name_encrypted, preferred_language, role, created_at)
-       VALUES (encrypt_text($1, $5), encrypt_text($2, $5), $3, $4, NOW())
-       RETURNING id, created_at, preferred_language, is_blocked`,
-      [first_name, last_name, JSON.stringify(preferredLanguage), ROLES.USER, encryptionKey]
-    );
-    const userId = ins.rows[0].id;
-
-    for (const idn of identities) {
-      const saveResult = await identityService.saveIdentity(userId, idn.provider, idn.provider_id, true);
-      if (!saveResult.success) {
-        return res.status(500).json({
-          success: false,
-          error: saveResult.error || 'Не удалось сохранить идентификатор',
-        });
-      }
-    }
-
-    if (creatorId) {
-      await contactProvenanceService.recordManualCreateProvenance({
-        contactUserId: userId,
-        createdBy: creatorId,
-      });
-      const accessResolver = require('../services/accessResolverService');
-      const creatorAccess = req.viewerAccess || await accessResolver.resolveAccess(creatorId);
-      if (!accessResolver.isPlatformEditor(creatorAccess) && name?.trim()) {
-        await contactViewerFieldsService.upsertFields(
-          creatorId,
-          userId,
-          { displayName: name.trim() },
-          encryptionKey
-        );
-      }
-    }
-
-    broadcastContactsUpdate();
-
-    const identityMap = Object.fromEntries(identities.map((idn) => [idn.provider, idn.provider_id]));
-    const fullName = [first_name, last_name].filter(Boolean).join(' ').trim() || null;
-    res.json({
-      success: true,
-      attached: false,
-      contact: {
-        id: userId,
-        name: fullName,
-        email: identityMap.email || null,
-        phone: identityMap.phone || null,
-        telegram: identityMap.telegram || null,
-        wallet: identityMap.wallet || null,
-        created_at: ins.rows[0].created_at,
-        preferred_language: preferredLanguage,
-        is_blocked: false,
-      },
+    const contactCreateService = require('../services/contactCreateService');
+    const result = await contactCreateService.createContact(req.body || {}, {
+      creatorId: req.session?.userId || req.user?.id,
+      creatorAccess: req.viewerAccess,
     });
+    res.json({ success: true, ...result });
   } catch (e) {
+    const status = errorStatus(e);
+    if (status < 500) {
+      return res.status(status).json({ success: false, error: e.message });
+    }
     logger.error('Ошибка создания контакта:', e);
-    res.status(500).json({ success: false, error: e.message });
+    res.status(500).json({ success: false, error: 'Ошибка создания контакта' });
   }
 });
 
@@ -1633,10 +1845,12 @@ router.post('/:id/identities', requireAuth, requirePermission(PERMISSIONS.EDIT_C
       return res.status(400).json({ success: false, error: SELF_EMAIL_VERIFY_REQUIRED });
     }
     const identityService = require('../services/identity-service');
-    const result = await identityService.addContactIdentity(userId, provider, value, {
-      label,
-      makePrimary
-    });
+    const result = await withPrimaryEmailLog(req, userId, () =>
+      identityService.addContactIdentity(userId, provider, value, {
+        label,
+        makePrimary
+      })
+    );
     if (!result.success) {
       return res.status(400).json({ success: false, error: result.error });
     }
@@ -1645,7 +1859,7 @@ router.post('/:id/identities', requireAuth, requirePermission(PERMISSIONS.EDIT_C
     return res.json({ success: true, identity: result.identity, ...payload });
   } catch (error) {
     logger.error('[users] POST identities error:', error);
-    return res.status(500).json({ success: false, error: error.message });
+    return res.status(500).json({ success: false, error: 'Ошибка добавления контактных данных' });
   }
 });
 
@@ -1657,23 +1871,25 @@ router.patch('/:id/identities/:identityId', requireAuth, requirePermission(PERMI
       return res.status(400).json({ success: false, error: 'Invalid id' });
     }
     const identityService = require('../services/identity-service');
-    if (isSelfContact(req, userId) && req.body?.value !== undefined) {
-      const encryptionUtils = require('../utils/encryptionUtils');
-      const encryptionKey = encryptionUtils.getEncryptionKey();
-      const { rows } = await db.getQuery()(
-        `SELECT decrypt_text(provider_encrypted, $2) AS provider
-         FROM user_identities WHERE id = $1 AND user_id = $3`,
-        [identityId, encryptionKey, userId]
-      );
-      if (rows[0] && String(rows[0].provider).toLowerCase() === 'email') {
-        return res.status(400).json({ success: false, error: SELF_EMAIL_VERIFY_REQUIRED });
+    const makePrimary = req.body?.is_primary === true;
+    if (isSelfContact(req, userId) && (req.body?.value !== undefined || makePrimary)) {
+      const row = await getIdentityRowMeta(userId, identityId);
+      if (row?.provider === 'email') {
+        if (req.body?.value !== undefined) {
+          return res.status(400).json({ success: false, error: SELF_EMAIL_VERIFY_REQUIRED });
+        }
+        if (!row.is_primary) {
+          return res.status(400).json({ success: false, error: SELF_PRIMARY_EMAIL_CODE_REQUIRED });
+        }
       }
     }
-    const result = await identityService.updateContactIdentityRow(userId, identityId, {
-      value: req.body?.value,
-      label: req.body?.label,
-      is_primary: req.body?.is_primary === true ? true : undefined
-    });
+    const result = await withPrimaryEmailLog(req, userId, () =>
+      identityService.updateContactIdentityRow(userId, identityId, {
+        value: req.body?.value,
+        label: req.body?.label,
+        is_primary: makePrimary ? true : undefined
+      })
+    );
     if (!result.success) {
       return res.status(400).json({ success: false, error: result.error });
     }
@@ -1682,7 +1898,7 @@ router.patch('/:id/identities/:identityId', requireAuth, requirePermission(PERMI
     return res.json({ success: true, identity: result.identity, ...payload });
   } catch (error) {
     logger.error('[users] PATCH identity error:', error);
-    return res.status(500).json({ success: false, error: error.message });
+    return res.status(500).json({ success: false, error: 'Ошибка обновления контактных данных' });
   }
 });
 
@@ -1694,7 +1910,15 @@ router.delete('/:id/identities/:identityId', requireAuth, requirePermission(PERM
       return res.status(400).json({ success: false, error: 'Invalid id' });
     }
     const identityService = require('../services/identity-service');
-    const result = await identityService.deleteContactIdentityRow(userId, identityId);
+    if (isSelfContact(req, userId)) {
+      const row = await getIdentityRowMeta(userId, identityId);
+      if (row?.provider === 'email' && row.is_primary) {
+        return res.status(400).json({ success: false, error: SELF_PRIMARY_EMAIL_DELETE_FORBIDDEN });
+      }
+    }
+    const result = await withPrimaryEmailLog(req, userId, () =>
+      identityService.deleteContactIdentityRow(userId, identityId)
+    );
     if (!result.success) {
       return res.status(400).json({ success: false, error: result.error });
     }
@@ -1703,7 +1927,28 @@ router.delete('/:id/identities/:identityId', requireAuth, requirePermission(PERM
     return res.json({ success: true, ...payload });
   } catch (error) {
     logger.error('[users] DELETE identity error:', error);
-    return res.status(500).json({ success: false, error: error.message });
+    return res.status(500).json({ success: false, error: 'Ошибка удаления контактных данных' });
+  }
+});
+
+// GET /api/users/:id/identity-changes — история основной почты (редактор)
+router.get('/:id/identity-changes', requireAuth, async (req, res) => {
+  try {
+    const userId = Number(req.params.id);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      return res.status(400).json({ success: false, error: 'Invalid user ID' });
+    }
+    const access = await loadViewerAccess(req);
+    const accessResolver = require('../services/accessResolverService');
+    if (!accessResolver.isPlatformEditor(access)) {
+      return res.status(403).json({ success: false, error: 'Доступно только редактору' });
+    }
+    const identityService = require('../services/identity-service');
+    const items = await identityService.listIdentityChanges(userId, req.query?.limit);
+    return res.json({ success: true, items });
+  } catch (error) {
+    logger.error('[users] GET identity-changes error:', error);
+    return res.status(500).json({ success: false, error: 'Ошибка загрузки истории' });
   }
 });
 
@@ -1723,7 +1968,9 @@ router.get('/:id', requireAuth, requireViewContactsOrSelf, async (req, res, next
     const query = db.getQuery();
     const viewerId = req.user?.id || req.session?.userId;
     const accessResolver = require('../services/accessResolverService');
-    const viewerAccess = await accessResolver.resolveAccess(viewerId);
+    // requirePermission уже положил access в req.viewerAccess — не дублируем balanceOf
+    const viewerAccess = req.viewerAccess
+      || await accessResolver.resolveAccess(viewerId);
 
     // Проверяем, это гостевой идентификатор (формат: guest_123)
     if (userId.startsWith('guest_')) {
@@ -1820,20 +2067,40 @@ router.get('/:id', requireAuth, requireViewContactsOrSelf, async (req, res, next
     }
 
     // Получаем пользователя (зарегистрированный)
-    const userResult = await query('SELECT id, created_at, preferred_language, is_blocked, role FROM users WHERE id = $1', [userId]);
+    const userResult = await query('SELECT id, created_at, preferred_language, is_blocked, role, notify_messages_email FROM users WHERE id = $1', [userId]);
     if (userResult.rows.length === 0) {
       return res.status(404).json({ error: 'User not found' });
     }
     const user = userResult.rows[0];
 
     const allowed = await accessResolver.canViewContact(viewerAccess, user.id, viewerId);
-    if (!allowed) {
+    // public_chat / private peer — карточка без CRM-scope (консультация по объявлению)
+    const chatPeerOnly = !allowed && await accessResolver.isCardChatPeer(viewerId, user.id);
+    if (!allowed && !chatPeerOnly) {
       return res.status(403).json({ error: 'Доступ к этому контакту запрещен' });
     }
+    if (chatPeerOnly) {
+      const cardsMap = await contactInboundLinkService.getCardsMap(viewerId, [user.id]);
+      return res.json({
+        id: user.id,
+        name: null,
+        role: user.role,
+        contact_type: user.role === 'editor' || user.role === 'readonly' ? 'editor' : 'user',
+        emails: [],
+        phones: [],
+        websites: [],
+        crm_files: [],
+        my_tag_ids: [],
+        peer_only: true,
+        inbound_card: cardsMap[user.id] || null,
+      });
+    }
 
-    // Получаем идентификаторы (primary + списки email/phone)
+    // Получаем идентификаторы (primary + списки email/phone); собеседнику из личных бесед — без них
     const identityService = require('../services/identity-service');
-    const identityPayload = await identityService.buildContactIdentityPayload(userId);
+    const identityPayload = chatPeerOnly
+      ? { emails: [], phones: [], websites: [] }
+      : await identityService.buildContactIdentityPayload(userId);
     const identityMap = {
       email: identityPayload.email,
       phone: identityPayload.phone,
@@ -1865,8 +2132,11 @@ router.get('/:id', requireAuth, requireViewContactsOrSelf, async (req, res, next
       created_at: user.created_at,
       preferred_language: user.preferred_language || [],
       is_blocked: user.is_blocked || false,
+      ...(Number(user.id) === Number(viewerId) ? { notify_messages_email: user.notify_messages_email !== false } : {}),
       ...(await (async () => {
-        const extrasMap = await userContactFilesService.getContactExtrasMapForUserIds([Number(userId)], encryptionKey);
+        const extrasMap = chatPeerOnly
+          ? {}
+          : await userContactFilesService.getContactExtrasMapForUserIds([Number(userId)], encryptionKey);
         const extras = extrasMap[Number(userId)] || { comment: null, link: null, files: [] };
         const contactViewerFilesService = require('../services/contactViewerFilesService');
         const filesMap = await contactViewerFilesService.getFilesMapForViewer(viewerId, [Number(userId)]);
@@ -1900,7 +2170,7 @@ router.get('/:id', requireAuth, requireViewContactsOrSelf, async (req, res, next
       })()),
       ...(await (async () => {
         try {
-          const items = await listConsentsForUser(userId);
+          const items = chatPeerOnly ? [] : await listConsentsForUser(userId);
           return {
             consents: buildConsentsPayload(
               items,
@@ -1917,7 +2187,8 @@ router.get('/:id', requireAuth, requireViewContactsOrSelf, async (req, res, next
       })())
     });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    logger.error('[users/:id] error:', e);
+    res.status(500).json({ error: 'Ошибка получения пользователя' });
   }
 });
 
@@ -1940,7 +2211,8 @@ router.post('/', requireAuth, requirePermission(PERMISSIONS.EDIT_CONTACTS), asyn
     broadcastContactsUpdate();
     res.json({ success: true, user: result.rows[0] });
   } catch (e) {
-    res.status(500).json({ error: 'DB error', details: e.message });
+    logger.error('[users] POST / error:', e);
+    res.status(500).json({ error: 'DB error' });
   }
 });
 
@@ -1949,17 +2221,15 @@ router.post('/import-jobs', requireAuth, requireImportContacts(), async (req, re
   try {
     const contactImportJobService = require('../services/contactImportJobService');
     const contacts = Array.isArray(req.body) ? req.body : req.body?.contacts;
-    const addCorpAuthDomains = Boolean(req.body?.addCorpAuthDomains);
     const job = await contactImportJobService.startImportJob({
       contacts,
-      requestedBy: req.user?.id || req.session?.userId || null,
-      addCorpAuthDomains
+      requestedBy: req.user?.id || req.session?.userId || null
     });
     res.status(202).json({ success: true, job });
   } catch (e) {
-    const status = e.status || 500;
+    const status = errorStatus(e);
     logger.error('[users/import-jobs]', e);
-    res.status(status).json({ success: false, error: e.message });
+    res.status(status).json({ success: false, error: status >= 500 ? 'Ошибка запуска импорта' : e.message });
   }
 });
 
@@ -1978,7 +2248,7 @@ router.get('/import-jobs/:id', requireAuth, requireImportContacts(), async (req,
     res.json({ success: true, job });
   } catch (e) {
     logger.error('[users/import-jobs/:id]', e);
-    res.status(500).json({ success: false, error: e.message });
+    res.status(500).json({ success: false, error: 'Ошибка получения задачи импорта' });
   }
 });
 
@@ -1998,7 +2268,7 @@ router.post('/import-jobs/:id/cancel', requireAuth, requireImportContacts(), asy
   } catch (e) {
     const status = e.message === 'Job not found' ? 404 : 500;
     logger.error('[users/import-jobs/:id/cancel]', e);
-    res.status(status).json({ success: false, error: e.message });
+    res.status(status).json({ success: false, error: status >= 500 ? 'Ошибка отмены импорта' : 'Job not found' });
   }
 });
 
@@ -2007,17 +2277,15 @@ router.post('/import', requireAuth, requireImportContacts(), async (req, res) =>
   try {
     const contactImportJobService = require('../services/contactImportJobService');
     const contacts = Array.isArray(req.body) ? req.body : req.body?.contacts;
-    const addCorpAuthDomains = Boolean(req.body?.addCorpAuthDomains);
     const job = await contactImportJobService.startImportJob({
       contacts,
-      requestedBy: req.user?.id || req.session?.userId || null,
-      addCorpAuthDomains
+      requestedBy: req.user?.id || req.session?.userId || null
     });
     res.status(202).json({ success: true, job });
   } catch (e) {
-    const status = e.status || 500;
+    const status = errorStatus(e);
     logger.error('[users/import]', e);
-    res.status(status).json({ success: false, error: e.message });
+    res.status(status).json({ success: false, error: status >= 500 ? 'Ошибка запуска импорта' : e.message });
   }
 });
 

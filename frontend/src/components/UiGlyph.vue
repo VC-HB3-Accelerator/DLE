@@ -120,6 +120,16 @@
       stroke-linejoin="round"
       d="M5 12h12M13 7.5 18.5 12 13 16.5"
     />
+    <!-- Стрелка вверх -->
+    <path
+      v-else-if="name === 'arrow-up'"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.85"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      d="M12 19V7M7.5 11 12 5.5 16.5 11"
+    />
     <!-- Календарь -->
     <g
       v-else-if="name === 'calendar'"
@@ -449,6 +459,103 @@
       <path d="M10 19H5v-5" />
       <path d="M5 19 11 13" />
     </g>
+    <g
+      v-else-if="name === 'mic-off'"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M9 9.5V6.5a3 3 0 0 1 6 0v1" />
+      <path d="M15 11.2V11.5a3 3 0 0 1-5.2 2" />
+      <path d="M6.5 11.5a5.5 5.5 0 0 0 8.2 4.7" />
+      <path d="M12 17v3.5" />
+      <path d="M5 5l14 14" />
+    </g>
+    <g
+      v-else-if="name === 'camera'"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M4 9.5h3l1.5-2h5l1.5 2h3a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 18 19.5H4A1.5 1.5 0 0 1 2.5 18v-7A1.5 1.5 0 0 1 4 9.5z" />
+      <circle cx="11" cy="14" r="3" />
+    </g>
+    <g
+      v-else-if="name === 'camera-off'"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M4 9.5h2.2l1.2-1.5H12" />
+      <path d="M16.2 10.2 18 9.5a1.5 1.5 0 0 1 1.5 1.5v5.2" />
+      <path d="M3.2 12.5V18A1.5 1.5 0 0 0 4.7 19.5H14" />
+      <path d="M9.5 16.2a3 3 0 0 1 3.7-3.7" />
+      <path d="M4 4l16 16" />
+    </g>
+    <g
+      v-else-if="name === 'screen'"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <rect x="3.5" y="4.5" width="17" height="12" rx="2" />
+      <path d="M8 20h8" />
+      <path d="M12 16.5V20" />
+    </g>
+    <g
+      v-else-if="name === 'chat'"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M5 18.5 3.5 21V7.5A2.5 2.5 0 0 1 6 5h12a2.5 2.5 0 0 1 2.5 2.5v8A2.5 2.5 0 0 1 18 18H8z" />
+      <path d="M8 10h8M8 13.5h5" />
+    </g>
+    <g
+      v-else-if="name === 'phone-hangup'"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M5 15.5c2.8-2.2 11.2-2.2 14 0" />
+      <path d="M7.5 15.8 6 19.5l3.2-1.1" />
+      <path d="M16.5 15.8 18 19.5l-3.2-1.1" />
+    </g>
+    <g
+      v-else-if="name === 'phone'"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path
+        d="M7.2 3.8c.6-.6 1.6-.6 2.1 0l1.4 1.4c.5.5.6 1.3.2 1.9l-.8 1.2c-.2.3-.2.7 0 1 1.1 1.6 2.6 3.1 4.2 4.2.3.2.7.2 1 0l1.2-.8c.6-.4 1.4-.3 1.9.2l1.4 1.4c.6.6.6 1.5 0 2.1l-1.1 1.1c-.6.6-1.4.9-2.2.8-2.1-.2-5.2-1.5-8.1-4.4S4.6 9.2 4.4 7.1c-.1-.8.2-1.6.8-2.2z"
+      />
+    </g>
+    <g
+      v-else-if="name === 'video'"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <rect x="3.5" y="6.5" width="12" height="11" rx="2" />
+      <path d="M15.5 10.5 20.5 7.5v9l-5-3z" />
+    </g>
     <!-- right sidebar panel toggle (ОС) -->
     <g
       v-else-if="name === 'sidebar-right'"
@@ -468,12 +575,13 @@
 <script>
 const VALID_NAMES = [
   'edit', 'trash', 'settings', 'search', 'chevron-right', 'chevron-down',
-  'file', 'plus', 'arrow-left', 'arrow-right', 'calendar', 'folder', 'circle',
+  'file', 'plus', 'arrow-left', 'arrow-right', 'arrow-up', 'calendar', 'folder', 'circle',
   'lock', 'eye', 'cube', 'warning', 'times', 'globe', 'user', 'check', 'info',
   'sync', 'external-link', 'shield', 'pause', 'play', 'stop', 'redo',
   'check-circle', 'times-circle', 'clock', 'wallet', 'telegram', 'at',
   'sidebar-left', 'sidebar-right',
-  'paperclip', 'download', 'mic', 'expand',
+  'paperclip', 'download', 'mic', 'mic-off', 'expand',
+  'camera', 'camera-off', 'screen', 'chat', 'phone-hangup', 'phone', 'video',
 ];
 </script>
 

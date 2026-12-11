@@ -22,6 +22,9 @@ class DeployParamsService {
       maxUses: 7500,
       allowExitOnIdle: true,
     });
+    this.pool.on('error', (err) => {
+      logger.error('[DeployParamsService] Ошибка idle-клиента пула:', err.message);
+    });
     // Используем глобальный экземпляр encryptedDb
   }
 

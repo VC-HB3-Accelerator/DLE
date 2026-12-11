@@ -5,7 +5,7 @@
 
 <template>
   <div class="conference-section" v-loading="loading">
-    <div class="conference-section-header">
+    <div v-if="!settingsMode" class="conference-section-header">
       <h2>{{ t('contacts.conference.agent.title') }}</h2>
       <p>{{ t('contacts.conference.agent.description') }}</p>
     </div>
@@ -185,10 +185,15 @@ import conferenceService from '@/services/conferenceService';
 import { usePermissions } from '@/composables/usePermissions';
 import { listScenes, applyScenePreset } from '@/shared/conferenceScenePresets';
 
+defineProps({
+  /** Вложен в AdminPageShell на /settings/ai/conference-agent — без своего H2 */
+  settingsMode: { type: Boolean, default: false },
+});
+
 const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
-const { isEditor } = usePermissions();
+const { isEditor, canManageSettings } = usePermissions();
 
 const loading = ref(false);
 const saving = ref(false);
@@ -360,11 +365,14 @@ async function saveSettings() {
 }
 
 onMounted(() => {
-  if (!isEditor.value) {
+  // Канон — /settings/ai/conference-agent (MANAGE_SETTINGS). Старые URL редиректят сюда.
+  if (!canManageSettings.value && !isEditor.value) {
     if (route.params.sessionId) {
       router.replace({ name: 'hub-conference', params: { sessionId: route.params.sessionId } });
-    } else {
+    } else if (route.params.id) {
       router.replace({ name: 'contact-conference', params: { id: route.params.id } });
+    } else {
+      router.replace({ name: 'settings-ai' });
     }
     return;
   }

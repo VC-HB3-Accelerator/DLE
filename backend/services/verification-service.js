@@ -11,6 +11,7 @@
  */
 
 const crypto = require('crypto');
+const db = require('../db');
 const encryptedDb = require('./encryptedDatabaseService');
 const logger = require('../utils/logger');
 
@@ -32,6 +33,24 @@ class VerificationService {
   constructor() {
     this.codeLength = 6;
     this.expirationMinutes = 15;
+    this.maxAttempts = 5;
+    this.maxRequestsPerHour = 5;
+  }
+
+  /** Лимит выдачи кодов на один адрес — не зависит от IP, чтобы не заваливали чужой ящик */
+  async assertCanRequestCode(provider, providerId) {
+    const { rows } = await db.getQuery()(
+      `SELECT COUNT(*)::int AS n FROM verification_codes
+       WHERE provider = $1 AND provider_id = $2 AND created_at > NOW() - INTERVAL '1 hour'`,
+      [provider, providerId]
+    );
+    if ((rows[0]?.n || 0) >= this.maxRequestsPerHour) {
+      const err = new Error('Слишком много запросов кода на этот адрес. Попробуйте через час.');
+      err.status = 429;
+      err.expose = true;
+      err.code = 'CODE_REQUEST_LIMIT';
+      throw err;
+    }
   }
 
   /** 6 цифр, crypto.randomInt — без Math.random и без лога самого кода */
@@ -62,6 +81,13 @@ class VerificationService {
         data.user_id = userId;
       }
 
+      // Действует только последний код: прежние неиспользованные отменяем
+      await db.getQuery()(
+        `UPDATE verification_codes SET used = true
+         WHERE provider = $1 AND provider_id = $2 AND used = false`,
+        [provider, providerId]
+      );
+
       await encryptedDb.saveData('verification_codes', data);
 
       logger.info(`Verification code created for ${provider}:${masked}`);
@@ -87,30 +113,53 @@ class VerificationService {
         return { valid: false, message: 'Invalid or expired code' };
       }
 
-      const result = await encryptedDb.getData('verification_codes', {
-        code: normalizedCode,
-        provider: provider,
-        provider_id: providerId,
-        used: false
-      }, 1);
+      const { rows } = await db.getQuery()(
+        `SELECT id, code, user_id, expires_at FROM verification_codes
+         WHERE provider = $1 AND provider_id = $2 AND used = false
+         ORDER BY created_at DESC, id DESC LIMIT 1`,
+        [provider, providerId]
+      );
 
-      if (result.length === 0) {
+      if (rows.length === 0) {
         logger.warn(`No valid verification code for ${provider}:${masked}`);
         return { valid: false, message: 'Invalid or expired code' };
       }
 
-      const verificationCode = result[0];
+      const verificationCode = rows[0];
 
       if (new Date(verificationCode.expires_at) < new Date()) {
         logger.warn(`Verification code expired for ${provider}:${masked}`);
         return { valid: false, message: 'Code has expired' };
       }
 
-      await encryptedDb.saveData('verification_codes', {
-        used: true
-      }, {
-        id: verificationCode.id
-      });
+      const expected = Buffer.from(String(verificationCode.code || '').toUpperCase());
+      const given = Buffer.from(normalizedCode);
+      const matches = expected.length === given.length && crypto.timingSafeEqual(expected, given);
+
+      if (!matches) {
+        const { rows: upd } = await db.getQuery()(
+          `UPDATE verification_codes
+           SET attempts = attempts + 1, used = (attempts + 1 >= $2)
+           WHERE id = $1 AND used = false
+           RETURNING attempts, used`,
+          [verificationCode.id, this.maxAttempts]
+        );
+        if (upd[0]?.used) {
+          logger.warn(`Verification code locked after ${upd[0].attempts} attempts for ${provider}:${masked}`);
+          return { valid: false, message: 'Слишком много неверных попыток. Запросите новый код.' };
+        }
+        logger.warn(`Wrong verification code for ${provider}:${masked}`);
+        return { valid: false, message: 'Invalid or expired code' };
+      }
+
+      // Условие used = false — один код не срабатывает дважды при параллельных запросах
+      const { rowCount } = await db.getQuery()(
+        `UPDATE verification_codes SET used = true WHERE id = $1 AND used = false`,
+        [verificationCode.id]
+      );
+      if (rowCount === 0) {
+        return { valid: false, message: 'Invalid or expired code' };
+      }
 
       logger.info(`Verification code OK for ${provider}:${masked}`);
       return {

@@ -27,16 +27,21 @@
         </div>
       </div>
 
-      <VdsSectionTabs />
+      <VdsSectionTabs :demo-mode="props.demoMode" />
 
-      <ServerHostingBlocks v-if="isHostingTab" hide-title />
+      <ServerHostingBlocks v-if="isHostingTab" hide-title :demo-mode="props.demoMode" />
 
       <div v-if="isSettingsTab" class="vds-settings-tab">
       <!-- Настройки VDS -->
       <div class="settings-section">
         <div class="section-header">
           <h2>{{ t('vds.settings') }}</h2>
-          <button v-if="isEditor" @click="toggleEditMode" class="action-btn edit-mode-btn">
+          <button
+            v-if="isEditor || props.demoMode"
+            :disabled="props.demoMode"
+            @click="toggleEditMode"
+            class="action-btn edit-mode-btn"
+          >
             {{ isEditMode ? t('common.cancel') : t('common.edit') }}
           </button>
         </div>
@@ -268,19 +273,34 @@
         <div class="section-header">
           <h2>{{ t('vds.containerManagement') }}</h2>
           <div class="container-actions">
-            <button v-if="isEditor" @click="restartAllContainers" :disabled="isLoading" class="action-btn restart-all">
+            <button v-if="isEditor || props.demoMode" @click="restartAllContainers" :disabled="props.demoMode || isLoading" class="action-btn restart-all">
               {{ t('vds.restartAll') }}
             </button>
-            <button v-if="isEditor" @click="cleanupDocker" :disabled="isLoading" class="action-btn cleanup">
+            <button v-if="isEditor || props.demoMode" @click="cleanupDocker" :disabled="props.demoMode || isLoading" class="action-btn cleanup">
               {{ t('vds.cleanupDocker') }}
             </button>
-            <button @click="loadContainers" :disabled="isLoading" class="action-btn refresh">
+            <button @click="loadContainers" :disabled="props.demoMode || isLoading" class="action-btn refresh">
               {{ t('vds.refresh') }}
             </button>
           </div>
         </div>
         <div v-if="isLoading && containers.length === 0" class="loading">{{ t('common.loading') }}</div>
-        <div v-else-if="containers.length === 0" class="empty">{{ t('vds.containersNotFound') }}</div>
+        <div v-else-if="containers.length === 0">
+          <div class="empty">{{ t('vds.containersNotFound') }}</div>
+          <div v-if="props.demoMode" class="container-item">
+            <div class="container-info">
+              <div class="container-name">—</div>
+            </div>
+            <div class="container-actions-item">
+              <button disabled class="action-btn-small start" :title="t('vds.start')">▶</button>
+              <button disabled class="action-btn-small stop" :title="t('vds.stop')">■</button>
+              <button disabled class="action-btn-small restart" :title="t('vds.restart')">↻</button>
+              <button disabled class="action-btn-small logs" :title="t('vds.logs')">▤</button>
+              <button disabled class="action-btn-small rebuild" :title="t('vds.rebuild')">↗</button>
+              <button disabled class="action-btn-small delete" :title="t('common.delete')">×</button>
+            </div>
+          </div>
+        </div>
         <div v-else class="containers-list">
           <div v-for="container in containers" :key="container.name" class="container-item">
             <div class="container-info">
@@ -317,26 +337,26 @@
         <div class="section-header">
           <h2>{{ t('vds.serverManagement') }}</h2>
         </div>
-        <div v-if="!isEditor" class="access-denied-message">
+        <div v-if="!isEditor && !props.demoMode" class="access-denied-message">
           <p>{{ t('vds.editorOnlyServer') }}</p>
         </div>
         <div v-else class="server-actions-grid">
-          <button @click="rebootServer" :disabled="isLoading" class="action-btn server-btn reboot">
+          <button @click="rebootServer" :disabled="props.demoMode || isLoading" class="action-btn server-btn reboot">
             {{ t('vds.rebootServer') }}
           </button>
-          <button @click="shutdownServer" :disabled="isLoading" class="action-btn server-btn shutdown">
+          <button @click="shutdownServer" :disabled="props.demoMode || isLoading" class="action-btn server-btn shutdown">
             {{ t('vds.shutdownServer') }}
           </button>
-          <button @click="updateSystem" :disabled="isLoading" class="action-btn server-btn update">
+          <button @click="updateSystem" :disabled="props.demoMode || isLoading" class="action-btn server-btn update">
             {{ t('vds.updateSystem') }}
           </button>
-          <button @click="viewSystemLogs" :disabled="isLoading" class="action-btn server-btn logs">
+          <button @click="viewSystemLogs" :disabled="props.demoMode || isLoading" class="action-btn server-btn logs">
             {{ t('vds.systemLogs') }}
           </button>
-          <button @click="viewDiskInfo" :disabled="isLoading" class="action-btn server-btn disk">
+          <button @click="viewDiskInfo" :disabled="props.demoMode || isLoading" class="action-btn server-btn disk">
             {{ t('vds.diskInfo') }}
           </button>
-          <button @click="viewProcesses" :disabled="isLoading" class="action-btn server-btn processes">
+          <button @click="viewProcesses" :disabled="props.demoMode || isLoading" class="action-btn server-btn processes">
             {{ t('vds.processes') }}
           </button>
         </div>
@@ -346,16 +366,28 @@
       <div class="users-section">
         <div class="section-header">
           <h2>{{ t('vds.userManagement') }}</h2>
-          <button v-if="isEditor" @click="showCreateUserModal = true" class="action-btn create-user">
+          <button v-if="isEditor || props.demoMode" :disabled="props.demoMode" @click="showCreateUserModal = true" class="action-btn create-user">
             {{ t('vds.createUser') }}
           </button>
         </div>
-        <div v-if="!isEditor" class="access-denied-message">
+        <div v-if="!isEditor && !props.demoMode" class="access-denied-message">
           <p>{{ t('vds.editorOnlyUsers') }}</p>
         </div>
-        <template v-if="isEditor">
+        <template v-if="isEditor || props.demoMode">
           <div v-if="isLoading && users.length === 0" class="loading">{{ t('common.loading') }}</div>
-          <div v-else-if="users.length === 0" class="empty">{{ t('vds.usersNotFound') }}</div>
+          <div v-else-if="users.length === 0">
+            <div class="empty">{{ t('vds.usersNotFound') }}</div>
+            <div v-if="props.demoMode" class="user-item">
+              <div class="user-info">
+                <div class="user-name">—</div>
+              </div>
+              <div class="user-actions">
+                <button disabled class="action-btn-small ssh-keys" :title="t('vds.sshKeys')">⌘</button>
+                <button disabled class="action-btn-small password" :title="t('vds.changePassword')">●</button>
+                <button disabled class="action-btn-small delete" :title="t('common.delete')">×</button>
+              </div>
+            </div>
+          </div>
           <div v-else class="users-list">
             <div v-for="user in users" :key="user.username" class="user-item">
               <div class="user-info">
@@ -383,14 +415,14 @@
         <div class="section-header">
           <h2>{{ t('vds.backups') }}</h2>
         </div>
-        <div v-if="!isEditor" class="access-denied-message">
+        <div v-if="!isEditor && !props.demoMode" class="access-denied-message">
           <p>{{ t('vds.editorOnlyBackups') }}</p>
         </div>
         <div v-else class="backup-actions-grid">
-          <button @click="createBackup" :disabled="isLoading" class="action-btn backup-btn create">
+          <button @click="createBackup" :disabled="props.demoMode || isLoading" class="action-btn backup-btn create">
             {{ t('vds.createDbBackup') }}
           </button>
-          <button @click="showSendBackupModal = true" :disabled="isLoading" class="action-btn backup-btn send">
+          <button @click="showSendBackupModal = true" :disabled="props.demoMode || isLoading" class="action-btn backup-btn send">
             {{ t('vds.sendBackupLocal') }}
           </button>
         </div>
@@ -405,7 +437,7 @@
           </div>
         </div>
 
-        <div v-if="!isEditor" class="access-denied-message">
+        <div v-if="!isEditor && !props.demoMode" class="access-denied-message">
           <p>{{ t('vds.editorOnlySsl') }}</p>
           <p v-if="isDevelopment" style="font-size: 12px; color: #666;">
             {{ t('vds.currentRole', { role: currentRole }) }}
@@ -450,15 +482,15 @@
           <div class="ssl-actions-grid">
             <button
               class="action-btn ssl-btn status"
-              :disabled="isLoadingSsl || isLoading"
+              :disabled="props.demoMode || isLoadingSsl || isLoading"
               @click="checkSslStatus"
             >
               {{ t('vds.checkSsl') }}
             </button>
             <button
-              v-if="isEditor"
+              v-if="isEditor || props.demoMode"
               class="action-btn ssl-btn renew"
-              :disabled="isLoading"
+              :disabled="props.demoMode || isLoading"
               @click="renewSslCertificate"
               :title="isLoading ? t('vds.inProgress') : t('vds.renewSsl')"
             >
@@ -563,6 +595,7 @@ import Chart from 'chart.js/auto';
 import { usePermissions } from '../composables/usePermissions';
 import { ROLES } from '../composables/permissions';
 import { errorMessageMatches } from '../utils/i18nErrorMatch';
+import { createGovernanceActionProposal } from '@/services/governanceActionService';
 
 const { t, locale } = useI18n();
 
@@ -570,7 +603,8 @@ const props = defineProps({
   isAuthenticated: Boolean,
   identities: Array,
   tokenBalances: Object,
-  isLoadingTokens: Boolean
+  isLoadingTokens: Boolean,
+  demoMode: { type: Boolean, default: false }
 });
 
 const emit = defineEmits(['auth-action-completed']);
@@ -648,6 +682,15 @@ const chartData = {
 };
 
 let statsInterval = null;
+
+const handleGovernanceRequired = async (data) => {
+  if (!data?.governanceRequired || !data?.governance) return false;
+  const proposal = await createGovernanceActionProposal(data.governance);
+  alert(t('vds.alerts.governanceProposalCreated', {
+    id: proposal?.proposalId || '—'
+  }));
+  return true;
+};
 
 // Загрузка настроек
 const loadSettings = async () => {
@@ -776,6 +819,7 @@ const loadStats = async () => {
 
 // Загрузка контейнеров
 const loadContainers = async () => {
+  if (props.demoMode) return;
   isLoading.value = true;
   try {
     // axios.defaults.baseURL = '/api', поэтому используем относительный путь
@@ -805,6 +849,7 @@ const restartContainer = async (name) => {
   isLoading.value = true;
   try {
     const response = await axios.post(`/vds/containers/${name}/restart`);
+    if (await handleGovernanceRequired(response.data)) return;
     if (response.data.success) {
       alert(t('vds.alerts.containerRestarted', { name }));
       await loadContainers();
@@ -827,6 +872,7 @@ const restartAllContainers = async () => {
   isLoading.value = true;
   try {
     const response = await axios.post('/vds/containers/restart-all');
+    if (await handleGovernanceRequired(response.data)) return;
     if (response.data.success) {
       alert(t('vds.alerts.containersRestarted', { count: response.data.restarted }));
       await loadContainers();
@@ -848,6 +894,7 @@ const startContainer = async (name) => {
   isLoading.value = true;
   try {
     const response = await axios.post(`/vds/containers/${name}/start`);
+    if (await handleGovernanceRequired(response.data)) return;
     if (response.data.success) {
       alert(t('vds.alerts.containerStarted', { name }));
       await loadContainers();
@@ -870,6 +917,7 @@ const stopContainer = async (name) => {
   isLoading.value = true;
   try {
     const response = await axios.post(`/vds/containers/${name}/stop`);
+    if (await handleGovernanceRequired(response.data)) return;
     if (response.data.success) {
       alert(t('vds.alerts.containerStopped', { name }));
       await loadContainers();
@@ -884,6 +932,7 @@ const stopContainer = async (name) => {
 
 // Просмотр логов контейнера
 const viewContainerLogs = async (name) => {
+  if (props.demoMode) return;
   isLoading.value = true;
   try {
     const response = await axios.get(`/vds/containers/${name}/logs?tail=200`);
@@ -910,6 +959,7 @@ const deleteContainer = async (name) => {
   isLoading.value = true;
   try {
     const response = await axios.delete(`/vds/containers/${name}`);
+    if (await handleGovernanceRequired(response.data)) return;
     if (response.data.success) {
       alert(t('vds.alerts.containerDeleted', { name }));
       await loadContainers();
@@ -932,6 +982,7 @@ const cleanupDocker = async () => {
   isLoading.value = true;
   try {
     const response = await axios.post('/vds/docker/cleanup', { type: 'all' });
+    if (await handleGovernanceRequired(response.data)) return;
     if (response.data.success) {
       alert(t('vds.alerts.dockerCleaned'));
       await loadContainers();
@@ -954,6 +1005,7 @@ const rebuildContainer = async (name) => {
   isLoading.value = true;
   try {
     const response = await axios.post(`/vds/containers/${name}/rebuild`);
+    if (await handleGovernanceRequired(response.data)) return;
     if (response.data.success) {
       alert(t('vds.alerts.containerRebuilt', { name }));
       await loadContainers();
@@ -976,6 +1028,7 @@ const rebootServer = async () => {
   isLoading.value = true;
   try {
     const response = await axios.post('/vds/server/reboot');
+    if (await handleGovernanceRequired(response.data)) return;
     if (response.data.success) {
       alert(t('vds.alerts.serverRebootScheduled'));
     }
@@ -995,6 +1048,7 @@ const shutdownServer = async () => {
   isLoading.value = true;
   try {
     const response = await axios.post('/vds/server/shutdown');
+    if (await handleGovernanceRequired(response.data)) return;
     if (response.data.success) {
       alert(t('vds.alerts.serverShutdownScheduled'));
     }
@@ -1014,6 +1068,7 @@ const updateSystem = async () => {
   isLoading.value = true;
   try {
     const response = await axios.post('/vds/server/update');
+    if (await handleGovernanceRequired(response.data)) return;
     if (response.data.success) {
       alert(t('vds.alerts.systemUpdated'));
     }
@@ -1120,6 +1175,13 @@ const createUser = async () => {
   isLoading.value = true;
   try {
     const response = await axios.post('/vds/users/create', newUser);
+    if (await handleGovernanceRequired(response.data)) {
+      showCreateUserModal.value = false;
+      newUser.username = '';
+      newUser.password = '';
+      newUser.addToDocker = false;
+      return;
+    }
     if (response.data.success) {
       alert(t('vds.alerts.userCreated', { name: newUser.username }));
       showCreateUserModal.value = false;
@@ -1137,6 +1199,7 @@ const createUser = async () => {
 };
 
 const deleteUser = async (username) => {
+  if (props.demoMode) return;
   if (!isEditor.value) {
     alert(t('vds.alerts.editorOnlyUsers'));
     return;
@@ -1145,6 +1208,7 @@ const deleteUser = async (username) => {
   isLoading.value = true;
   try {
     const response = await axios.delete(`/vds/users/${username}`);
+    if (await handleGovernanceRequired(response.data)) return;
     if (response.data.success) {
       alert(t('vds.alerts.userDeleted', { name: username }));
       await loadUsers();
@@ -1158,6 +1222,7 @@ const deleteUser = async (username) => {
 };
 
 const changeUserPassword = async (username) => {
+  if (props.demoMode) return;
   if (!isEditor.value) {
     alert(t('vds.alerts.editorOnlyChangePassword'));
     return;
@@ -1168,6 +1233,7 @@ const changeUserPassword = async (username) => {
   isLoading.value = true;
   try {
     const response = await axios.post(`/vds/users/${username}/password`, { password });
+    if (await handleGovernanceRequired(response.data)) return;
     if (response.data.success) {
       alert(t('vds.alerts.passwordChangedUser', { name: username }));
     }
@@ -1180,6 +1246,7 @@ const changeUserPassword = async (username) => {
 };
 
 const viewUserSshKeys = async (username) => {
+  if (props.demoMode) return;
   if (!isEditor.value) {
     alert(t('vds.alerts.editorOnlyViewSshKeys'));
     return;
@@ -1212,6 +1279,7 @@ const createBackup = async () => {
   isLoading.value = true;
   try {
     const response = await axios.post('/vds/backup/create');
+    if (await handleGovernanceRequired(response.data)) return;
     if (response.data.success) {
       alert(t('vds.alerts.backupCreated', { file: response.data.file }));
       backupForm.file = response.data.file;
@@ -1232,6 +1300,10 @@ const sendBackup = async () => {
   isLoading.value = true;
   try {
     const response = await axios.post('/vds/backup/send', backupForm);
+    if (await handleGovernanceRequired(response.data)) {
+      showSendBackupModal.value = false;
+      return;
+    }
     if (response.data.success) {
       alert(t('vds.alerts.backupSentLocal'));
       showSendBackupModal.value = false;
@@ -1327,6 +1399,7 @@ const renewSslCertificate = async () => {
     const response = await axios.post('/vds/ssl/renew', {
       sslProvider: 'letsencrypt'
     });
+    if (await handleGovernanceRequired(response.data)) return;
     if (response.data.success) {
       alert(t('vds.alerts.sslRenewed'));
       await loadSslStatus();
@@ -1537,6 +1610,7 @@ const updateCharts = () => {
 
 // Жизненный цикл
 onMounted(async () => {
+  if (props.demoMode) return;
   await loadSettings();
   await loadContainers();
   if (isSettingsTab.value) {
@@ -1553,6 +1627,7 @@ onMounted(async () => {
 });
 
 watch(isSettingsTab, async (onSettings) => {
+  if (props.demoMode) return;
   if (onSettings) {
     await initCharts();
   } else {
@@ -1682,9 +1757,7 @@ onUnmounted(() => {
 }
 
 .empty-value {
-  color: var(--color-grey-dark, #999);
-  font-style: italic;
-}
+  color: var(--color-grey-dark, #999);}
 
 .empty-settings {
   text-align: center;

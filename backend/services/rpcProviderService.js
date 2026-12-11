@@ -62,6 +62,11 @@ async function upsertRpcProvider(cfg) {
   }
 }
 
+/**
+ * Добавить RPC для сети. Несколько URL на одну сеть допускаются (без дублей URL).
+ * Если такой URL уже есть у этой сети, обновляется его chain_id.
+ * @returns {Promise<number|null>} id обновлённой записи или null, если добавлена новая
+ */
 async function addRpcProvider(cfg) {
   const normId = normalizeNetworkId(cfg.networkId);
   const url = String(cfg.rpcUrl || '').trim();
@@ -89,6 +94,7 @@ async function deleteRpcProvider(networkId) {
   await encryptedDb.deleteData('rpc_providers', { network_id: networkId });
 }
 
+/** Удалить одну строку RPC по id (когда у сети несколько URL). */
 async function deleteRpcProviderById(id) {
   const numId = Number(id);
   if (!Number.isInteger(numId) || numId <= 0) {
@@ -217,8 +223,9 @@ function isRetryableRpcError(error) {
 }
 
 /**
- * Все RPC URL из БД для chain_id (порядок как в БД, без дублей).
- * Публичные адреса сюда не добавляются: без своей записи сеть не настроена.
+ * Все RPC URL для chain_id из настроек (порядок как в БД, без дублей).
+ * Публичный адрес сюда НЕ добавляется: используются только RPC, добавленные в настройках
+ * (политика B, как в DLE). Публичный адрес отдаётся только для показа через getPublicRpcFallback.
  * @returns {Promise<string[]>}
  */
 async function getRpcUrlsByChainId(chainId) {
@@ -406,18 +413,30 @@ async function readNodeChainId(rpcUrl) {
   }
 }
 
-/** URL из БД только если узел eth_chainId совпадает с запрошенной сетью. */
+/** URL из БД/failover только если узел eth_chainId совпадает с запрошенной сетью. */
 async function getVerifiedRpcUrlByChainId(chainId) {
-  const url = await getRpcUrlByChainId(chainId);
-  if (!url) return null;
-  const actual = await readNodeChainId(url);
-  if (actual !== Number(chainId)) {
-    console.error(
-      `[RPC Service] Несовпадение chain_id: в БД ${chainId}, узел ${actual}`
-    );
-    throw new RpcChainMismatchError(chainId, actual);
+  const urls = await getRpcUrlsByChainId(chainId);
+  if (!urls.length) return null;
+  let lastMismatch = null;
+  for (const url of urls) {
+    try {
+      const actual = await readNodeChainId(url);
+      if (actual !== Number(chainId)) {
+        console.error(
+          `[RPC Service] Несовпадение chain_id: ожидали ${chainId}, узел ${actual} (${rpcUrlForLog(url)})`
+        );
+        lastMismatch = new RpcChainMismatchError(chainId, actual);
+        continue;
+      }
+      rememberPreferredRpc(chainId, url);
+      return url;
+    } catch (error) {
+      if (!isRetryableRpcError(error)) throw error;
+      console.warn(`[RPC Service] eth_chainId fail ${rpcUrlForLog(url)}: ${error.message || error}`);
+    }
   }
-  return url;
+  if (lastMismatch) throw lastMismatch;
+  return null;
 }
 
 async function getEtherscanApiUrlByChainId(chainId) {

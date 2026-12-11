@@ -7,6 +7,7 @@ function err(code, message, status = 403) {
   const error = new Error(message);
   error.code = code;
   error.status = status;
+  error.expose = status < 500;
   return error;
 }
 
@@ -25,14 +26,18 @@ function freezeToolsAllow(agentId, requested) {
 const TOOL_SCHEMAS = {
   'media.ingest_to_album': { required: ['path'] },
   'media_agent.generate_image': { required: ['prompt'] },
-  'site_parser.start_job': { required: ['user_ids'] },
-  'broadcast.personalize': { required: ['recipient'] },
+  'site_parser.start_job': { required: ['contact_ids'] },
+  'propose.start': { required: ['contact_ids'] },
+  'broadcast.personalize': { required: ['contact_id', 'subject', 'message'] },
   'rag.answer': { required: ['query'] },
   search_web: { required: ['query'] },
   'search.pages': { required: ['query'] },
   fetch_url: { required: ['url'] },
   spawn_agent: { required: ['agent_id', 'objective'] },
   'file.parse': { required: [] },
+  'tables.list': { required: [] },
+  'tables.read': { required: ['table_id'] },
+  'cards.flow': { required: [] },
   'tables.create': { required: ['name'] },
   'tables.add_columns': { required: ['columns'] },
   'tables.add_rows': { required: ['rows'] },
@@ -49,7 +54,7 @@ const TOOL_SCHEMAS = {
 function validateToolArgs(toolId, args = {}) {
   const id = String(toolId || '').trim();
   const catalogTool = getTool(id);
-  const schema = catalogTool?.input_json_schema || TOOL_SCHEMAS[id];
+  const schema = catalogTool?.input_json_schema || catalogTool?.parameters || TOOL_SCHEMAS[id];
   if (!schema) return true;
   const required = schema.required || [];
   for (const key of required) {

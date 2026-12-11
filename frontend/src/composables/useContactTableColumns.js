@@ -1,4 +1,10 @@
-import { computed, ref, onMounted } from 'vue';
+import { computed, ref, watch } from 'vue';
+import { getFromStorage, setToStorage, removeFromStorage } from '@/utils/storage.js';
+import {
+  CONTACT_TABLE_COLUMNS_PREFERENCE_KEY,
+  getPreference,
+  setPreference
+} from '@/services/userPreferencesService.js';
 
 export const CONTACT_TABLE_COLUMNS = [
   { key: 'id', labelKey: 'contacts.id', defaultVisible: true },
@@ -9,6 +15,7 @@ export const CONTACT_TABLE_COLUMNS = [
   { key: 'telegram', labelKey: 'contacts.telegram', defaultVisible: true },
   { key: 'wallet', labelKey: 'contacts.wallet', defaultVisible: true },
   { key: 'date', labelKey: 'contacts.createdAt', defaultVisible: true },
+  { key: 'eventAt', labelKey: 'contacts.crmCalendar.timeColumn', defaultVisible: true },
   { key: 'tags', labelKey: 'contacts.tags', defaultVisible: false },
   { key: 'blocked', labelKey: 'contacts.blocked', defaultVisible: false },
   { key: 'languages', labelKey: 'contacts.languages', defaultVisible: false },
@@ -21,7 +28,7 @@ export const CONTACT_TABLE_COLUMNS = [
   { key: 'ownerDomain', labelKey: 'contacts.ownerDomain', defaultVisible: false },
 ];
 
-const STORAGE_KEY = 'contact-table-visible-columns';
+const CACHE_KEY = 'contact-table-visible-columns';
 
 function getDefaultVisibleKeys() {
   return CONTACT_TABLE_COLUMNS
@@ -29,43 +36,125 @@ function getDefaultVisibleKeys() {
     .map((column) => column.key);
 }
 
-export function useContactTableColumns() {
-  const visibleColumnKeys = ref(getDefaultVisibleKeys());
+function normalizeKeys(raw) {
+  if (!Array.isArray(raw)) return null;
+  const allowed = new Set(CONTACT_TABLE_COLUMNS.map((column) => column.key));
+  const filtered = [...new Set(raw.map((key) => String(key)).filter((key) => allowed.has(key)))];
+  return filtered.length ? filtered : null;
+}
 
-  function loadVisibleColumns() {
+function keysFromPreferenceValue(value) {
+  if (Array.isArray(value)) return normalizeKeys(value);
+  if (value && typeof value === 'object') return normalizeKeys(value.keys);
+  return null;
+}
+
+function readCacheVisibleKeys() {
+  return normalizeKeys(getFromStorage(CACHE_KEY, null)) || getDefaultVisibleKeys();
+}
+
+function writeCache(keys) {
+  setToStorage(CACHE_KEY, keys);
+}
+
+// Один ref на приложение; кэш localStorage — быстрый старт до ответа API
+const visibleColumnKeys = ref(readCacheVisibleKeys());
+let persistEnabled = true;
+let hydrated = false;
+let hydratePromise = null;
+let saveTimer = null;
+
+function applyKeysLocally(keys) {
+  const normalized = normalizeKeys(keys) || getDefaultVisibleKeys();
+  persistEnabled = false;
+  visibleColumnKeys.value = normalized;
+  persistEnabled = true;
+  writeCache(normalized);
+  return normalized;
+}
+
+async function persistToServer(keys) {
+  const normalized = normalizeKeys(keys);
+  if (!normalized || !hydrated) return;
+  try {
+    await setPreference(
+      CONTACT_TABLE_COLUMNS_PREFERENCE_KEY,
+      { keys: normalized, version: 1 },
+      { version: 1 }
+    );
+  } catch (error) {
+    console.log('[useContactTableColumns] Не удалось сохранить колонки:', error?.message || error);
+  }
+}
+
+function schedulePersistToServer(keys) {
+  if (!hydrated) return;
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    persistToServer(keys);
+  }, 400);
+}
+
+function saveVisibleColumns(nextKeys) {
+  if (!persistEnabled) return;
+  const normalized = applyKeysLocally(
+    Array.isArray(nextKeys) ? nextKeys : visibleColumnKeys.value
+  );
+  schedulePersistToServer(normalized);
+}
+
+function resetVisibleColumns() {
+  const defaults = applyKeysLocally(getDefaultVisibleKeys());
+  schedulePersistToServer(defaults);
+}
+
+function isColumnVisible(key) {
+  return visibleColumnKeys.value.includes(key);
+}
+
+watch(
+  visibleColumnKeys,
+  (keys) => {
+    if (!persistEnabled) return;
+    if (!Array.isArray(keys) || !keys.length) {
+      applyKeysLocally(['id']);
+      schedulePersistToServer(['id']);
+      return;
+    }
+    writeCache([...keys]);
+    schedulePersistToServer([...keys]);
+  },
+  { deep: true }
+);
+
+/**
+ * Загрузка с сервера (все устройства). Идемпотентно, можно вызывать из onMounted таблицы.
+ */
+export function hydrateContactTableColumns() {
+  if (hydratePromise) return hydratePromise;
+  hydratePromise = (async () => {
+    let fromServer = null;
     try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (!saved) return;
-      const parsed = JSON.parse(saved);
-      if (!Array.isArray(parsed)) return;
-
-      const allowed = new Set(CONTACT_TABLE_COLUMNS.map((column) => column.key));
-      const filtered = parsed.filter((key) => allowed.has(key));
-      if (filtered.length) {
-        visibleColumnKeys.value = filtered;
+      const saved = await getPreference(CONTACT_TABLE_COLUMNS_PREFERENCE_KEY);
+      fromServer = keysFromPreferenceValue(saved);
+      if (fromServer) {
+        applyKeysLocally(fromServer);
       }
-    } catch {
-      visibleColumnKeys.value = getDefaultVisibleKeys();
+    } catch (error) {
+      console.log('[useContactTableColumns] Не удалось загрузить колонки:', error?.message || error);
+    } finally {
+      hydrated = true;
     }
-  }
-
-  function saveVisibleColumns() {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(visibleColumnKeys.value));
-    } catch {
-      // ignore quota errors
+    // Первый вход: залить текущий кэш/дефолт в БД (уже после hydrated)
+    if (!fromServer) {
+      await persistToServer(visibleColumnKeys.value);
     }
-  }
+  })();
+  return hydratePromise;
+}
 
-  function resetVisibleColumns() {
-    visibleColumnKeys.value = getDefaultVisibleKeys();
-    saveVisibleColumns();
-  }
-
-  function isColumnVisible(key) {
-    return visibleColumnKeys.value.includes(key);
-  }
-
+export function useContactTableColumns() {
   const visibleColumns = computed(() => (
     CONTACT_TABLE_COLUMNS.filter((column) => visibleColumnKeys.value.includes(column.key))
   ));
@@ -74,8 +163,6 @@ export function useContactTableColumns() {
 
   const visibleColumnCount = computed(() => visibleColumnKeys.value.length);
 
-  onMounted(loadVisibleColumns);
-
   return {
     visibleColumnKeys,
     visibleColumns,
@@ -83,6 +170,8 @@ export function useContactTableColumns() {
     visibleColumnCount,
     isColumnVisible,
     saveVisibleColumns,
-    resetVisibleColumns
+    resetVisibleColumns,
+    hydrateContactTableColumns,
+    clearStoredColumns: () => removeFromStorage(CACHE_KEY)
   };
 }

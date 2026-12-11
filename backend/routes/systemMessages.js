@@ -17,6 +17,7 @@ const { requirePermission } = require('../middleware/permissions');
 const { PERMISSIONS } = require('../shared/permissions');
 const systemMessages = require('../services/systemMessagesService');
 const logger = require('../utils/logger');
+const { errorStatus } = require('../utils/publicError');
 
 function publicShape(msg) {
   if (!msg) return null;
@@ -113,7 +114,8 @@ router.post(
       return res.status(201).json(item);
     } catch (error) {
       logger.error('[system-messages] create:', error);
-      return res.status(error.status || 500).json({ error: error.message || 'Failed to create' });
+      const status = errorStatus(error);
+      return res.status(status).json({ error: status >= 500 ? 'Failed to create' : (error.message || 'Failed to create') });
     }
   }
 );
@@ -132,7 +134,8 @@ router.patch(
       return res.json(item);
     } catch (error) {
       logger.error('[system-messages] update:', error);
-      return res.status(error.status || 500).json({ error: error.message || 'Failed to update' });
+      const status = errorStatus(error);
+      return res.status(status).json({ error: status >= 500 ? 'Failed to update' : (error.message || 'Failed to update') });
     }
   }
 );
@@ -162,7 +165,9 @@ router.post(
       const result = await systemMessages.bulkSetStatus(req.body.ids || [], 'published');
       return res.json(result);
     } catch (error) {
-      return res.status(error.status || 500).json({ error: error.message });
+      const status = errorStatus(error);
+      if (status >= 500) logger.error('[system-messages] bulk status:', error);
+      return res.status(status).json({ error: status >= 500 ? 'Ошибка смены статуса' : error.message });
     }
   }
 );
@@ -176,7 +181,9 @@ router.post(
       const result = await systemMessages.bulkSetStatus(req.body.ids || [], 'draft');
       return res.json(result);
     } catch (error) {
-      return res.status(error.status || 500).json({ error: error.message });
+      const status = errorStatus(error);
+      if (status >= 500) logger.error('[system-messages] bulk status:', error);
+      return res.status(status).json({ error: status >= 500 ? 'Ошибка смены статуса' : error.message });
     }
   }
 );
@@ -190,7 +197,8 @@ router.post(
       const result = await systemMessages.bulkDelete(req.body.ids || []);
       return res.json(result);
     } catch (error) {
-      return res.status(500).json({ error: error.message });
+      logger.error('[system-messages] bulk delete:', error);
+      return res.status(500).json({ error: 'Ошибка удаления сообщений' });
     }
   }
 );

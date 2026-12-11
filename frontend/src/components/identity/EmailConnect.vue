@@ -1,10 +1,10 @@
 <!--
   Copyright (c) 2024-2026 Тарабанов Александр Викторович
   All rights reserved.
-  
+
   This software is proprietary and confidential.
   Unauthorized copying, modification, or distribution is prohibited.
-  
+
   For licensing inquiries: info@hb3-accelerator.com
   Website: https://hb3-accelerator.com
   GitHub: https://github.com/VC-HB3-Accelerator
@@ -12,17 +12,22 @@
 
 <template>
   <div class="email-connection">
-    <form @submit.prevent="showVerification ? verifyCode() : requestCode()" class="email-form-panel">
-      <div class="form-header">
-        <div>
-          <div class="form-title">{{ t('identity.email.title') }}</div>
-          <div class="form-step">{{ showVerification ? t('identity.email.step2of2') : t('identity.email.step1of2') }}</div>
-        </div>
-      </div>
-    <div v-if="!showVerification" class="email-form">
-        <label for="email-input" class="form-label">{{ t('identity.email.title') }}</label>
-        <input id="email-input" v-model="email" type="email" :placeholder="emailPlaceholder" class="email-input" :disabled="isLoading" autocomplete="email" />
-        <div class="form-hint">{{ emailHint }}</div>
+    <form
+      @submit.prevent="onSubmit"
+      class="email-form-panel"
+    >
+      <div v-if="step === 'email'" class="email-form">
+        <input
+          id="email-input"
+          v-model="email"
+          type="email"
+          :placeholder="t('identity.email.placeholder')"
+          :aria-label="t('identity.email.title')"
+          class="email-input"
+          :disabled="isLoading"
+          autocomplete="email"
+        />
+        <div class="form-hint">{{ t('identity.email.codeHint') }}</div>
         <label class="email-consent">
           <input v-model="privacyAccepted" type="checkbox" :disabled="isLoading" />
           <span>
@@ -32,31 +37,45 @@
         </label>
         <p v-if="consentError" class="error-msg">{{ consentError }}</p>
         <button type="submit" :disabled="isLoading || !isValidEmail || !privacyAccepted" class="email-btn main-btn">
-        {{ isLoading ? t('identity.email.sending') : t('identity.email.getCode') }}
-      </button>
-    </div>
-    <div v-else class="verification-form">
+          {{ isLoading ? t('identity.email.sending') : t('identity.email.getCode') }}
+        </button>
+      </div>
+
+      <div v-else class="verification-form">
         <p class="verification-info success-msg">{{ t('identity.email.codeSent') }} <b>{{ email }}</b></p>
         <label for="code-input" class="form-label">{{ t('identity.email.codeLabel') }}</label>
-        <input id="code-input" v-model="code" type="text" :placeholder="t('identity.email.codePlaceholder')" class="code-input" :disabled="isLoading" autocomplete="one-time-code" />
+        <input
+          id="code-input"
+          v-model="code"
+          type="text"
+          :placeholder="t('identity.email.codePlaceholder')"
+          class="code-input"
+          :disabled="isLoading"
+          autocomplete="one-time-code"
+        />
         <div class="form-hint">{{ t('identity.email.codeVerifyHint') }}</div>
         <button type="submit" :disabled="isLoading || !code" class="verify-btn main-btn">
-        {{ isLoading ? t('identity.email.verifying') : t('identity.email.verify') }}
-      </button>
-        <button type="button" class="reset-btn link-btn" @click="resetForm" :disabled="isLoading">{{ t('identity.email.changeEmail') }}</button>
+          {{ isLoading ? t('identity.email.verifying') : t('identity.email.verify') }}
+        </button>
+        <button type="button" class="reset-btn link-btn" @click="resetForm" :disabled="isLoading">
+          {{ t('identity.email.changeEmail') }}
+        </button>
       </div>
+
       <div v-if="error" class="error-msg">{{ error }}</div>
       <div class="actions">
         <slot name="actions">
-          <button type="button" class="cancel-btn" @click="$emit('close')" :disabled="isLoading">{{ t('common.cancel') }}</button>
+          <button type="button" class="cancel-btn" @click="$emit('close')" :disabled="isLoading">
+            {{ t('common.cancel') }}
+          </button>
         </slot>
-    </div>
+      </div>
     </form>
   </div>
 </template>
 
 <script setup>
-  import { ref, computed, onMounted } from 'vue';
+  import { ref, computed } from 'vue';
   import { useI18n } from 'vue-i18n';
   import axios from '@/api/axios';
   import { useAuthContext } from '@/composables/useAuth';
@@ -73,45 +92,18 @@
   const consentError = ref('');
   const privacyAccepted = ref(false);
   const isLoading = ref(false);
-  const showVerification = ref(false);
-  const requireListedDomain = ref(false);
+  /** 'email' | 'code' */
+  const step = ref('email');
 
-  const isValidEmail = computed(() => {
-    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value);
-  });
+  const isValidEmail = computed(() => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value));
 
-  const emailPlaceholder = computed(() => (
-    requireListedDomain.value
-      ? t('identity.email.corpPlaceholder')
-      : t('identity.email.placeholder')
-  ));
-
-  const emailHint = computed(() => (
-    requireListedDomain.value
-      ? t('identity.email.corpHint')
-      : t('identity.email.codeHint')
-  ));
-
-  onMounted(() => {
-    window.addEventListener('clear-application-data', () => {
-      console.log('[EmailConnect] Clearing email connect data');
-    });
-    
-    window.addEventListener('refresh-application-data', () => {
-      console.log('[EmailConnect] Refreshing email connect data');
-    });
-
-    axios.get('/auth/email/registration-policy')
-      .then((response) => {
-        requireListedDomain.value = Boolean(response.data?.requireListedDomain);
-      })
-      .catch(() => {
-        requireListedDomain.value = true;
-      });
-  });
+  const onSubmit = () => {
+    if (step.value === 'code') return verifyCode();
+    return requestCode();
+  };
 
   const requestCode = async () => {
-    if (!privacyAccepted.value) {
+    if (step.value === 'email' && !privacyAccepted.value) {
       consentError.value = t('auth.consent.required');
       return;
     }
@@ -119,17 +111,21 @@
     try {
       isLoading.value = true;
       error.value = '';
-    const response = await axios.post('/auth/email/request', {
+      const response = await axios.post('/auth/email/request', {
         email: email.value,
         privacyAccepted: true,
       });
-      if (response.data.success) {
-        showVerification.value = true;
+      if (response.data?.status === 'code_sent' || response.data?.success) {
+        step.value = 'code';
       } else {
-        error.value = response.data.error || t('identity.email.sendCodeError');
+        error.value = response.data?.error || t('identity.email.sendCodeError');
       }
     } catch (err) {
-      error.value = err.response?.data?.error || t('identity.email.sendCodeError');
+      const code = err.response?.data?.code;
+      error.value =
+        code === 'EMAIL_UNKNOWN'
+          ? t('identity.email.invalidEmail')
+          : err.response?.data?.error || t('identity.email.sendCodeError');
     } finally {
       isLoading.value = false;
     }
@@ -140,13 +136,11 @@
       isLoading.value = true;
       error.value = '';
       const response = await axios.post('/auth/email/verify-code', {
-        email: email.value,
         code: code.value,
       });
       if (response.data.success) {
-        // Сессия уже на сервере; без checkAuth UI остаётся гостем до F5
-        await checkAuth();
         emit('success');
+        await checkAuth();
       } else {
         error.value = response.data.error || t('identity.email.invalidCode');
       }
@@ -161,7 +155,7 @@
     email.value = '';
     code.value = '';
     error.value = '';
-    showVerification.value = false;
+    step.value = 'email';
   };
 </script>
 
@@ -182,21 +176,6 @@
   background: none;
   border-radius: 0;
   box-shadow: none;
-}
-.form-header {
-  display: flex;
-  align-items: center;
-  gap: 1rem;
-  margin-bottom: 0.5rem;
-}
-.form-title {
-  font-size: 1.2rem;
-  font-weight: 600;
-  color: var(--color-primary, #2e7d32);
-}
-.form-step {
-  font-size: 0.98rem;
-  color: var(--color-grey, #888);
 }
 .form-label {
   font-size: 1rem;
@@ -331,7 +310,6 @@
   background: var(--color-grey, #bdbdbd);
 }
 
-/* TZ package C */
 @media (max-width: 768px) {
   .email-connection,
   .email-form-panel {
@@ -351,10 +329,6 @@
   .verify-btn,
   .main-btn {
     height: var(--button-height-mobile);
-  }
-  .email-consent input[type="checkbox"] {
-    width: 1rem;
-    max-width: 1rem;
   }
 }
 </style>

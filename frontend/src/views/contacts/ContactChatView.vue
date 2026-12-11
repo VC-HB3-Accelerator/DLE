@@ -12,60 +12,124 @@
 
 <template>
   <section class="contact-chat-panel">
-    <el-alert
-      v-if="broadcastDraftMode"
-      type="info"
-      :closable="false"
-      show-icon
-      class="broadcast-draft-alert"
-    >
-      <template #title>
-        {{ t('contacts.broadcast.drafts.chatHint') }}
-      </template>
-    </el-alert>
+    <template v-if="broadcastDraftMode">
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        class="broadcast-draft-alert"
+      >
+        <template #title>
+          {{ t('contacts.broadcast.drafts.chatHint') }}
+        </template>
+      </el-alert>
 
-    <div v-if="broadcastDraftMode" class="broadcast-draft-subject">
-      <label>{{ t('contacts.broadcast.subject') }}</label>
-      <el-input
-        v-model="draftSubject"
-        maxlength="200"
-        show-word-limit
-        @input="saveDraftSoon"
-        @change="saveDraftSoon"
+      <div class="broadcast-draft-editor">
+        <el-form class="broadcast-draft-form" label-position="top" @submit.prevent>
+          <el-form-item :label="t('contacts.broadcast.subject')" required>
+            <el-input
+              v-model="draftSubject"
+              maxlength="200"
+              show-word-limit
+              @input="saveDraftSoon"
+              @change="saveDraftSoon"
+            />
+          </el-form-item>
+
+          <el-form-item :label="t('contacts.broadcast.greeting')" required>
+            <el-input
+              v-model="draftGreeting"
+              type="textarea"
+              :rows="3"
+              @input="saveDraftSoon"
+              @change="saveDraftSoon"
+            />
+          </el-form-item>
+
+          <el-form-item :label="t('contacts.broadcast.message')" required>
+            <el-input
+              v-model="draftMessage"
+              type="textarea"
+              :rows="8"
+              @input="saveDraftSoon"
+              @change="saveDraftSoon"
+            />
+          </el-form-item>
+
+          <el-form-item :label="t('contacts.broadcast.signature')">
+            <el-input
+              v-model="draftSignature"
+              type="textarea"
+              :rows="4"
+              @input="saveDraftSoon"
+              @change="saveDraftSoon"
+            />
+          </el-form-item>
+
+          <el-form-item :label="t('contacts.broadcast.legalFooter')">
+            <el-input
+              v-model="draftLegalFooter"
+              type="textarea"
+              :rows="3"
+              @input="saveDraftSoon"
+              @change="saveDraftSoon"
+            />
+          </el-form-item>
+
+          <BroadcastEmailPreview
+            :subject="draftSubject"
+            :greeting="draftGreeting"
+            :message="draftMessage"
+            :signature="draftSignature"
+            :legal-footer="draftLegalFooter"
+          />
+
+          <div class="broadcast-draft-actions">
+            <el-button type="primary" :loading="draftSaving" @click="saveBroadcastDraft">
+              {{ t('contacts.broadcast.drafts.save') }}
+            </el-button>
+            <span v-if="draftFingerprint" class="broadcast-draft-fingerprint">
+              {{ t('contacts.broadcast.preview.fingerprintNote') }}
+            </span>
+          </div>
+        </el-form>
+      </div>
+    </template>
+
+    <template v-else>
+      <MediaAgentStudio
+        v-if="orchestratorMode && canUseOrchestrator"
+        ref="studioRef"
+        class="contact-orch"
+        hide-composer
+        :storage-namespace="String(contact?.id || route.params.id || '')"
       />
-    </div>
 
-    <MediaAgentStudio
-      v-if="orchestratorMode && canUseOrchestrator"
-      ref="studioRef"
-      class="contact-orch"
-      hide-composer
-      :storage-namespace="String(contact?.id || route.params.id || '')"
-    />
-
-    <ChatInterface
-      embedded
-      :hideMessages="orchestratorMode && canUseOrchestrator"
-      :center-when-empty="!broadcastDraftMode"
-      :welcome="isOwnCard ? cmsWelcome : null"
-      :messages="messages"
-      :isLoading="isLoadingMessages"
-      :attachments="chatAttachments"
-      :newMessage="chatNewMessage"
-      :canSend="orchestratorMode && canUseOrchestrator
-        ? true
-        : (broadcastDraftMode ? true : (canSendToUsers && !!currentUserId))"
-      :canAttach="!broadcastDraftMode"
-      :canGenerateAI="canUseOrchestrator"
-      :canSelectMessages="false"
-      :aiOrchestratorActive="orchestratorMode"
-      :clearOnSend="!broadcastDraftMode"
-      :currentUserId="currentUserId"
-      @send-message="onChatSend"
-      @update:newMessage="onNewMessageUpdate"
-      @update:attachments="val => chatAttachments = val"
-      @toggle-ai-orchestrator="toggleOrchestratorMode"
-    />
+      <ChatInterface
+        embedded
+        :hideMessages="orchestratorMode && canUseOrchestrator"
+        :center-when-empty="true"
+        :welcome="isOwnCard ? cmsWelcome : null"
+        :messages="messages"
+        :isLoading="isLoadingMessages"
+        :attachments="chatAttachments"
+        :newMessage="chatNewMessage"
+        :canSend="orchestratorMode && canUseOrchestrator
+          ? true
+          : (canSendToUsers && !!currentUserId)"
+        :canAttach="true"
+        :canGenerateAI="canUseOrchestrator"
+        :canSelectMessages="false"
+        :aiOrchestratorActive="orchestratorMode"
+        :clearOnSend="true"
+        :currentUserId="currentUserId"
+        :treatAssistantAsSelf="isGuestContact"
+        @send-message="onChatSend"
+        @update:newMessage="onNewMessageUpdate"
+        @update:attachments="val => chatAttachments = val"
+        @toggle-ai-orchestrator="toggleOrchestratorMode"
+      />
+    </template>
   </section>
 </template>
 
@@ -76,20 +140,25 @@ import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import ChatInterface from '@/components/ChatInterface.vue';
 import MediaAgentStudio from '@/components/content/MediaAgentStudio.vue';
+import BroadcastEmailPreview from '@/components/contacts/BroadcastEmailPreview.vue';
 import messagesService from '@/services/messagesService.js';
+import listingContactService from '@/services/listingContactService.js';
 import { notifyStoreCabinetAsk } from '@/services/storeService.js';
 import { fetchContactAiMode, saveContactAiMode } from '@/services/mediaAgentService';
 import { fetchWebWelcome } from '@/composables/useCmsWelcome';
 import { useAuthContext } from '@/composables/useAuth';
 import { usePermissions } from '@/composables/usePermissions';
 import { useContactDetailsContext } from '@/composables/useContactDetails';
+import { listingPath } from '@/constants/listingsPath';
 import websocketServiceModule from '@/services/websocketService';
+import { markInboxCardRead } from '@/composables/useInboxUnread';
 
 const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
 const { canSendToUsers, canUseOrchestrator: hasOrchPermission } = usePermissions();
-const { userId: currentUserId } = useAuthContext();
+const auth = useAuthContext();
+const { userId: currentUserId, isAuthenticated } = auth;
 const { contact, userId, isCreateMode } = useContactDetailsContext();
 const { websocketService } = websocketServiceModule;
 
@@ -102,10 +171,34 @@ const conversationId = ref(null);
 const orchestratorMode = ref(false);
 const studioRef = ref(null);
 const draftSubject = ref('');
+const draftGreeting = ref('');
+const draftMessage = ref('');
+const draftSignature = ref('');
+const draftLegalFooter = ref('');
+const draftFingerprint = ref('');
 const draftDirty = ref(false);
 const draftSaving = ref(false);
 let draftSaveTimer = null;
 let draftSaveQueued = false;
+
+function resetDraftFields() {
+  draftSubject.value = '';
+  draftGreeting.value = '';
+  draftMessage.value = '';
+  draftSignature.value = '';
+  draftLegalFooter.value = '';
+  draftFingerprint.value = '';
+  draftDirty.value = false;
+}
+
+function applyDraftFields(draft = {}) {
+  draftSubject.value = draft.subject || '';
+  draftGreeting.value = draft.greeting || draft.parts?.greeting || '';
+  draftMessage.value = draft.message || draft.parts?.body || '';
+  draftSignature.value = draft.signature || draft.parts?.signature || '';
+  draftLegalFooter.value = draft.legal_footer || draft.parts?.legal_footer || '';
+  draftFingerprint.value = draft.fingerprint || draft.parts?.fingerprint || '';
+}
 let chatReloadTimer = null;
 let prefsLoadSeq = 0;
 
@@ -114,6 +207,31 @@ function scheduleChatReloadFromWs() {
   chatReloadTimer = setTimeout(async () => {
     await loadMessages();
   }, 150);
+}
+
+let lastMarkedIncomingAt = 0;
+let lastMarkedCardId = null;
+
+function markIncomingRead() {
+  if (document.visibilityState !== 'visible') return;
+  if (lastMarkedCardId !== contact.value.id) {
+    lastMarkedCardId = contact.value.id;
+    lastMarkedIncomingAt = 0;
+  }
+  const me = String(currentUserId.value || '');
+  const latest = messages.value.reduce((max, m) => {
+    if (m.message_type !== 'public' || String(m.user_id) !== me || !m.sender_id || String(m.sender_id) === me) {
+      return max;
+    }
+    return Math.max(max, Date.parse(m.created_at) || 0);
+  }, 0);
+  if (!latest || latest <= lastMarkedIncomingAt) return;
+  lastMarkedIncomingAt = latest;
+  markInboxCardRead(isOwnCard.value ? null : contact.value.id);
+}
+
+function onChatVisibilityChange() {
+  if (document.visibilityState === 'visible') scheduleChatReloadFromWs();
 }
 
 const isGuestContact = computed(() => String(contact.value?.id || '').startsWith('guest_'));
@@ -134,7 +252,11 @@ const broadcastCampaignId = computed(() => {
   const raw = Number(route.query.broadcastCampaignId);
   return Number.isInteger(raw) && raw > 0 ? raw : null;
 });
-const broadcastDraftMode = computed(() => Boolean(broadcastCampaignId.value && contact.value?.id));
+/** Режим правки черновика — только пока доставка ещё draft. Sent/bounce → обычный чат. */
+const broadcastDraftEditable = ref(false);
+const broadcastDraftMode = computed(() => (
+  Boolean(broadcastCampaignId.value && contact.value?.id && broadcastDraftEditable.value)
+));
 
 async function loadOrchestratorPrefs() {
   const seq = ++prefsLoadSeq;
@@ -171,18 +293,24 @@ async function saveBroadcastDraft() {
     draftSaveQueued = true;
     return;
   }
-  if (!String(chatNewMessage.value || '').trim()) return;
+  if (!String(draftMessage.value || '').trim()) return;
 
   draftSaving.value = true;
   try {
-    await messagesService.saveBroadcastDraft(
+    const response = await messagesService.saveBroadcastDraft(
       broadcastCampaignId.value,
       contact.value.id,
       {
         subject: draftSubject.value,
-        body: chatNewMessage.value
+        greeting: draftGreeting.value,
+        message: draftMessage.value,
+        signature: draftSignature.value,
+        legalFooter: draftLegalFooter.value
       }
     );
+    if (response?.draft) {
+      applyDraftFields(response.draft);
+    }
     draftDirty.value = false;
   } catch (e) {
     ElMessage.error(e?.response?.data?.error || t('contacts.broadcast.drafts.saveError'));
@@ -214,6 +342,7 @@ async function loadMessages() {
     messages.value = data?.messages || [];
     const fromMsg = messages.value.find((m) => m.conversation_id)?.conversation_id;
     conversationId.value = fromMsg || null;
+    markIncomingRead();
   } catch (e) {
     console.error('[ContactChatView] Ошибка загрузки сообщений:', e);
     messages.value = [];
@@ -224,7 +353,9 @@ async function loadMessages() {
 }
 
 async function loadBroadcastDraft() {
-  if (!broadcastDraftMode.value) {
+  broadcastDraftEditable.value = false;
+  resetDraftFields();
+  if (!broadcastCampaignId.value || !contact.value?.id) {
     return;
   }
 
@@ -234,17 +365,18 @@ async function loadBroadcastDraft() {
       contact.value.id
     );
     const draft = response?.draft;
-    if (draft && draft.status === 'draft' && String(draft.body || '').trim()) {
-      draftSubject.value = draft.subject || '';
-      chatNewMessage.value = draft.body || '';
+    if (draft && draft.status === 'draft' && String(draft.body || draft.message || '').trim()) {
+      broadcastDraftEditable.value = true;
+      applyDraftFields(draft);
       draftDirty.value = false;
       return;
     }
+    // sent / bounced / error — обычный чат, без панели черновика
+    return;
   } catch (e) {
-    // черновика ещё нет — попробуем локальную историю превью
+    // черновика в БД ещё нет — локальное превью до prepare
   }
 
-  // Fallback: текст из истории превью AI-агента (если DB-черновик ещё не создан)
   try {
     const raw = sessionStorage.getItem('broadcastPreviewHistory');
     const list = raw ? JSON.parse(raw) : [];
@@ -252,9 +384,16 @@ async function loadBroadcastDraft() {
       ? list.find((item) => Number(item.userId) === Number(contact.value.id)
         && (!item.campaignId || Number(item.campaignId) === Number(broadcastCampaignId.value)))
       : null;
-    if (match?.body) {
-      draftSubject.value = match.subject || '';
-      chatNewMessage.value = match.body || '';
+    if (match?.body || match?.message) {
+      broadcastDraftEditable.value = true;
+      applyDraftFields({
+        subject: match.subject,
+        greeting: match.greeting,
+        message: match.message || match.body,
+        signature: match.signature,
+        legal_footer: match.legal_footer || match.legalFooter,
+        fingerprint: match.fingerprint
+      });
       draftDirty.value = true;
       saveDraftSoon();
     }
@@ -265,10 +404,6 @@ async function loadBroadcastDraft() {
 
 function onNewMessageUpdate(val) {
   chatNewMessage.value = val;
-  if (broadcastDraftMode.value) {
-    draftDirty.value = true;
-    saveDraftSoon();
-  }
 }
 
 function saveDraftSoon() {
@@ -296,14 +431,11 @@ async function onChatSend(payload) {
   return handleSendMessage(payload);
 }
 
-async function handleSendMessage({ message, attachments = [], silent = false }) {
+async function handleSendMessage({ message, attachments = [] }) {
   if (!contact.value?.id) return false;
 
   if (broadcastDraftMode.value) {
-    const text = String(message || '').trim();
-    chatNewMessage.value = text;
     await saveBroadcastDraft();
-    chatNewMessage.value = text;
     ElMessage.success(t('contacts.broadcast.drafts.savedInChat'));
     return true;
   }
@@ -313,8 +445,16 @@ async function handleSendMessage({ message, attachments = [], silent = false }) 
     return false;
   }
 
+  const listingAskFlow = Boolean(String(route.query.listingAsk || '').trim());
   const hasAnyId = contact.value.email || contact.value.telegram || contact.value.wallet;
-  if (!isGuestContact.value && !hasAnyId) {
+  // listingAsk / stub гостя / собеседник (peer_only — контакты скрыты): web-public без email/tg/wallet у карточки
+  if (
+    !isGuestContact.value
+    && !hasAnyId
+    && !listingAskFlow
+    && !contact.value._listingAskStub
+    && !contact.value.peer_only
+  ) {
     ElMessageBox.alert(t('contacts.details.noIdentifiers'), t('common.error'), { type: 'warning' });
     return false;
   }
@@ -343,9 +483,6 @@ async function handleSendMessage({ message, attachments = [], silent = false }) 
     if (result?.success) {
       chatNewMessage.value = '';
       await loadMessages();
-      if (!silent) {
-        ElMessageBox.alert(t('contacts.details.sendSuccess'), t('common.success'), { type: 'success' });
-      }
       return true;
     }
     throw new Error(result?.message || t('common.unknownError'));
@@ -382,10 +519,79 @@ async function bootstrap() {
   }
   await Promise.all([loadMessages(), loadOrchestratorPrefs(), loadCmsWelcome()]);
   await loadBroadcastDraft();
+  await maybeSendListingAsk();
   await maybeSendStoreAsk();
 }
 
 let storeAskSent = false;
+let listingAskSent = false;
+
+async function clearListingAskQuery() {
+  if (!route.query.listingAsk && !route.query.listingSlug && !route.query.listingAskDone) return;
+  const q = { ...route.query };
+  delete q.listingAsk;
+  delete q.listingSlug;
+  delete q.listingAskDone;
+  await router.replace({
+    name: 'contact-details',
+    params: { id: route.params.id },
+    query: q,
+  });
+}
+
+/**
+ * Автосообщение «Консультация: url» по объявлению.
+ * Если listingAskDone=1 — уже отправили с карточки, только чистим query.
+ */
+async function maybeSendListingAsk() {
+  if (broadcastDraftMode.value || isCreateMode.value) return;
+  const pageIdRaw = String(route.query.listingAsk || '').trim();
+  if (!pageIdRaw || listingAskSent) return;
+  listingAskSent = true;
+
+  if (String(route.query.listingAskDone || '') === '1') {
+    const slug = String(route.query.listingSlug || '').trim();
+    const prefix = t('blog.listingContact.consultPrefix');
+    if (slug && contact.value?._listingAskStub) {
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      messages.value = [{
+        id: `listing-ask-${pageIdRaw}`,
+        content: `${prefix} ${origin}${listingPath(slug)}`,
+        role: 'user',
+        sender_type: 'user',
+        message_type: 'public',
+        created_at: new Date().toISOString(),
+      }];
+    } else {
+      await loadMessages();
+    }
+    await clearListingAskQuery();
+    return;
+  }
+
+  const pageId = Number(pageIdRaw);
+  if (!Number.isInteger(pageId) || pageId <= 0) {
+    listingAskSent = false;
+    return;
+  }
+
+  try {
+    await listingContactService.consult({
+      pageId,
+      messagePrefix: t('blog.listingContact.consultPrefix'),
+      isAuthenticated: Boolean(isAuthenticated?.value),
+    });
+    await clearListingAskQuery();
+    await loadMessages();
+  } catch (e) {
+    listingAskSent = false;
+    ElMessageBox.alert(
+      e?.response?.data?.error || e?.message || t('blog.listingContact.sendError'),
+      t('common.error'),
+      { type: 'error' }
+    );
+  }
+}
 
 async function maybeSendStoreAsk() {
   if (broadcastDraftMode.value || isCreateMode.value) return;
@@ -397,7 +603,7 @@ async function maybeSendStoreAsk() {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const links = ids.map((id) => `${origin}/store/${id}`).join('\n');
   const message = t('store.cabinet.askMessage', { links });
-  const ok = await handleSendMessage({ message, attachments: [], silent: true });
+  const ok = await handleSendMessage({ message, attachments: [] });
   if (!ok) {
     storeAskSent = false;
     return;
@@ -418,10 +624,15 @@ async function maybeSendStoreAsk() {
 
 onMounted(() => {
   if (currentUserId.value) {
-    websocketService.connect(currentUserId.value);
+    // Не держать guest-auth на сокете редактора (после гостевого чата в той же вкладке)
+    websocketService.connect(currentUserId.value, { guestId: null });
   }
   websocketService.on('messages-updated', scheduleChatReloadFromWs);
   websocketService.on('conversation-updated', scheduleChatReloadFromWs);
+  // События, пришедшие пока сокет переподключался или вкладка спала, теряются — догоняем перезагрузкой
+  websocketService.on('connected', scheduleChatReloadFromWs);
+  websocketService.on('messages-read', scheduleChatReloadFromWs);
+  document.addEventListener('visibilitychange', onChatVisibilityChange);
   bootstrap();
 });
 
@@ -429,6 +640,9 @@ onBeforeUnmount(async () => {
   if (chatReloadTimer) clearTimeout(chatReloadTimer);
   websocketService.off('messages-updated', scheduleChatReloadFromWs);
   websocketService.off('conversation-updated', scheduleChatReloadFromWs);
+  websocketService.off('connected', scheduleChatReloadFromWs);
+  websocketService.off('messages-read', scheduleChatReloadFromWs);
+  document.removeEventListener('visibilitychange', onChatVisibilityChange);
   if (draftSaveTimer) {
     clearTimeout(draftSaveTimer);
     draftSaveTimer = null;
@@ -447,18 +661,22 @@ watch(userId, async () => {
   conversationId.value = null;
   chatNewMessage.value = '';
   chatAttachments.value = [];
-  draftSubject.value = '';
+  resetDraftFields();
   storeAskSent = false;
+  listingAskSent = false;
   await loadMessages();
   await loadBroadcastDraft();
+  await maybeSendListingAsk();
   await maybeSendStoreAsk();
 });
 
 watch(() => contact.value?.id, async (newId, oldId) => {
   if (newId && newId !== oldId) {
     storeAskSent = false;
+    listingAskSent = false;
     await Promise.all([loadMessages(), loadOrchestratorPrefs()]);
     await loadBroadcastDraft();
+    await maybeSendListingAsk();
     await maybeSendStoreAsk();
   }
 });
@@ -469,6 +687,10 @@ watch(broadcastCampaignId, async () => {
 
 watch(() => route.query.storeAsk, async () => {
   await maybeSendStoreAsk();
+});
+
+watch(() => route.query.listingAsk, async () => {
+  await maybeSendListingAsk();
 });
 </script>
 
@@ -490,17 +712,37 @@ watch(() => route.query.storeAsk, async () => {
 }
 
 .broadcast-draft-alert {
-  margin: 12px 12px 0;
+  margin: 12px auto 0;
+  width: 100%;
+  max-width: 720px;
+  box-sizing: border-box;
 }
 
-.broadcast-draft-subject {
+.broadcast-draft-editor {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px;
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px 12px 0;
+  justify-content: center;
 }
 
-.broadcast-draft-subject label {
+.broadcast-draft-form {
+  width: 100%;
+  max-width: 720px;
+}
+
+.broadcast-draft-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+  margin-bottom: 24px;
+}
+
+.broadcast-draft-fingerprint {
   font-size: var(--font-size-sm);
   color: var(--color-text-light);
 }

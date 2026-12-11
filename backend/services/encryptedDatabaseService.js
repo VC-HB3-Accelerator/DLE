@@ -227,7 +227,6 @@ class EncryptedDataService {
           }
           
           filteredData[key] = valueToEncrypt; // Добавляем в отфильтрованные данные
-          console.log(`✅ Добавили зашифрованное поле ${key} = "${valueToEncrypt}" в filteredData`);
           // В INSERT запросах encryptionKey идет последним параметром (как в работающих примерах)
           // Используем плейсхолдер, который будет заменен на реальный номер после подсчета всех параметров
           if (encryptedColumn.data_type === 'jsonb') {
@@ -255,11 +254,6 @@ class EncryptedDataService {
       }
 
       const allData = { ...unencryptedData, ...encryptedData };
-      
-      console.log(`🔍 allData:`, JSON.stringify(allData, null, 2));
-      console.log(`🔍 filteredData:`, JSON.stringify(filteredData, null, 2));
-      console.log(`🔍 unencryptedData:`, JSON.stringify(unencryptedData, null, 2));
-      console.log(`🔍 encryptedData:`, JSON.stringify(encryptedData, null, 2));
       
       // Проверяем, есть ли данные для сохранения
       if (Object.keys(allData).length === 0) {
@@ -370,20 +364,8 @@ class EncryptedDataService {
           ? [...updateParams, this.encryptionKey]
           : updateParams;
         
-        // Подсчитываем количество плейсхолдеров в запросе
-        const placeholderCount = (query.match(/\$\d+/g) || []).length;
+        // Проверяем, что номер последнего плейсхолдера совпадает с числом параметров
         const maxPlaceholder = Math.max(...(query.match(/\$\d+/g) || ['$0']).map(m => parseInt(m.replace('$', ''))));
-        
-        console.log(`🔍 UPDATE запрос: ${query}`);
-        console.log(`🔍 setParts (${setParts.length}):`, JSON.stringify(setParts, null, 2));
-        console.log(`🔍 whereParts (${whereParts.length}):`, JSON.stringify(whereParts, null, 2));
-        console.log(`🔍 encryptionKeyParamIndex:`, encryptionKeyParamIndex);
-        console.log(`🔍 updateParams.length:`, updateParams.length);
-        console.log(`🔍 Параметры (${allParams.length}):`, allParams.map((p, i) => {
-          const val = typeof p === 'string' && p.length > 50 ? p.substring(0, 50) + '...' : p;
-          return `$${i+1}=${val}`;
-        }));
-        console.log(`🔍 Проверка: плейсхолдеров в запросе=${placeholderCount}, максимальный номер=${maxPlaceholder}, параметров=${allParams.length}`);
         
         if (maxPlaceholder !== allParams.length) {
           const errorMsg = `Несоответствие параметров: в запросе используется $${maxPlaceholder}, но передано ${allParams.length} параметров. setParts=${setParts.length}, whereParts=${whereParts.length}, hasEncryptionKey=${!!encryptionKeyParamIndex}`;
@@ -444,20 +426,8 @@ class EncryptedDataService {
           ? [...insertParams, this.encryptionKey]
           : insertParams;
         
-        // Подсчитываем количество плейсхолдеров в запросе
-        const placeholderCount = (query.match(/\$\d+/g) || []).length;
+        // Проверяем, что номер последнего плейсхолдера совпадает с числом параметров
         const maxPlaceholder = Math.max(...(query.match(/\$\d+/g) || ['$0']).map(m => parseInt(m.replace('$', ''))));
-        
-        console.log(`🔍 INSERT запрос: ${query}`);
-        console.log(`🔍 columns (${columns.length}):`, columns);
-        console.log(`🔍 valuesParts (${valuesParts.length}):`, valuesParts);
-        console.log(`🔍 insertParams.length:`, insertParams.length);
-        console.log(`🔍 encryptionKeyParamIndex:`, encryptionKeyParamIndex);
-        console.log(`🔍 Параметры (${allParams.length}):`, allParams.map((p, i) => {
-          const val = typeof p === 'string' && p.length > 50 ? p.substring(0, 50) + '...' : p;
-          return `$${i+1}=${val}`;
-        }));
-        console.log(`🔍 Проверка: плейсхолдеров в запросе=${placeholderCount}, максимальный номер=${maxPlaceholder}, параметров=${allParams.length}`);
         
         if (maxPlaceholder !== allParams.length) {
           const errorMsg = `Несоответствие параметров: в запросе используется $${maxPlaceholder}, но передано ${allParams.length} параметров. columns=${columns.length}, valuesParts=${valuesParts.length}, hasEncryptionKey=${!!encryptionKeyParamIndex}`;
@@ -545,17 +515,6 @@ class EncryptedDataService {
       console.error(`[EncryptedDataService] ❌ Ошибка удаления данных из ${tableName}:`, error);
       throw error;
     }
-  }
-
-  /**
-   * Получить статус шифрования
-   */
-  getEncryptionStatus() {
-      return {
-      enabled: this.isEncryptionEnabled,
-      keyExists: !!this.encryptionKey,
-      keyPath: path.join(__dirname, '../../ssl/keys/full_db_encryption.key')
-    };
   }
 
   /**

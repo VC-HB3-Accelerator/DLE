@@ -23,19 +23,32 @@ class WebSocketService {
     this.maxReconnectAttempts = 5;
     this.reconnectDelay = 1000; // 1 секунда
     this.listeners = new Map();
+    /** Глобальные подписки (оверлей звонков): disconnect() их не очищает. */
+    this.persistentListeners = new Map();
     this.userId = null;
+    this.guestId = null;
     // console.log('🔌 [WebSocket] Конструктор завершен');
   }
 
   // Подключение к WebSocket серверу
-  connect(userId = null) {
+  connect(userId = null, options = {}) {
     // console.log('🔌 [WebSocket] Попытка подключения, userId:', userId);
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-              // console.log('🔌 [WebSocket] Уже подключен');
-      return;
+    if (options && Object.prototype.hasOwnProperty.call(options, 'guestId')) {
+      this.guestId = options.guestId || null;
+    }
+    if (userId != null) {
+      this.userId = userId;
     }
 
-    this.userId = userId;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      if (this.userId) {
+        this.send({ type: 'auth', userId: this.userId });
+      }
+      if (this.guestId) {
+        this.send({ type: 'guest-auth', guestId: this.guestId });
+      }
+      return;
+    }
     
     try {
       // Определяем WebSocket URL
@@ -53,11 +66,17 @@ class WebSocketService {
         this.isConnected = true;
         this.reconnectAttempts = 0;
         
-        // Аутентификация пользователя
+        // Аутентификация пользователя / подписка web-гостя
         if (this.userId) {
           this.send({
             type: 'auth',
             userId: this.userId
+          });
+        }
+        if (this.guestId) {
+          this.send({
+            type: 'guest-auth',
+            guestId: this.guestId
           });
         }
         
@@ -75,7 +94,7 @@ class WebSocketService {
           // console.log(`🔄 [WebSocket] Попытка переподключения ${this.reconnectAttempts}/${this.maxReconnectAttempts}`);
           
           setTimeout(() => {
-            this.connect(this.userId);
+            this.connect(this.userId, { guestId: this.guestId });
           }, this.reconnectDelay * this.reconnectAttempts);
         } else {
           // console.error('❌ [WebSocket] Превышено максимальное количество попыток переподключения');
@@ -121,6 +140,14 @@ class WebSocketService {
         // console.log('✅ [WebSocket] Аутентификация успешна для пользователя:', data.userId);
         this.emit('auth-success', data);
         break;
+
+      case 'guest-auth-success':
+        this.emit('guest-auth-success', data);
+        break;
+
+      case 'guest-auth-error':
+        this.emit('guest-auth-error', data);
+        break;
         
       case 'chat-message':
         // console.log('💬 [WebSocket] Новое сообщение чата:', data.message);
@@ -148,12 +175,32 @@ class WebSocketService {
         this.emit('tags-updated', data);
         break;
         
+      case 'lead-event':
+        this.emit('lead-event', data);
+        break;
+
+      case 'auth-revoked':
+        this.emit('auth-revoked', data);
+        break;
+
       case 'table-updated': {
         const tableId = String(data.tableId);
         const subscribers = tableUpdateSubscribers[tableId] || tableUpdateSubscribers[data.tableId] || [];
         subscribers.forEach(cb => cb(data));
         break;
       }
+
+      case 'inbound-call-ringing':
+      case 'inbound-call-taken':
+      case 'inbound-call-cancelled':
+      case 'inbound-call-state':
+      case 'inbound-calls-journal-updated':
+      case 'conference-invites-updated':
+      case 'new-message-notice':
+      case 'inbox-unread-changed':
+      case 'messages-read':
+        this.emit(data.type, data);
+        break;
         
       default:
         // console.log('❓ [WebSocket] Неизвестный тип сообщения:', data.type);
@@ -182,9 +229,29 @@ class WebSocketService {
     }
   }
 
+  onPersistent(event, callback) {
+    if (!this.persistentListeners.has(event)) {
+      this.persistentListeners.set(event, new Set());
+    }
+    this.persistentListeners.get(event).add(callback);
+    return () => {
+      this.persistentListeners.get(event)?.delete(callback);
+    };
+  }
+
   // Эмиссия событий
   emit(event, data) {
     // console.log('🔌 [WebSocket] Эмиссия события:', event, 'с данными:', data);
+    const persistent = this.persistentListeners.get(event);
+    if (persistent) {
+      persistent.forEach((callback) => {
+        try {
+          callback(data);
+        } catch (error) {
+          // обработчик не должен ронять остальные
+        }
+      });
+    }
     if (this.listeners.has(event)) {
       const callbacks = this.listeners.get(event);
               // console.log('🔌 [WebSocket] Количество колбэков для', event, ':', callbacks.length);
@@ -203,6 +270,7 @@ class WebSocketService {
 
   // Отключение
   disconnect() {
+    this.guestId = null;
     if (this.ws) {
       this.ws.close();
       this.ws = null;
@@ -210,6 +278,19 @@ class WebSocketService {
     this.isConnected = false;
     this.listeners.clear();
     // console.log('🔌 [WebSocket] Отключен');
+  }
+
+  /** Поднять сокет заново, если он закрыт (после disconnect() или исчерпанных попыток). */
+  ensureConnected(options = {}) {
+    const state = this.ws ? this.ws.readyState : null;
+    if (state === WebSocket.OPEN || state === WebSocket.CONNECTING) {
+      if (options.guestId && options.guestId !== this.guestId) {
+        this.connect(null, { guestId: options.guestId });
+      }
+      return;
+    }
+    this.reconnectAttempts = 0;
+    this.connect(null, options.guestId ? { guestId: options.guestId } : {});
   }
 
   // Получение статуса соединения
@@ -252,6 +333,7 @@ export default {
   // console.log('🔌 [WebSocket] Автоматическое подключение...');
 setTimeout(() => {
       // console.log('🔌 [WebSocket] Подключаемся через 1 секунду...');
+  if (typeof window !== 'undefined' && window.location.pathname.startsWith('/demo/')) return;
   websocketService.connect();
 }, 1000);
 

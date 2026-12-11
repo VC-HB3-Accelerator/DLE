@@ -98,13 +98,13 @@ server {
         return 404;
     }
     
-    # Защита от доступа к чувствительным файлам (исключаем robots.txt и sitemap.xml для SEO)
+    # Защита от доступа к чувствительным файлам (исключаем robots.txt для SEO)
     location ~* /(\\\\.htaccess|\\\\.htpasswd|\\\\.env|\\\\.git|\\\\.svn|\\\\.DS_Store|Thumbs\\\\.db|web\\\\.config)$ {
         deny all;
         return 404;
     }
     
-    # Разрешаем доступ к robots.txt и sitemap.xml для поисковых систем
+    # Разрешаем доступ к robots.txt для поисковых систем
     location = /robots.txt {
         proxy_pass http://localhost:8000/api/pages/public/robots.txt;
         proxy_set_header Host $host;
@@ -112,15 +112,6 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         add_header Content-Type text/plain;
-    }
-    
-    location = /sitemap.xml {
-        proxy_pass http://localhost:8000/api/pages/public/sitemap.xml;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        add_header Content-Type application/xml;
     }
     
     # Основной location для фронтенда
@@ -567,13 +558,13 @@ server {
         return 404;
     }
     
-    # Защита от доступа к чувствительным файлам (исключаем robots.txt и sitemap.xml для SEO)
+    # Защита от доступа к чувствительным файлам (исключаем robots.txt для SEO)
     location ~* /(\\\\.htaccess|\\\\.htpasswd|\\\\.env|\\\\.git|\\\\.svn|\\\\.DS_Store|Thumbs\\\\.db|web\\\\.config)$ {
         deny all;
         return 404;
     }
     
-    # Разрешаем доступ к robots.txt и sitemap.xml для поисковых систем
+    # Разрешаем доступ к robots.txt для поисковых систем
     location = /robots.txt {
         proxy_pass http://localhost:8000/api/pages/public/robots.txt;
         proxy_set_header Host $host;
@@ -581,15 +572,6 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         add_header Content-Type text/plain;
-    }
-    
-    location = /sitemap.xml {
-        proxy_pass http://localhost:8000/api/pages/public/sitemap.xml;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        add_header Content-Type application/xml;
     }
     
     # Основной location для фронтенда

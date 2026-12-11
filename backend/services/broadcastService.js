@@ -13,6 +13,7 @@
 const fs = require('fs').promises;
 const path = require('path');
 const db = require('../db');
+const { httpError } = require('../utils/publicError');
 const logger = require('../utils/logger');
 const emailTrackingService = require('./emailTrackingService');
 
@@ -39,13 +40,24 @@ function parseRecipientIds(value) {
     )];
   }
 
+  if (typeof value === 'number') {
+    return Number.isInteger(value) && value > 0 ? [value] : [];
+  }
+
   if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return [];
+    // "15" → JSON.parse даёт number → раньше уходили в []; фильтр сбрасывался
+    if (/^\d+$/.test(trimmed)) {
+      const id = Number(trimmed);
+      return id > 0 ? [id] : [];
+    }
     try {
-      const parsed = JSON.parse(value);
+      const parsed = JSON.parse(trimmed);
       return parseRecipientIds(parsed);
     } catch (error) {
       return parseRecipientIds(
-        value.split(',').map(id => Number(id.trim()))
+        trimmed.split(',').map(id => Number(id.trim()))
       );
     }
   }
@@ -105,8 +117,8 @@ async function createCampaign({
   attachmentsCount = 0,
   aiPersonalize = false,
   scheduleDays = [1, 2, 3, 4, 5],
-  scheduleHourStart = 10,
-  scheduleHourEnd = 18,
+  scheduleHourStart = 0,
+  scheduleHourEnd = 0,
   scheduleTimezone = 'Europe/Moscow',
   channels = null
 }) {
@@ -134,6 +146,9 @@ async function createCampaign({
     Math.max(Number(maxRecipients) || uniqueRecipientIds.length, 1),
     uniqueRecipientIds.length
   );
+  // В кампанию попадают только id волны (срез по max). total = planned,
+  // иначе skipped_count раздувается «не вошедшими в лимит» и врёт в аналитике.
+  const waveRecipientIds = uniqueRecipientIds.slice(0, plannedRecipients);
 
   const normalizedMessage = String(message || '').trim();
   const normalizedGreeting = resolveGreeting(greeting);
@@ -147,8 +162,10 @@ async function createCampaign({
     legalFooter: normalizedLegal
   });
   const days = broadcastDraftService.normalizeScheduleDays(scheduleDays);
-  const hourStart = broadcastDraftService.normalizeHour(scheduleHourStart, 10);
-  const hourEnd = broadcastDraftService.normalizeHour(scheduleHourEnd, 18);
+  // По умолчанию круглосуточно в выбранные дни (start === end).
+  // Часы из клиента принимаем, но если невалидны — 0/0, не 10–18.
+  const hourStart = broadcastDraftService.normalizeHour(scheduleHourStart, 0);
+  const hourEnd = broadcastDraftService.normalizeHour(scheduleHourEnd, 0);
   const timezone = String(scheduleTimezone || 'Europe/Moscow').trim() || 'Europe/Moscow';
 
   const { rows } = await db.getQuery()(
@@ -186,8 +203,8 @@ async function createCampaign({
       normalizedSignature || null,
       normalizedLegal || null,
       JSON.stringify(normalizedChannels),
-      JSON.stringify(uniqueRecipientIds.slice(0, plannedRecipients)),
-      uniqueRecipientIds.length,
+      JSON.stringify(waveRecipientIds),
+      waveRecipientIds.length,
       plannedRecipients,
       Boolean(warmupMode),
       Math.max(0, Number(delaySeconds) || 0),
@@ -201,7 +218,11 @@ async function createCampaign({
     ]
   );
 
-  return rows[0];
+  const created = rows[0];
+  if (created) {
+    created.excluded_by_limit = Math.max(uniqueRecipientIds.length - waveRecipientIds.length, 0);
+  }
+  return created;
 }
 
 async function saveCampaignAttachments(campaignId, files = []) {
@@ -295,6 +316,27 @@ async function recordEvent({
   return rows[0];
 }
 
+/** Поля снимка счётчиков в событии completed — в UI не отдаём, только живые поля кампании. */
+const EVENT_COUNTER_SNAPSHOT_KEYS = [
+  'success_count',
+  'error_count',
+  'bounce_count',
+  'skipped_count'
+];
+
+function sanitizeEventDetailsForUi(eventType, details) {
+  if (!details || typeof details !== 'object' || Array.isArray(details)) {
+    return details || {};
+  }
+  const next = { ...details };
+  if (String(eventType || '') === 'completed') {
+    for (const key of EVENT_COUNTER_SNAPSHOT_KEYS) {
+      delete next[key];
+    }
+  }
+  return next;
+}
+
 async function getCampaignEvents(campaignId, { limit = 50 } = {}) {
   const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
   const { rows } = await db.getQuery()(
@@ -306,7 +348,10 @@ async function getCampaignEvents(campaignId, { limit = 50 } = {}) {
     [campaignId, safeLimit]
   );
 
-  return rows;
+  return rows.map((row) => ({
+    ...row,
+    details: sanitizeEventDetailsForUi(row.event_type, row.details)
+  }));
 }
 
 async function getDeliveredRecipientIds(campaignId) {
@@ -349,27 +394,27 @@ async function updateCurrentIndex(campaignId, currentIndex) {
 async function startCampaign({ campaignId, actorId = null, channels = null }) {
   const campaign = await getCampaignById(campaignId);
   if (!campaign) {
-    throw new Error('campaign_not_found');
+    throw httpError(404, 'campaign_not_found');
   }
 
   // Нельзя стартовать, пока async prepare ещё крутит LLM
   const draftSvc = require('./broadcastDraftService');
   if (typeof draftSvc.isPrepareInflight === 'function' && draftSvc.isPrepareInflight(campaignId)) {
-    throw new Error('campaign_still_preparing');
+    throw httpError(409, 'campaign_still_preparing');
   }
   if (campaign.status === 'preparing') {
-    throw new Error('campaign_still_preparing');
+    throw httpError(409, 'campaign_still_preparing');
   }
 
   if (!['queued', 'paused', 'ready'].includes(campaign.status)) {
-    throw new Error(`campaign_cannot_start_from_${campaign.status}`);
+    throw httpError(409, `campaign_cannot_start_from_${campaign.status}`);
   }
 
   if (campaign.status === 'ready') {
     const draftsReady = Number(campaign.drafts_ready_count || 0);
     const draftsTotal = Number(campaign.drafts_total || 0) || getCampaignRecipientIds(campaign).length;
     if (!draftsTotal || draftsReady < draftsTotal) {
-      throw new Error('campaign_drafts_not_ready');
+      throw httpError(409, 'campaign_drafts_not_ready');
     }
   }
 
@@ -378,7 +423,7 @@ async function startCampaign({ campaignId, actorId = null, channels = null }) {
     const draftsReady = Number(campaign.drafts_ready_count || 0);
     const draftsTotal = Number(campaign.drafts_total || 0) || getCampaignRecipientIds(campaign).length;
     if (!draftsTotal || draftsReady < draftsTotal) {
-      throw new Error('campaign_drafts_not_ready');
+      throw httpError(409, 'campaign_drafts_not_ready');
     }
   }
 
@@ -404,7 +449,7 @@ async function startCampaign({ campaignId, actorId = null, channels = null }) {
   );
 
   if (!rows.length) {
-    throw new Error('campaign_start_failed');
+    throw httpError(409, 'campaign_start_failed');
   }
 
   await recordEvent({
@@ -491,6 +536,15 @@ async function getCampaignProgress(campaignId) {
   const pendingIds = recipientIds.filter(id => !deliveredIds.has(id));
   const currentRecipientId = pendingIds[0] || null;
 
+  let prepareInflight = false;
+  try {
+    const draftSvc = require('./broadcastDraftService');
+    prepareInflight = typeof draftSvc.isPrepareInflight === 'function'
+      && draftSvc.isPrepareInflight(campaignId);
+  } catch (_) {
+    prepareInflight = false;
+  }
+
   return {
     campaign,
     progress: {
@@ -503,7 +557,8 @@ async function getCampaignProgress(campaignId) {
       bounceCount: Number(campaign.bounce_count || 0),
       draftsReady: Number(campaign.drafts_ready_count || 0),
       draftsTotal: Number(campaign.drafts_total || recipientIds.length || 0)
-    }
+    },
+    prepareInflight
   };
 }
 
@@ -545,9 +600,10 @@ async function emitCampaignWsUpdate(campaignId, { draft = null, event = 'progres
     broadcastCampaignUpdate({
       campaign: safeCampaign,
       progress: data.progress,
+      prepareInflight: Boolean(data.prepareInflight),
       draft: safeDraft,
       event
-    });
+    }, { senderId: c.sender_id });
     return data;
   } catch (error) {
     logger.warn(`[broadcastService] WS campaign update failed #${campaignId}: ${error.message}`);
@@ -721,12 +777,10 @@ async function completeCampaign({ campaignId, skippedCount = 0, actorId = null }
 
   const recipientIds = getCampaignRecipientIds(campaign);
   const deliveredIds = await getDeliveredRecipientIds(campaignId);
+  // Только неотправлённые из волны кампании (recipient_ids). Лимит maxRecipients
+  // в skipped не входит — эти id в кампанию не записываются.
   const pendingCount = recipientIds.filter(id => !deliveredIds.has(id)).length;
-  const limitSkipped = Math.max(Number(campaign.total_recipients || 0) - Number(campaign.planned_recipients || 0), 0);
-  const computedSkipped = Math.max(
-    Number(skippedCount) || 0,
-    limitSkipped + pendingCount
-  );
+  const computedSkipped = Math.max(Number(skippedCount) || 0, pendingCount);
 
   const { rows } = await db.getQuery()(
     `UPDATE broadcast_campaigns
@@ -758,9 +812,7 @@ async function completeCampaign({ campaignId, skippedCount = 0, actorId = null }
   return rows[0] || null;
 }
 
-async function getHistory({ limit = 20, offset = 0, dateFrom = '', dateTo = '', senderId = null } = {}) {
-  const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
-  const safeOffset = Math.max(Number(offset) || 0, 0);
+function buildHistoryWhere({ dateFrom = '', dateTo = '', senderId = null } = {}) {
   const where = [];
   const params = [];
   let idx = 1;
@@ -778,7 +830,43 @@ async function getHistory({ limit = 20, offset = 0, dateFrom = '', dateTo = '', 
     params.push(Number(senderId));
   }
 
-  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  return {
+    whereSql: where.length ? `WHERE ${where.join(' AND ')}` : '',
+    params,
+    nextIdx: idx
+  };
+}
+
+async function getHistoryIds({ dateFrom = '', dateTo = '', senderId = null } = {}) {
+  const { whereSql, params } = buildHistoryWhere({ dateFrom, dateTo, senderId });
+  const { rows } = await db.getQuery()(
+    `SELECT c.id
+     FROM broadcast_campaigns c
+     ${whereSql}
+     ORDER BY c.started_at DESC
+     LIMIT 10000`,
+    params
+  );
+  const totalResult = await db.getQuery()(
+    `SELECT COUNT(*)::int AS total FROM broadcast_campaigns c ${whereSql}`,
+    params
+  );
+  return {
+    ids: rows.map((row) => Number(row.id)).filter((id) => Number.isInteger(id) && id > 0),
+    total: Number(totalResult.rows[0]?.total || 0)
+  };
+}
+
+async function getHistory({ limit = 20, offset = 0, dateFrom = '', dateTo = '', senderId = null } = {}) {
+  try {
+    await emailTrackingService.ensureClickSchema();
+  } catch (_) {
+    // миграция / следующий ensure подтянет колонки
+  }
+  const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
+  const safeOffset = Math.max(Number(offset) || 0, 0);
+  const { whereSql, params, nextIdx } = buildHistoryWhere({ dateFrom, dateTo, senderId });
+  let idx = nextIdx;
 
   const [itemsResult, totalResult] = await Promise.all([
     db.getQuery()(
@@ -800,9 +888,17 @@ async function getHistory({ limit = 20, offset = 0, dateFrom = '', dateTo = '', 
         c.started_at,
         c.completed_at,
         COUNT(t.id) FILTER (WHERE t.open_count > 0)::int AS opened_emails,
+        COUNT(t.id) FILTER (WHERE t.click_count > 0)::int AS clicked_emails,
         COUNT(t.id)::int AS tracked_emails
       FROM broadcast_campaigns c
-      LEFT JOIN broadcast_email_tracking t ON t.campaign_id = c.id
+      LEFT JOIN broadcast_email_tracking t
+        ON t.campaign_id = c.id
+       AND EXISTS (
+         SELECT 1 FROM broadcast_deliveries bd
+         WHERE bd.campaign_id = t.campaign_id
+           AND bd.recipient_user_id = t.recipient_user_id
+           AND bd.status = 'sent'
+       )
       ${whereSql}
       GROUP BY c.id
       ORDER BY c.started_at DESC
@@ -844,6 +940,9 @@ async function getCampaignDetails(campaignId) {
       t.open_count,
       t.first_opened_at,
       t.last_opened_at,
+      t.click_count,
+      t.first_clicked_at,
+      t.last_clicked_at,
       COALESCE(
         t.recipient_email,
         (
@@ -873,70 +972,215 @@ async function getCampaignDetails(campaignId) {
   };
 }
 
-async function getAnalytics() {
+async function getAnalytics({ senderId = null, recipientIds = null, campaignIds = null } = {}) {
+  const sender = senderId == null ? null : Number(senderId);
+  const campIds = Array.isArray(campaignIds)
+    ? [...new Set(campaignIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))]
+    : [];
+  const recipIds = Array.isArray(recipientIds)
+    ? [...new Set(recipientIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))]
+    : [];
+  // Приоритет: выбранные кампании из Истории; контакты — только если campaignIds нет
+  const filterByCampaigns = campIds.length > 0;
+  const filterByRecipients = !filterByCampaigns && recipIds.length > 0;
+  try {
+    await emailTrackingService.ensureClickSchema();
+  } catch (err) {
+    // колонки кликов подтянутся миграцией / следующим ensure
+  }
+
+  // Успех/ошибки/отказы — из broadcast_deliveries (счётчики кампаний могут дрейфовать).
+  const totalsPromise = filterByRecipients
+    ? db.getQuery()(
+      `SELECT
+        COUNT(DISTINCT bd.campaign_id)::int AS total_campaigns,
+        COUNT(*) FILTER (WHERE bd.status = 'sent')::int AS total_success,
+        COUNT(*) FILTER (WHERE bd.status = 'error')::int AS total_errors,
+        COUNT(*) FILTER (WHERE bd.status = 'bounced')::int AS total_bounces,
+        COUNT(*)::int AS total_planned,
+        0::int AS total_skipped
+      FROM broadcast_deliveries bd
+      JOIN broadcast_campaigns c ON c.id = bd.campaign_id
+      WHERE bd.recipient_user_id = ANY($2::int[])
+        AND ($1::int IS NULL OR c.sender_id = $1::int)`,
+      [sender, recipIds]
+    )
+    : db.getQuery()(
+      `WITH camps AS (
+         SELECT id, planned_recipients, skipped_count
+         FROM broadcast_campaigns
+         WHERE ($1::int IS NULL OR sender_id = $1::int)
+           AND (cardinality($2::int[]) = 0 OR id = ANY($2::int[]))
+       )
+       SELECT
+         (SELECT COUNT(*)::int FROM camps) AS total_campaigns,
+         (SELECT COALESCE(SUM(planned_recipients), 0)::int FROM camps) AS total_planned,
+         (SELECT COALESCE(SUM(skipped_count), 0)::int FROM camps) AS total_skipped,
+         COUNT(bd.id) FILTER (WHERE bd.status = 'sent')::int AS total_success,
+         COUNT(bd.id) FILTER (WHERE bd.status = 'error')::int AS total_errors,
+         COUNT(bd.id) FILTER (WHERE bd.status = 'bounced')::int AS total_bounces
+       FROM camps c
+       LEFT JOIN broadcast_deliveries bd ON bd.campaign_id = c.id`,
+      [sender, campIds]
+    );
+
   const [
     totalsResult,
     channelResult,
     dailyResult,
     recentResult,
-    emailOpens
+    emailOpens,
+    bounceMessagesResult
   ] = await Promise.all([
-    db.getQuery()(
-      `SELECT
-        COUNT(*)::int AS total_campaigns,
-        COALESCE(SUM(success_count), 0)::int AS total_success,
-        COALESCE(SUM(error_count), 0)::int AS total_errors,
-        COALESCE(SUM(bounce_count), 0)::int AS total_bounces,
-        COALESCE(SUM(planned_recipients), 0)::int AS total_planned,
-        COALESCE(SUM(skipped_count), 0)::int AS total_skipped
-      FROM broadcast_campaigns`
-    ),
+    totalsPromise,
     db.getQuery()(
       `SELECT
         channel_item->>'channel' AS channel,
         COUNT(*)::int AS total,
         COUNT(*) FILTER (WHERE channel_item->>'status' IN ('sent', 'saved'))::int AS success_count,
-        COUNT(*) FILTER (WHERE channel_item->>'status' = 'error')::int AS error_count
+        COUNT(*) FILTER (WHERE channel_item->>'status' = 'error')::int AS error_count,
+        COUNT(*) FILTER (WHERE channel_item->>'status' = 'bounced')::int AS bounce_count
       FROM broadcast_deliveries bd
-      CROSS JOIN LATERAL jsonb_array_elements(bd.channel_results) AS channel_item
+      JOIN broadcast_campaigns c ON c.id = bd.campaign_id
+      CROSS JOIN LATERAL jsonb_array_elements(
+        CASE
+          WHEN jsonb_typeof(bd.channel_results) = 'array' THEN bd.channel_results
+          ELSE '[]'::jsonb
+        END
+      ) AS channel_item
       WHERE channel_item->>'channel' IS NOT NULL
+        -- skipped = канал выключен / нет адреса — не «попытка»
+        AND COALESCE(channel_item->>'status', '') <> 'skipped'
+        AND ($1::int IS NULL OR c.sender_id = $1::int)
+        AND (cardinality($2::int[]) = 0 OR bd.campaign_id = ANY($2::int[]))
+        AND (cardinality($3::int[]) = 0 OR bd.recipient_user_id = ANY($3::int[]))
       GROUP BY channel_item->>'channel'
-      ORDER BY total DESC`
+      ORDER BY total DESC`,
+      [sender, campIds, filterByRecipients ? recipIds : []]
     ),
-    db.getQuery()(
-      `SELECT
-        DATE(started_at) AS day,
-        COUNT(*)::int AS campaigns_count,
-        COALESCE(SUM(success_count), 0)::int AS success_count,
-        COALESCE(SUM(error_count), 0)::int AS error_count,
-        COALESCE(SUM(bounce_count), 0)::int AS bounce_count
-      FROM broadcast_campaigns
-      WHERE started_at >= NOW() - INTERVAL '30 days'
-      GROUP BY DATE(started_at)
-      ORDER BY day ASC`
-    ),
+    filterByCampaigns
+      ? db.getQuery()(
+        `SELECT
+          DATE(COALESCE(bd.sent_at, c.started_at)) AS day,
+          COUNT(DISTINCT c.id)::int AS campaigns_count,
+          COUNT(*) FILTER (WHERE bd.status = 'sent')::int AS success_count,
+          COUNT(*) FILTER (WHERE bd.status = 'error')::int AS error_count,
+          COUNT(*) FILTER (WHERE bd.status = 'bounced')::int AS bounce_count
+        FROM broadcast_campaigns c
+        LEFT JOIN broadcast_deliveries bd ON bd.campaign_id = c.id
+        WHERE c.id = ANY($2::int[])
+          AND ($1::int IS NULL OR c.sender_id = $1::int)
+          AND COALESCE(bd.sent_at, c.started_at) >= NOW() - INTERVAL '30 days'
+        GROUP BY DATE(COALESCE(bd.sent_at, c.started_at))
+        ORDER BY day ASC`,
+        [sender, campIds]
+      )
+      : filterByRecipients
+        ? db.getQuery()(
+          `SELECT
+            DATE(bd.sent_at) AS day,
+            COUNT(DISTINCT bd.campaign_id)::int AS campaigns_count,
+            COUNT(*) FILTER (WHERE bd.status = 'sent')::int AS success_count,
+            COUNT(*) FILTER (WHERE bd.status = 'error')::int AS error_count,
+            COUNT(*) FILTER (WHERE bd.status = 'bounced')::int AS bounce_count
+          FROM broadcast_deliveries bd
+          JOIN broadcast_campaigns c ON c.id = bd.campaign_id
+          WHERE bd.sent_at >= NOW() - INTERVAL '30 days'
+            AND bd.recipient_user_id = ANY($2::int[])
+            AND ($1::int IS NULL OR c.sender_id = $1::int)
+          GROUP BY DATE(bd.sent_at)
+          ORDER BY day ASC`,
+          [sender, recipIds]
+        )
+        : db.getQuery()(
+          `SELECT
+            DATE(COALESCE(bd.sent_at, c.started_at)) AS day,
+            COUNT(DISTINCT c.id)::int AS campaigns_count,
+            COUNT(*) FILTER (WHERE bd.status = 'sent')::int AS success_count,
+            COUNT(*) FILTER (WHERE bd.status = 'error')::int AS error_count,
+            COUNT(*) FILTER (WHERE bd.status = 'bounced')::int AS bounce_count
+          FROM broadcast_campaigns c
+          LEFT JOIN broadcast_deliveries bd ON bd.campaign_id = c.id
+          WHERE c.started_at >= NOW() - INTERVAL '30 days'
+            AND ($1::int IS NULL OR c.sender_id = $1::int)
+          GROUP BY DATE(COALESCE(bd.sent_at, c.started_at))
+          ORDER BY day ASC`,
+          [sender]
+        ),
     db.getQuery()(
       `SELECT
         c.id,
         c.subject,
-        c.success_count,
-        c.error_count,
-        c.bounce_count,
+        COUNT(DISTINCT bd.id) FILTER (WHERE bd.status = 'sent')::int AS success_count,
+        COUNT(DISTINCT bd.id) FILTER (WHERE bd.status = 'error')::int AS error_count,
+        COUNT(DISTINCT bd.id) FILTER (WHERE bd.status = 'bounced')::int AS bounce_count,
         c.planned_recipients,
         c.status,
         c.started_at,
-        COUNT(t.id) FILTER (WHERE t.open_count > 0)::int AS opened_emails,
-        COUNT(t.id)::int AS tracked_emails
+        COUNT(DISTINCT t.id) FILTER (WHERE t.open_count > 0)::int AS opened_emails,
+        COUNT(DISTINCT t.id) FILTER (WHERE t.click_count > 0)::int AS clicked_emails,
+        COUNT(DISTINCT t.id)::int AS tracked_emails
       FROM broadcast_campaigns c
-      LEFT JOIN broadcast_email_tracking t ON t.campaign_id = c.id
+      LEFT JOIN broadcast_deliveries bd ON bd.campaign_id = c.id
+      LEFT JOIN broadcast_email_tracking t
+        ON t.campaign_id = c.id
+       AND t.recipient_user_id = bd.recipient_user_id
+       AND bd.status = 'sent'
+      WHERE ($1::int IS NULL OR c.sender_id = $1::int)
+        AND (
+          cardinality($2::int[]) = 0
+          OR c.id = ANY($2::int[])
+        )
+        AND (
+          cardinality($3::int[]) = 0
+          OR EXISTS (
+            SELECT 1 FROM broadcast_deliveries d2
+            WHERE d2.campaign_id = c.id AND d2.recipient_user_id = ANY($3::int[])
+          )
+        )
       GROUP BY c.id
       ORDER BY c.started_at DESC
-      LIMIT 5`
+      LIMIT $4`,
+      [
+        sender,
+        campIds,
+        filterByRecipients ? recipIds : [],
+        filterByCampaigns ? Math.max(campIds.length, 1) : 5
+      ]
     ),
-    emailTrackingService.getOpenStats()
+    emailTrackingService.getOpenStats({
+      senderId: sender,
+      campaignIds: campIds,
+      recipientIds: filterByRecipients ? recipIds : []
+    }),
+    db.getQuery()(
+      `SELECT bd.error_message
+       FROM broadcast_deliveries bd
+       JOIN broadcast_campaigns c ON c.id = bd.campaign_id
+       WHERE bd.status = 'bounced'
+         AND ($1::int IS NULL OR c.sender_id = $1::int)
+         AND (cardinality($2::int[]) = 0 OR bd.campaign_id = ANY($2::int[]))
+         AND (cardinality($3::int[]) = 0 OR bd.recipient_user_id = ANY($3::int[]))`,
+      [sender, campIds, filterByRecipients ? recipIds : []]
+    )
   ]);
 
   const totals = totalsResult.rows[0] || {};
+  const bounceClassifier = require('./emailStopListService');
+  const bounceBreakdown = {
+    hard: 0,
+    policy: 0,
+    soft: 0,
+    unknown: 0
+  };
+  for (const row of bounceMessagesResult.rows || []) {
+    const kind = bounceClassifier.classifyBounceMessage(row.error_message);
+    if (Object.prototype.hasOwnProperty.call(bounceBreakdown, kind)) {
+      bounceBreakdown[kind] += 1;
+    } else {
+      bounceBreakdown.unknown += 1;
+    }
+  }
   const attempted = Number(totals.total_success || 0)
     + Number(totals.total_errors || 0)
     + Number(totals.total_bounces || 0);
@@ -952,12 +1196,17 @@ async function getAnalytics() {
       bounces: Number(totals.total_bounces || 0),
       planned: Number(totals.total_planned || 0),
       skipped: Number(totals.total_skipped || 0),
-      successRate
+      successRate,
+      bounceBreakdown
     },
     byChannel: channelResult.rows,
     daily: dailyResult.rows,
     recentCampaigns: recentResult.rows,
-    emailOpens
+    emailOpens,
+    filteredByCampaignIds: filterByCampaigns,
+    campaignIdsCount: campIds.length,
+    filteredByRecipientIds: filterByRecipients,
+    recipientIdsCount: recipIds.length
   };
 }
 
@@ -1141,7 +1390,7 @@ async function deleteTemplate(templateId) {
   return rowCount > 0;
 }
 
-async function deleteCampaigns(campaignIds = []) {
+async function deleteCampaigns(campaignIds = [], { senderId = null } = {}) {
   const uniqueIds = [...new Set(
     campaignIds
       .map(id => Number(id))
@@ -1153,11 +1402,27 @@ async function deleteCampaigns(campaignIds = []) {
   }
 
   const { rowCount } = await db.getQuery()(
-    'DELETE FROM broadcast_campaigns WHERE id = ANY($1::int[])',
-    [uniqueIds]
+    `DELETE FROM broadcast_campaigns
+     WHERE id = ANY($1::int[])
+       AND ($2::int IS NULL OR sender_id = $2::int)`,
+    [uniqueIds, senderId]
   );
 
   return { deleted: rowCount };
+}
+
+const HARD_BOUNCE_RE = /\b5\.1\.\d+|\b5\.4\.(?:108|12|14)\b|invalid mailbox|not found|unknown user|no such user|does not exist|not in use|recipient rejected|recipient address|relay not permitted|callout verification failed|mxloopback|hop count exceeded/i;
+const SOFT_BOUNCE_RE = /^\s*4\d\d\b|\b4\.\d+\.\d+|\b5\.2\.2\b|quota|mailbox full|\b5\.7\.\d+|spam|unwanted|blocked|message expired/i;
+
+/**
+ * hard — ящика/домена нет; soft — ящик есть, но отказ временный или по фильтру (спам, квота).
+ * Без распознанной причины: 5xx → hard, иначе soft.
+ */
+function classifyBounce(diagnosticMessage) {
+  const text = String(diagnosticMessage || '');
+  if (HARD_BOUNCE_RE.test(text)) return 'hard';
+  if (SOFT_BOUNCE_RE.test(text)) return 'soft';
+  return /^\s*5|\b5\.\d+\.\d+/.test(text) ? 'hard' : 'soft';
 }
 
 async function recordBounce({
@@ -1251,7 +1516,18 @@ async function recordBounce({
        SET
          status = 'bounced',
          error_message = $2,
-         bounced_at = NOW()
+         bounced_at = NOW(),
+         channel_results = (
+           SELECT COALESCE(jsonb_agg(
+             CASE
+               WHEN elem->>'channel' = 'email'
+                    AND elem->>'status' IN ('sent', 'saved')
+               THEN elem || jsonb_build_object('status', 'bounced', 'error', $2::text)
+               ELSE elem
+             END
+           ), '[]'::jsonb)
+           FROM jsonb_array_elements(COALESCE(channel_results, '[]'::jsonb)) AS elem
+         )
        WHERE id = $1`,
       [delivery.id, bounceText]
     );
@@ -1267,12 +1543,41 @@ async function recordBounce({
 
     await client.query('COMMIT');
 
+    try {
+      const broadcastDeliveryTagService = require('./broadcastDeliveryTagService');
+      // C: bounce → снять «Рассылка 1», поставить «Не доставлено»
+      await broadcastDeliveryTagService.applyUndeliveredDeliveryTag(recipientUserId);
+    } catch (tagErr) {
+      logger.warn(
+        `[broadcastService] undelivered tag after bounce user=${recipientUserId}: ${tagErr.message}`
+      );
+    }
+
+    const bounceKind = classifyBounce(bounceText);
+    const emailStopList = require('./emailStopListService');
+    const stopReason = emailStopList.stopReasonForBounce(bounceText);
+    if (stopReason) {
+      try {
+        await emailStopList.addToStopList({
+          email: normalizedEmail,
+          reason: stopReason,
+          diagnostic: bounceText,
+          campaignId: delivery.campaign_id
+        });
+        // Парсер поищет на сайте другой адрес; этот он уже не сделает основным.
+        await require('./contactSiteParserService').addParseQueueTag(recipientUserId);
+      } catch (stopErr) {
+        logger.warn(`[broadcastService] stop list after bounce user=${recipientUserId}: ${stopErr.message}`);
+      }
+    }
+
     return {
       processed: true,
       deliveryId: delivery.id,
       campaignId: delivery.campaign_id,
       recipientUserId,
       email: normalizedEmail,
+      bounceKind,
       bounceMessageId: bounceMessageId || null
     };
   } catch (error) {
@@ -1290,6 +1595,7 @@ module.exports = {
   recordBounce,
   completeCampaign,
   getHistory,
+  getHistoryIds,
   getCampaignDetails,
   getAnalytics,
   getRecipientsSummary,

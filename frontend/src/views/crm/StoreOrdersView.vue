@@ -473,7 +473,8 @@ async function onCheckPay(order) {
   error.value = '';
   try {
     const hint = window.prompt(t('store.crm.txHashOptional'), order.tx_hash || '') || '';
-    await checkStorePayment(order.id, { txHash: hint.trim() || undefined });
+    if (!hint.trim()) return;
+    await checkStorePayment(order.id, { txHash: hint.trim() });
     await loadAll();
   } catch (e) {
     error.value = e?.response?.data?.error || e?.message || t('store.common.saveError');
@@ -487,7 +488,8 @@ async function onCheckCheckout(c) {
   error.value = '';
   try {
     const hint = window.prompt(t('store.crm.txHashOptional'), c.tx_hash || '') || '';
-    await checkStoreCheckoutPayment(c.id, { txHash: hint.trim() || undefined });
+    if (!hint.trim()) return;
+    await checkStoreCheckoutPayment(c.id, { txHash: hint.trim() });
     await loadAll();
   } catch (e) {
     error.value = e?.response?.data?.error || e?.message || t('store.common.saveError');

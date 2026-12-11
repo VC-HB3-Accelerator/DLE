@@ -29,7 +29,8 @@ function normalizePhoneCandidate(raw) {
   value = value.split('?')[0].trim();
   const hasPlus = value.startsWith('+');
   const digits = value.replace(/[^\d]/g, '');
-  if (digits.length < 7 || digits.length > 15) return null;
+  // Короче 10 цифр — почти всегда не телефон (даты, цены, артикулы).
+  if (digits.length < 10 || digits.length > 15) return null;
   return hasPlus ? `+${digits}` : digits;
 }
 
@@ -94,5 +95,7 @@ module.exports = {
   extractContactChannels,
   normalizeEmailCandidate,
   normalizePhoneCandidate,
-  extractMailtoTelFromHtml
+  extractMailtoTelFromHtml,
+  extractEmailsFromText,
+  extractPhonesFromText,
 };

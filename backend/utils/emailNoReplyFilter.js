@@ -133,5 +133,6 @@ module.exports = {
   htmlToPlain,
   stripQuotedEmail,
   matchesNoReplyPhrase,
+  isAutoSubmitted,
   shouldSkipNoReplyEmail
 };

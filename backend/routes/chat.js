@@ -33,7 +33,8 @@ const {
   attachmentMetasForRows,
   cmsRecordingRedirectUrl,
   mediaTooLargePayload,
-  byteaToBuffer
+  byteaToBuffer,
+  setAttachmentResponseHeaders
 } = require('../utils/chatMedia');
 const chatRoleCapabilitiesService = require('../services/chatRoleCapabilitiesService');
 const { getUserRole } = require('../middleware/permissions');
@@ -275,6 +276,26 @@ router.post('/message', requireAuth, chatUpload, chatMediaRateLimit, async (req,
       });
     }
 
+    // Чужой получатель: не редактор → не редактору только в ответ на обращение (TZ_CONTACTS_ACCESS_AND_MESSAGING §4)
+    if (Number.isInteger(recipientId) && recipientId !== Number(userId)) {
+      const { rows: peerRows } = await db.getQuery()('SELECT role FROM users WHERE id = $1', [recipientId]);
+      if (!peerRows[0]) {
+        return res.status(404).json({ success: false, error: 'Получатель не найден' });
+      }
+      const peerCheck = canSendMessage(userRole, peerRows[0].role, Number(userId), recipientId);
+      const accessResolver = require('../services/accessResolverService');
+      if (
+        !peerCheck.canSend
+        && !(hasPermission(userRole, PERMISSIONS.SEND_TO_USERS) && await accessResolver.canReplyTo(userId, recipientId))
+      ) {
+        return res.status(403).json({
+          success: false,
+          error: accessResolver.REPLY_ONLY_MESSAGE,
+          code: 'REPLY_ONLY'
+        });
+      }
+    }
+
     const user = users[0];
 
     const { resolveSenderIdentifier } = require('../utils/senderIdentifier');
@@ -321,6 +342,27 @@ router.post('/message', requireAuth, chatUpload, chatMediaRateLimit, async (req,
     // Системное сообщение о согласиях будет добавлено к ответу ИИ внутри процессора
     const result = await unifiedMessageProcessor.processMessage(messageData);
 
+    // Редактор → чужой контакт: дублировать в email/TG при наличии identity
+    let channelDelivery = null;
+    const peerId = recipientId != null ? Number(recipientId) : NaN;
+    if (
+      senderRole === 'editor'
+      && Number.isInteger(peerId)
+      && peerId > 0
+      && peerId !== Number(userId)
+    ) {
+      try {
+        const { deliverToContactChannels } = require('../services/outboundChannelDeliveryService');
+        channelDelivery = await deliverToContactChannels({
+          recipientUserId: peerId,
+          content: messageContent,
+          logPrefix: '[Chat/outbound]'
+        });
+      } catch (deliveryErr) {
+        logger.warn(`[Chat] outbound channels: ${deliveryErr.message}`);
+      }
+    }
+
     // Формируем ответ с информацией о согласиях
     const response = {
       success: true,
@@ -331,7 +373,8 @@ router.post('/message', requireAuth, chatUpload, chatMediaRateLimit, async (req,
         response: result.aiResponse.response,
         attachments: result.aiResponse.attachments || null
       } : null,
-      noAiResponse: result.noAiResponse
+      noAiResponse: result.noAiResponse,
+      ...(channelDelivery ? { channelDelivery } : {})
     };
 
     // Добавляем информацию о согласиях из результата (если есть)
@@ -674,12 +717,12 @@ async function streamMessageAttachment({ table, id, userFilterSql, userFilterPar
     if (cmsUrl) return res.redirect(302, cmsUrl);
     return res.status(404).json({ success: false, error: 'Вложение не найдено', code: 'ATTACHMENT_NOT_FOUND' });
   }
-  const filename = row.attachment_filename || 'attachment';
-  const mime = row.attachment_mimetype || 'application/octet-stream';
-  res.setHeader('Content-Type', mime);
-  res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(filename)}"`);
-  res.setHeader('Cache-Control', 'private, max-age=3600');
-  res.setHeader('Content-Length', String(buf.length));
+  setAttachmentResponseHeaders(res, {
+    mime: row.attachment_mimetype,
+    filename: row.attachment_filename,
+    size: buf.length,
+    cacheControl: 'private, max-age=3600',
+  });
   return res.end(buf);
 }
 
@@ -700,6 +743,28 @@ router.get('/attachment/:messageId', requireAuth, async (req, res) => {
   } catch (error) {
     logger.error('[Chat] attachment GET:', error);
     res.status(500).json({ success: false, error: 'Ошибка чтения вложения' });
+  }
+});
+
+/** История web-гостя для live-перезагрузки вкладки (без auth). */
+router.get('/guest-history', async (req, res) => {
+  try {
+    const guestId = String(req.query.guestId || req.session?.guestId || '').trim();
+    const { normalizeWebGuestId } = require('../wsHub');
+    const normalized = normalizeWebGuestId(guestId);
+    if (!normalized) {
+      return res.status(400).json({ success: false, error: 'guestId обязателен', code: 'GUEST_ID_REQUIRED' });
+    }
+    if (req.session && !req.session.guestId) {
+      req.session.guestId = normalized;
+    }
+    const universalGuestService = require('../services/UniversalGuestService');
+    const identifier = universalGuestService.createIdentifier('web', normalized);
+    const messages = await universalGuestService.getUiHistory(identifier, normalized);
+    return res.json({ success: true, guestId: normalized, messages });
+  } catch (error) {
+    logger.error('[Chat] guest-history:', error);
+    return res.status(500).json({ success: false, error: 'Ошибка загрузки истории гостя' });
   }
 });
 

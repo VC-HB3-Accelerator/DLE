@@ -27,6 +27,7 @@ async function getAvailableModels() {
     const err = new Error('Сначала настройте ключ Qwen Cloud');
     err.code = 'QWENCLOUD_KEY_MISSING';
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   const providerModels = await aiProviderSettingsService.getProviderModels('qwencloud', provider);
@@ -43,6 +44,7 @@ async function saveSettings(payload = {}) {
     const err = new Error('Выбрана неподходящая модель лайв-перевода');
     err.code = 'INTERPRETATION_MODEL_INVALID';
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -51,12 +53,14 @@ async function saveSettings(payload = {}) {
     const err = new Error('Сначала настройте ключ Qwen Cloud');
     err.code = 'QWENCLOUD_KEY_MISSING';
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   if (!(await checkInterpretationRealtimeModel(provider, selectedModel))) {
     const err = new Error('Эта модель недоступна по сохранённому ключу Qwen Cloud');
     err.code = 'INTERPRETATION_MODEL_UNAVAILABLE';
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 

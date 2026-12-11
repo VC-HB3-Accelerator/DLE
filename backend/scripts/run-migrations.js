@@ -16,6 +16,7 @@ require('dotenv').config();
 const { getPool } = require('../db');
 const pool = getPool();
 const logger = require('../utils/logger');
+const MIGRATION_LOCK_ID = 7020241001;
 
 // Читаем ключ шифрования из файла
 async function getEncryptionKey() {
@@ -29,212 +30,198 @@ async function getEncryptionKey() {
   }
 }
 
-async function runMigrations() {
+function extractUpSql(fileContent) {
+  const upMarker = '-- UP Migration';
+  const downMarker = '-- DOWN Migration';
+  const markerIndex = fileContent.indexOf(upMarker);
+  const markerNewline = markerIndex === -1 ? -1 : fileContent.indexOf('\n', markerIndex);
+  const start = markerIndex === -1
+    ? 0
+    : (markerNewline === -1 ? fileContent.length : markerNewline + 1);
+  const downIndex = fileContent.indexOf(downMarker, start);
+  return fileContent
+    .substring(start, downIndex === -1 ? fileContent.length : downIndex)
+    .replace(/^\s*(BEGIN|COMMIT|ROLLBACK)\s*;\s*$/gim, '')
+    .trim();
+}
+
+function splitExtensionCommands(sql) {
+  const commands = [];
+  const remainingSql = sql.replace(
+    /CREATE\s+EXTENSION\s+IF\s+NOT\s+EXISTS\s+(?:"[^"]+"|\w+)\s*;?/gi,
+    (match) => {
+      commands.push(match.replace(/;?\s*$/, ''));
+      return '';
+    }
+  );
+  return { commands, sql: remainingSql.trim() };
+}
+
+function isNoTransactionMigration(fileContent) {
+  return /^\s*--\s*migrate:no-transaction\s*$/im.test(fileContent);
+}
+
+function encryptionKeyFunctionSql(encryptionKey) {
+  const escapedKey = String(encryptionKey).replace(/'/g, "''");
+  return `
+    CREATE OR REPLACE FUNCTION get_encryption_key()
+    RETURNS TEXT AS $$
+    BEGIN
+      RETURN '${escapedKey}';
+    END;
+    $$ LANGUAGE plpgsql;
+  `;
+}
+
+async function runPostMigrationSeeds() {
+  const { seedLegalTemplates } = require('./seed/legalTemplatesSeed');
+  const legal = await seedLegalTemplates();
+  console.log(
+    `[run-migrations] legal seed OK: templates +${legal.templatesInserted}/~${legal.templatesUpdated}/skip${legal.templatesSkipped || 0}, ` +
+      `published +${legal.publishedInserted}/~${legal.publishedUpdated}/skip${legal.publishedSkipped || 0}`
+  );
+
+  const mirror = require('../services/aiAssistantRulesMirrorService');
+  const mirrored = await mirror.mirrorAllExistingRules();
+  console.log(`[run-migrations] assistant rules table OK: id=${mirrored.tableId} rows=${mirrored.count}`);
+
+  const catalogFilters = require('../services/catalogFiltersService');
+  const catalog = await catalogFilters.seedCatalogTerms();
+  console.log(
+    `[run-migrations] catalog seed: skipped=${Boolean(catalog.skipped)} ` +
+      `reason=${catalog.reason || 'ok'} counts=${JSON.stringify(catalog.counts || {})}`
+  );
+}
+
+async function runMigrations({
+  poolInstance = pool,
+  fsApi = fs,
+  migrationsDir = path.join(__dirname, '../db/migrations'),
+  encryptionKey,
+  postMigration = runPostMigrationSeeds,
+} = {}) {
+  console.log('Запуск миграций...');
+  const key = encryptionKey || await getEncryptionKey();
+  const client = await poolInstance.connect();
+  let lockHeld = false;
+
   try {
-    console.log('Запуск миграций...');
+    await client.query('SELECT pg_advisory_lock($1)', [MIGRATION_LOCK_ID]);
+    lockHeld = true;
 
-    // Читаем ключ шифрования
-    const encryptionKey = await getEncryptionKey();
-    console.log('Ключ шифрования загружен');
-
-    // Создаем таблицу для отслеживания миграций, если её нет
-    await pool.query(`
+    await client.query(`
       CREATE TABLE IF NOT EXISTS migrations (
         id SERIAL PRIMARY KEY,
         name VARCHAR(255) NOT NULL,
         executed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       )
     `);
+    await client.query(`
+      DELETE FROM migrations older
+      USING migrations newer
+      WHERE older.name = newer.name AND older.id > newer.id
+    `);
+    await client.query(
+      'CREATE UNIQUE INDEX IF NOT EXISTS migrations_name_uidx ON migrations (name)'
+    );
 
-    // Получаем список выполненных миграций
-    const { rows } = await pool.query('SELECT name FROM migrations');
+    const { rows } = await client.query('SELECT name FROM migrations');
     const executedMigrations = new Set(rows.map((row) => row.name));
-
-    // Читаем файлы миграций
-    const migrationsDir = path.join(__dirname, '../db/migrations');
-    const files = await fs.readdir(migrationsDir);
-
-    // Сортируем файлы по номеру
-    const migrationFiles = files
-      .filter((f) => f.endsWith('.sql'))
+    const migrationFiles = (await fsApi.readdir(migrationsDir))
+      .filter((file) => file.endsWith('.sql'))
       .sort((a, b) => {
-        const numA = parseInt(a.split('_')[0]);
-        const numB = parseInt(b.split('_')[0]);
-        return numA - numB;
+        const numberDiff = parseInt(a.split('_')[0], 10) - parseInt(b.split('_')[0], 10);
+        return numberDiff || a.localeCompare(b);
       });
 
-    // Выполняем миграции
     for (const file of migrationFiles) {
-      if (!executedMigrations.has(file)) {
-        const filePath = path.join(migrationsDir, file);
-        const fileContent = await fs.readFile(filePath, 'utf-8');
+      if (executedMigrations.has(file)) continue;
+      const fileContent = await fsApi.readFile(path.join(migrationsDir, file), 'utf8');
+      const upSql = extractUpSql(fileContent);
+      if (!upSql) {
+        logger.warn(`Migration file ${file} has no executable UP SQL content. Skipping.`);
+        continue;
+      }
 
-        // Ищем начало UP секции (или начало файла)
-        const upMarker = '-- UP Migration';
-        const downMarker = '-- DOWN Migration';
-        let upSqlStartIndex = fileContent.indexOf(upMarker);
-        if (upSqlStartIndex !== -1) {
-          // Ищем перевод строки после маркера
-          let newlineIndex = fileContent.indexOf('\n', upSqlStartIndex);
-          if (newlineIndex === -1) { // Если маркер в последней строке
-             newlineIndex = fileContent.length;
-          }
-          upSqlStartIndex = newlineIndex + 1; // Начинаем со следующей строки
-        } else {
-          upSqlStartIndex = 0; // Если маркера нет, берем все с начала
-        }
+      logger.info(`Executing UP migration from ${file}...`);
+      const noTransaction = isNoTransactionMigration(fileContent);
+      const separated = splitExtensionCommands(upSql);
+      for (const extensionSql of separated.commands) {
+        await client.query(extensionSql);
+        logger.info(`Extension command executed: ${extensionSql}`);
+      }
 
-        // Ищем конец UP секции (начало DOWN секции)
-        let upSqlEndIndex = fileContent.indexOf(downMarker);
-        if (upSqlEndIndex === -1) {
-          upSqlEndIndex = fileContent.length; // Если маркера DOWN нет, берем все до конца
-        }
+      if (noTransaction) {
+        await client.query(encryptionKeyFunctionSql(key));
+        if (separated.sql) await client.query(separated.sql);
+        await client.query('INSERT INTO migrations (name) VALUES ($1)', [file]);
+        logger.info(`Non-transactional migration ${file} executed successfully`);
+        continue;
+      }
 
-        // Извлекаем только UP SQL
-        let sqlToExecute = fileContent.substring(upSqlStartIndex, upSqlEndIndex).trim();
-
-        if (!sqlToExecute) {
-          logger.warn(`Migration file ${file} has no executable UP SQL content. Skipping.`);
-          continue; // Пропускаем пустые миграции
-        }
-
-        logger.info(`Executing UP migration from ${file}...`);
-        
-        // Выделяем CREATE EXTENSION команды, которые должны выполняться вне транзакции
-        const extensionRegex = /CREATE\s+EXTENSION\s+IF\s+NOT\s+EXISTS\s+\w+;?/gi;
-        const extensionCommands = [];
-        sqlToExecute = sqlToExecute.replace(extensionRegex, (match) => {
-          extensionCommands.push(match.replace(/;?\s*$/, ''));
-          return ''; // Удаляем из основного SQL
-        });
-
-        // Выполняем CREATE EXTENSION команды вне транзакции
-        for (const extCmd of extensionCommands) {
-          try {
-            await pool.query(extCmd);
-            logger.info(`Extension command executed: ${extCmd}`);
-          } catch (error) {
-            // Игнорируем ошибку, если расширение уже установлено
-            if (!error.message.includes('already exists')) {
-              logger.warn(`Warning executing extension command: ${error.message}`);
-            }
-          }
-        }
-
-        // Очищаем оставшийся SQL от пустых строк
-        sqlToExecute = sqlToExecute.trim();
-
-        // Если после удаления CREATE EXTENSION остался только пустой SQL, пропускаем транзакцию
-        if (!sqlToExecute) {
-          await pool.query('INSERT INTO migrations (name) VALUES ($1)', [file]);
-          logger.info(`Migration ${file} executed successfully (extension only)`);
-          continue;
-        }
-
-        await pool.query('BEGIN');
-        try {
-          // Создаем функцию для получения ключа шифрования
-          await pool.query(`
-            CREATE OR REPLACE FUNCTION get_encryption_key()
-            RETURNS TEXT AS $$
-            BEGIN
-              RETURN '${encryptionKey}';
-            END;
-            $$ LANGUAGE plpgsql;
-          `);
-          
-          // Выполняем только извлеченный UP SQL
-          await pool.query(sqlToExecute);
-          await pool.query('INSERT INTO migrations (name) VALUES ($1)', [file]);
-          await pool.query('COMMIT');
-          logger.info(`Migration ${file} executed successfully`);
-        } catch (error) {
-          await pool.query('ROLLBACK');
-          logger.error(`Error executing migration ${file}:`, error); // Логируем ошибку перед пробросом
-          throw error;
-        }
+      await client.query('BEGIN');
+      try {
+        await client.query(encryptionKeyFunctionSql(key));
+        if (separated.sql) await client.query(separated.sql);
+        await client.query('INSERT INTO migrations (name) VALUES ($1)', [file]);
+        await client.query('COMMIT');
+        logger.info(`Migration ${file} executed successfully`);
+      } catch (error) {
+        try { await client.query('ROLLBACK'); } catch (_) { /* preserve original error */ }
+        logger.error(`Error executing migration ${file}:`, error);
+        throw error;
       }
     }
 
-    // Выполняем SQL-функции
     const functionsDir = path.join(migrationsDir, 'functions');
-    if (
-      await fs
-        .stat(functionsDir)
-        .then(() => true)
-        .catch(() => false)
-    ) {
-      const functionFiles = await fs.readdir(functionsDir);
-
+    const hasFunctions = await fsApi.stat(functionsDir).then(() => true).catch(() => false);
+    if (hasFunctions) {
+      const functionFiles = (await fsApi.readdir(functionsDir))
+        .filter((file) => file.endsWith('.sql'))
+        .sort();
       for (const file of functionFiles) {
-        if (file.endsWith('.sql')) {
-          const filePath = path.join(functionsDir, file);
-          const sql = await fs.readFile(filePath, 'utf-8');
-
-          try {
-            await pool.query(sql);
-            logger.info(`Function ${file} executed successfully`);
-          } catch (error) {
-            logger.error(`Error executing function ${file}:`, error);
-            throw error;
-          }
-        }
+        await client.query(await fsApi.readFile(path.join(functionsDir, file), 'utf8'));
+        logger.info(`Function ${file} executed successfully`);
       }
     }
 
+    await postMigration();
     console.log('Все миграции успешно применены');
-
-    // Юр. шаблоны + published «политика и согласия» (идемпотентно; установка ОС / update)
-    try {
-      const { seedLegalTemplates } = require('./seed/legalTemplatesSeed');
-      const stats = await seedLegalTemplates();
-      console.log(
-        `[run-migrations] legal seed OK: templates +${stats.templatesInserted}/~${stats.templatesUpdated}/skip${stats.templatesSkipped || 0}, ` +
-          `published +${stats.publishedInserted}/~${stats.publishedUpdated}/skip${stats.publishedSkipped || 0}`
-      );
-    } catch (seedErr) {
-      console.error('[run-migrations] legal seed failed:', seedErr);
-      throw seedErr;
+  } finally {
+    if (lockHeld) {
+      try { await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_LOCK_ID]); } catch (_) { /* connection close releases it */ }
     }
-
-    try {
-      const mirror = require('../services/aiAssistantRulesMirrorService');
-      const stats = await mirror.mirrorAllExistingRules();
-      console.log(`[run-migrations] assistant rules table OK: id=${stats.tableId} rows=${stats.count}`);
-    } catch (mirrorErr) {
-      console.error('[run-migrations] assistant rules table failed:', mirrorErr);
-      throw mirrorErr;
-    }
-
-    try {
-      const catalogFilters = require('../services/catalogFiltersService');
-      const stats = await catalogFilters.seedCatalogTerms();
-      console.log(
-        `[run-migrations] catalog seed: skipped=${Boolean(stats.skipped)} ` +
-          `reason=${stats.reason || 'ok'} counts=${JSON.stringify(stats.counts || {})}`
-      );
-    } catch (catalogErr) {
-      console.error('[run-migrations] catalog seed failed:', catalogErr);
-      throw catalogErr;
-    }
-  } catch (error) {
-    console.error('Ошибка при выполнении миграций:', error);
-    try {
-      await pool.end();
-    } catch (_) { /* already ended */ }
-    process.exit(1);
+    client.release();
   }
-
-  // Один раз закрываем общий pool из db.js (seed использует тот же getPool())
-  try {
-    await pool.end();
-  } catch (e) {
-    if (!/more than once/i.test(String(e?.message || e))) {
-      console.error('Ошибка закрытия pool:', e);
-      process.exit(1);
-    }
-  }
-  process.exit(0);
 }
 
-runMigrations();
+async function main() {
+  try {
+    await runMigrations();
+  } catch (error) {
+    console.error('Ошибка при выполнении миграций:', error);
+    process.exitCode = 1;
+  } finally {
+    try {
+      await pool.end();
+    } catch (error) {
+      if (!/more than once/i.test(String(error?.message || error))) {
+        console.error('Ошибка закрытия pool:', error);
+        process.exitCode = 1;
+      }
+    }
+  }
+}
+
+if (require.main === module) {
+  main();
+}
+
+module.exports = {
+  MIGRATION_LOCK_ID,
+  extractUpSql,
+  splitExtensionCommands,
+  isNoTransactionMigration,
+  encryptionKeyFunctionSql,
+  runMigrations,
+};

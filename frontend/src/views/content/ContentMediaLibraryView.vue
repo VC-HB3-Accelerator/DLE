@@ -21,13 +21,8 @@
         </div>
       </div>
 
-      <div
-        v-else
-        class="media-library-page__wrap"
-        :class="{ 'media-library-page__wrap--agent': tab === 'agent' }"
-      >
-        <div v-if="tab === 'library'" class="media-library-page__header">
-          <h1>{{ t('content.media.title') }}</h1>
+      <div v-else class="media-library-page__wrap">
+        <div class="media-library-page__header">
           <button
             type="button"
             class="media-library-page__upload"
@@ -38,50 +33,24 @@
           </button>
         </div>
 
-        <nav
-          class="media-library-page__tabs"
-          :class="{ 'media-library-page__tabs--agent': tab === 'agent' }"
-          :aria-label="t('content.media.title')"
+        <div v-if="progressText" class="media-library-page__progress-row">
+          <p class="media-library-page__progress">{{ progressText }}</p>
+          <button
+            type="button"
+            class="media-library-page__cancel"
+            @click="onCancelUpload"
+          >
+            {{ t('content.media.uploadCancel') }}
+          </button>
+        </div>
+        <input
+          ref="fileInput"
+          type="file"
+          class="media-library-page__file"
+          :accept="acceptAttr"
+          @change="onFilePicked"
         >
-          <button
-            type="button"
-            class="media-library-page__tab"
-            :class="{ 'is-active': tab === 'library' }"
-            @click="setTab('library')"
-          >
-            {{ t('content.media.tabLibrary') }}
-          </button>
-          <button
-            type="button"
-            class="media-library-page__tab"
-            :class="{ 'is-active': tab === 'agent' }"
-            @click="setTab('agent')"
-          >
-            {{ t('content.media.tabAgent') }}
-          </button>
-        </nav>
-
-        <template v-if="tab === 'library'">
-          <div v-if="progressText" class="media-library-page__progress-row">
-            <p class="media-library-page__progress">{{ progressText }}</p>
-            <button
-              type="button"
-              class="media-library-page__cancel"
-              @click="onCancelUpload"
-            >
-              {{ t('content.media.uploadCancel') }}
-            </button>
-          </div>
-          <input
-            ref="fileInput"
-            type="file"
-            class="media-library-page__file"
-            :accept="acceptAttr"
-            @change="onFilePicked"
-          >
-          <ContentMediaGrid ref="gridRef" mode="manage" />
-        </template>
-        <MediaAgentStudio v-else />
+        <ContentMediaGrid ref="gridRef" mode="manage" />
       </div>
     </div>
   </BaseLayout>
@@ -89,13 +58,11 @@
 
 <script setup>
 import { computed, ref } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import BaseLayout from '../../components/BaseLayout.vue';
 import PageCloseButton from '@/components/PageCloseButton.vue';
 import UiGlyph from '../../components/UiGlyph.vue';
 import ContentMediaGrid from '../../components/content/ContentMediaGrid.vue';
-import MediaAgentStudio from '../../components/content/MediaAgentStudio.vue';
 import {
   uploadContentMedia,
   abortContentMediaUpload,
@@ -113,8 +80,6 @@ defineProps({
 defineEmits(['auth-action-completed']);
 
 const { t } = useI18n();
-const route = useRoute();
-const router = useRouter();
 const { isEditor } = usePermissions();
 const fileInput = ref(null);
 const gridRef = ref(null);
@@ -124,14 +89,6 @@ const activeFile = ref(null);
 const abortController = ref(null);
 
 const acceptAttr = computed(() => 'image/*,video/*,audio/*');
-const tab = computed(() => (route.query.tab === 'agent' ? 'agent' : 'library'));
-
-function setTab(next) {
-  const query = { ...route.query };
-  if (next === 'agent') query.tab = 'agent';
-  else delete query.tab;
-  router.replace({ query });
-}
 
 function onUploadClick() {
   if (uploading.value) return;
@@ -156,6 +113,7 @@ async function onFilePicked(event) {
   abortController.value = controller;
   activeFile.value = file;
   uploading.value = true;
+  progressText.value = t('content.media.uploadProgress', { percent: 0 });
   try {
     await uploadContentMedia(file, {
       signal: controller.signal,
@@ -167,7 +125,7 @@ async function onFilePicked(event) {
             total: totalParts || 0,
           });
         } else {
-          progressText.value = t('content.media.uploadProgress', { percent });
+          progressText.value = t('content.media.uploadProgress', { percent: percent || 0 });
         }
       },
     });
@@ -207,57 +165,12 @@ async function onFilePicked(event) {
   margin: 0 auto;
 }
 
-.media-library-page__wrap--agent {
-  max-width: none;
-  padding: 0 12px 12px;
-}
-
-.media-library-page__tabs--agent {
-  margin: 8px 12px 8px;
-}
-
-.media-library-page__tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 16px;
-}
-
-.media-library-page__tab {
-  display: inline-flex;
-  align-items: center;
-  padding: 8px 16px;
-  border-radius: var(--block-radius, 8px);
-  border: 1px solid var(--color-border, #d1d5db);
-  background: var(--color-white, #fff);
-  color: var(--color-grey, #6b7280);
-  cursor: pointer;
-  font-size: 1rem;
-}
-
-.media-library-page__tab:hover {
-  border-color: var(--color-primary);
-  color: var(--color-primary);
-}
-
-.media-library-page__tab.is-active {
-  background: var(--color-primary);
-  border-color: var(--color-primary);
-  color: #fff;
-}
-
 .media-library-page__header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 12px;
   margin-bottom: 12px;
-}
-
-.media-library-page__header h1 {
-  margin: 0;
-  color: var(--color-primary);
-  font-size: 1.6rem;
 }
 
 .media-library-page__upload {
@@ -284,12 +197,16 @@ async function onFilePicked(event) {
   align-items: center;
   gap: 12px;
   margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #eef2f7;
 }
 
 .media-library-page__progress {
   margin: 0;
-  color: #495057;
-  font-size: 0.9rem;
+  color: var(--color-dark, #1f2a37);
+  font-size: 0.95rem;
+  font-weight: 600;
 }
 
 .media-library-page__cancel {

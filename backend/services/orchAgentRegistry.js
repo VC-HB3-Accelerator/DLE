@@ -28,9 +28,22 @@ function loadRegistry() {
   return cache;
 }
 
+let customAgents = [];
+
+/** Помощники редактора из БД (orchCustomAgents); системный реестр их не перекрывает. */
+function setCustomAgents(list) {
+  customAgents = Array.isArray(list) ? list.slice() : [];
+}
+
+function allAgents() {
+  const system = loadRegistry().agents || [];
+  const ids = new Set(system.map((agent) => agent.id));
+  return [...system, ...customAgents.filter((agent) => !ids.has(agent.id))];
+}
+
 function getAgent(id) {
   const agentId = String(id || '').trim();
-  return (loadRegistry().agents || []).find((agent) => agent.id === agentId) || null;
+  return allAgents().find((agent) => agent.id === agentId) || null;
 }
 
 function allowedTools(id) {
@@ -44,6 +57,8 @@ function resetCache() {
 
 module.exports = {
   loadRegistry,
+  allAgents,
+  setCustomAgents,
   getAgent,
   allowedTools,
   resetCache,

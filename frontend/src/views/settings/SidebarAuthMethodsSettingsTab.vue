@@ -17,7 +17,7 @@
       </label>
 
       <label class="sidebar-auth-tab__check">
-        <input v-model="methods.telegram" type="checkbox" :disabled="isSaving" />
+        <input v-model="methods.telegram" type="checkbox" :disabled="demoMode || isSaving || !canManageSettings" />
         <span>
           <strong>{{ t('settings.sidebar.auth.telegram') }}</strong>
           <small>{{ t('settings.sidebar.auth.telegramHint') }}</small>
@@ -25,7 +25,7 @@
       </label>
 
       <label class="sidebar-auth-tab__check">
-        <input v-model="methods.email" type="checkbox" :disabled="isSaving" />
+        <input v-model="methods.email" type="checkbox" :disabled="demoMode || isSaving || !canManageSettings" />
         <span>
           <strong>{{ t('settings.sidebar.auth.email') }}</strong>
           <small>{{ t('settings.sidebar.auth.emailHint') }}</small>
@@ -33,7 +33,7 @@
       </label>
 
       <label class="sidebar-auth-tab__check">
-        <input v-model="methods.password" type="checkbox" :disabled="isSaving" />
+        <input v-model="methods.password" type="checkbox" :disabled="demoMode || isSaving || !canManageSettings" />
         <span>
           <strong>{{ t('settings.sidebar.auth.password') }}</strong>
           <small>{{ t('settings.sidebar.auth.passwordHint') }}</small>
@@ -43,8 +43,8 @@
       <p v-if="saveError" class="alert alert-danger">{{ saveError }}</p>
       <p v-if="saveSuccess" class="alert alert-success">{{ saveSuccess }}</p>
 
-      <div class="form-actions">
-        <button type="submit" class="btn btn-primary" :disabled="isSaving">
+      <div v-if="canManageSettings || demoMode" class="form-actions">
+        <button type="submit" class="btn btn-primary" :disabled="demoMode || isSaving">
           {{ isSaving ? t('common.saving') : t('common.save') }}
         </button>
       </div>
@@ -56,8 +56,13 @@
 import { ref, onMounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { fetchSidebarNav, saveSidebarAuthMethods } from '@/services/sidebarNavService';
+import { usePermissions } from '@/composables/usePermissions';
 
 const { t } = useI18n();
+const props = defineProps({
+  demoMode: { type: Boolean, default: false },
+});
+const { canManageSettings } = usePermissions();
 
 const methods = ref({
   wallet: true,
@@ -85,6 +90,7 @@ async function loadSettings() {
 }
 
 async function handleSave() {
+  if (props.demoMode || !canManageSettings.value) return;
   isSaving.value = true;
   saveError.value = '';
   saveSuccess.value = '';
@@ -109,7 +115,9 @@ async function handleSave() {
   }
 }
 
-onMounted(loadSettings);
+onMounted(() => {
+  if (!props.demoMode) loadSettings();
+});
 </script>
 
 <style scoped>

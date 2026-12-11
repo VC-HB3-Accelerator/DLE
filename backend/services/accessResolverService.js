@@ -45,6 +45,12 @@ function normalizeRole(role) {
   return ROLES.USER;
 }
 
+/** Email/domain rules: только user|readonly (editor запрещён — TZ §2 / CHECK). */
+function normalizeEmailRuleRole(role) {
+  const r = normalizeRole(role);
+  return r === ROLES.EDITOR ? ROLES.READONLY : r;
+}
+
 async function ensureTables() {
   if (tablesReady) return;
   const { pool } = require('../db');
@@ -68,19 +74,6 @@ async function ensureTables() {
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_auth_email_domain_rules_kind_value
       ON auth_email_domain_rules (kind, value)
-  `);
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS auth_email_registration_policy (
-      id INTEGER PRIMARY KEY CHECK (id = 1),
-      require_listed_domain BOOLEAN NOT NULL DEFAULT TRUE,
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL
-    )
-  `);
-  await pool.query(`
-    INSERT INTO auth_email_registration_policy (id, require_listed_domain)
-    VALUES (1, TRUE)
-    ON CONFLICT (id) DO NOTHING
   `);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS contact_provenance (
@@ -111,17 +104,6 @@ async function ensureTables() {
   }
 }
 
-async function lookupDomainRule(domain) {
-  if (!domain) return ROLES.USER;
-  const { rows } = await db.getQuery()(
-    `SELECT role FROM auth_email_domain_rules
-     WHERE kind = 'domain' AND value = $1
-     LIMIT 1`,
-    [domain.toLowerCase()]
-  );
-  return normalizeRole(rows[0]?.role || ROLES.USER);
-}
-
 async function lookupEmailRules(primaryEmail) {
   if (!primaryEmail) {
     return {
@@ -141,21 +123,14 @@ async function lookupEmailRules(primaryEmail) {
   );
   if (emailRows[0]) {
     return {
-      emailRole: normalizeRole(emailRows[0].role),
+      emailRole: normalizeEmailRuleRole(emailRows[0].role),
       domainAdmin: Boolean(emailRows[0].domain_admin),
       domain,
     };
   }
 
-  if (domain) {
-    return {
-      emailRole: await lookupDomainRule(domain),
-      domainAdmin: false,
-      domain,
-    };
-  }
-
-  return { emailRole: ROLES.USER, domainAdmin: false, domain: null };
+  // TZ_EMAIL_INN_LOGIN_APPROVAL вариант A: kind=domain больше не влияет на роль
+  return { emailRole: ROLES.USER, domainAdmin: false, domain };
 }
 
 async function resolveTokenRole(userId, { fresh = false } = {}) {
@@ -195,34 +170,41 @@ async function resolveAccess(userId, options = {}) {
       domain: null,
       isDomainAdmin: false,
       permissions: {},
+      walletAccessLevel: null,
     };
   }
 
-  const { tokenRole, hasWallet } = await resolveTokenRole(userId, { fresh });
+  const { tokenRole, hasWallet, accessLevel } = await resolveTokenRole(userId, { fresh });
   const primaryEmail = await identityService.getPrimaryIdentityValue(userId, 'email');
   const emailRules = await lookupEmailRules(primaryEmail);
   const domain = emailRules.domain;
 
-  let effectiveEmailRole = emailRules.emailRole;
+  let effectiveEmailRole = normalizeEmailRuleRole(emailRules.emailRole);
   if (emailRules.domainAdmin) {
     if (hasWallet && rankRole(tokenRole) >= rankRole(ROLES.READONLY)) {
       effectiveEmailRole = ROLES.READONLY;
     } else {
-      effectiveEmailRole = await lookupDomainRule(domain);
+      // domain kind отключён (вариант A) — без wallet не поднимаем роль с domain-правила
+      effectiveEmailRole = ROLES.USER;
     }
   }
 
-  const role = maxRole(tokenRole, effectiveEmailRole);
+  // Editor платформы — ТОЛЬКО баланс linked wallet (tokenRole).
+  // Вход по email → editor, только если email связан с кошельком и на нём editor-токены.
+  const cappedEmailRole = effectiveEmailRole === ROLES.EDITOR ? ROLES.READONLY : effectiveEmailRole;
+  const role = tokenRole === ROLES.EDITOR
+    ? ROLES.EDITOR
+    : maxRole(tokenRole, cappedEmailRole);
 
   const isDomainAdmin = Boolean(
     emailRules.domainAdmin
     && hasWallet
     && rankRole(tokenRole) >= rankRole(ROLES.READONLY)
-    && role !== ROLES.EDITOR
+    && tokenRole !== ROLES.EDITOR
   );
 
   let dataScope = 'own';
-  if (role === ROLES.EDITOR || tokenRole === ROLES.EDITOR) {
+  if (tokenRole === ROLES.EDITOR) {
     dataScope = 'global';
   } else if (isDomainAdmin && domain && (await hasDomainViewPermission(role))) {
     dataScope = 'domain';
@@ -243,6 +225,7 @@ async function resolveAccess(userId, options = {}) {
     domain,
     isDomainAdmin,
     permissions,
+    walletAccessLevel: accessLevel || null,
   };
 }
 
@@ -256,10 +239,13 @@ async function recompute(userId) {
   const access = await resolveAccess(userId, { fresh: true });
   try {
     const { rows } = await db.getQuery()(
-      `UPDATE users SET role = $1 WHERE id = $2 RETURNING id, role`,
+      `WITH upd AS (
+         UPDATE users SET role = $1 WHERE id = $2 AND role IS DISTINCT FROM $1 RETURNING id
+       )
+       SELECT EXISTS (SELECT 1 FROM users WHERE id = $2) AS found`,
       [access.role, userId]
     );
-    if (!rows[0]) {
+    if (!rows[0]?.found) {
       logger.warn(`[accessResolver] recompute: user ${userId} not found`);
     }
   } catch (error) {
@@ -288,6 +274,27 @@ async function recomputeAllWithWallets() {
       if (before.rows[0]?.role !== access.role) updated += 1;
     } catch (error) {
       logger.error(`[accessResolver] recompute wallet user ${row.id}:`, error.message);
+    }
+  }
+  return { total: rows.length, updated };
+}
+
+/** Только вошедшие пользователи с живой сессией; остальным роль пересчитывается при входе. */
+async function recomputeActiveSessionUsers() {
+  const { rows } = await db.getQuery()(
+    `SELECT DISTINCT (sess::jsonb ->> 'userId')::int AS id
+     FROM session
+     WHERE expire > NOW() AND (sess::jsonb ->> 'userId') ~ '^[0-9]+$'`
+  );
+  let updated = 0;
+  for (const row of rows) {
+    try {
+      const before = await db.getQuery()('SELECT role FROM users WHERE id = $1', [row.id]);
+      if (!before.rows[0]) continue;
+      const access = await recompute(row.id);
+      if (before.rows[0].role !== access.role) updated += 1;
+    } catch (error) {
+      logger.error(`[accessResolver] recompute session user ${row.id}:`, error.message);
     }
   }
   return { total: rows.length, updated };
@@ -328,12 +335,132 @@ async function contactPrimaryEmailOnDomain(contactUserId, domain) {
 }
 
 /**
+ * Собеседник по личной беседе (users u), пока зритель не удалил беседу «у себя».
+ * Только просмотр: не даёт прав на правку, магазин и конференции.
+ */
+function privateChatPeerSql(viewerParam, contactExpr = 'u.id') {
+  return `EXISTS (
+    SELECT 1
+    FROM conversation_participants me_cp
+    INNER JOIN conversations pc
+      ON pc.id = me_cp.conversation_id AND pc.conversation_type = 'private'
+    INNER JOIN conversation_participants peer_cp
+      ON peer_cp.conversation_id = me_cp.conversation_id AND peer_cp.user_id = ${contactExpr}
+    WHERE me_cp.user_id = $${viewerParam}
+      AND peer_cp.user_id <> me_cp.user_id
+      AND EXISTS (
+        SELECT 1 FROM messages pm
+        WHERE pm.conversation_id = pc.id
+          AND pm.message_type = 'admin_chat'
+          AND pm.created_at > COALESCE(me_cp.cleared_at, '-infinity'::timestamp)
+      )
+  )`;
+}
+
+async function isPrivateChatPeer(viewerUserId, contactUserId) {
+  const viewer = Number(viewerUserId);
+  const contact = Number(contactUserId);
+  if (!Number.isInteger(viewer) || !Number.isInteger(contact) || viewer <= 0 || contact <= 0 || viewer === contact) {
+    return false;
+  }
+  const { rows } = await db.getQuery()(
+    `SELECT ${privateChatPeerSql(1, '$2')} AS ok`,
+    [viewer, contact]
+  );
+  return Boolean(rows[0]?.ok);
+}
+
+/**
+ * Собеседник по public_chat (карточка контакта / консультация по объявлению).
+ * Только просмотр своей public-пары, без CRM-правки.
+ */
+function publicChatPeerSql(viewerParam, contactExpr = 'u.id') {
+  return `EXISTS (
+    SELECT 1
+    FROM conversation_participants me_cp
+    INNER JOIN conversations pc
+      ON pc.id = me_cp.conversation_id AND pc.conversation_type = 'public_chat'
+    INNER JOIN conversation_participants peer_cp
+      ON peer_cp.conversation_id = me_cp.conversation_id AND peer_cp.user_id = ${contactExpr}
+    WHERE me_cp.user_id = $${viewerParam}
+      AND peer_cp.user_id <> me_cp.user_id
+      AND EXISTS (
+        SELECT 1 FROM messages pm
+        WHERE pm.conversation_id = pc.id
+          AND pm.message_type = 'public'
+          AND pm.created_at > COALESCE(me_cp.cleared_at, '-infinity'::timestamp)
+      )
+  )`;
+}
+
+async function isPublicChatPeer(viewerUserId, contactUserId) {
+  const viewer = Number(viewerUserId);
+  const contact = Number(contactUserId);
+  if (!Number.isInteger(viewer) || !Number.isInteger(contact) || viewer <= 0 || contact <= 0 || viewer === contact) {
+    return false;
+  }
+  const { rows } = await db.getQuery()(
+    `SELECT ${publicChatPeerSql(1, '$2')} AS ok`,
+    [viewer, contact]
+  );
+  return Boolean(rows[0]?.ok);
+}
+
+/**
+ * Входящее обращение в любую сторону (contact_inbound_links): автор карточки ↔ написавший.
+ * Обе стороны видят друг друга только по ID (TZ_CONTACTS_ACCESS_AND_MESSAGING §3.2–3.3).
+ */
+function inboundPeerSql(viewerParam, contactExpr = 'u.id') {
+  return `EXISTS (
+    SELECT 1 FROM contact_inbound_links cil
+    WHERE (cil.owner_user_id = $${viewerParam} AND cil.sender_user_id = ${contactExpr})
+       OR (cil.sender_user_id = $${viewerParam} AND cil.owner_user_id = ${contactExpr})
+  )`;
+}
+
+async function isInboundPeer(viewerUserId, contactUserId) {
+  const viewer = Number(viewerUserId);
+  const contact = Number(contactUserId);
+  if (!Number.isInteger(viewer) || !Number.isInteger(contact) || viewer <= 0 || contact <= 0 || viewer === contact) {
+    return false;
+  }
+  const { rows } = await db.getQuery()(
+    `SELECT ${inboundPeerSql(1, '$2')} AS ok`,
+    [viewer, contact]
+  );
+  return Boolean(rows[0]?.ok);
+}
+
+const REPLY_ONLY_MESSAGE = 'Написать можно только в ответ на обращение';
+
+/**
+ * Не редактор пишет не редактору только в беседу, начатую обращением по карточке.
+ * Роли отправителя/получателя проверяет canSendMessage; здесь — только наличие беседы.
+ */
+async function canReplyTo(senderUserId, recipientUserId) {
+  return isInboundPeer(senderUserId, recipientUserId);
+}
+
+/** Личная (private) или публичная (public_chat) пара либо входящее обращение — доступ к ленте сообщений. */
+async function isCardChatPeer(viewerUserId, contactUserId) {
+  if (await isPrivateChatPeer(viewerUserId, contactUserId)) return true;
+  if (await isInboundPeer(viewerUserId, contactUserId)) return true;
+  if (await isPublicChatPeer(viewerUserId, contactUserId)) return true;
+  // Редактор — в списке контактов у всех (поддержка), беседа доступна без прошлой переписки
+  const { rows } = await db.getQuery()(
+    `SELECT 1 FROM users WHERE id = $1 AND role = 'editor'`,
+    [Number(contactUserId) || 0]
+  );
+  return rows.length > 0;
+}
+
+/**
  * SQL-фильтр списка CRM (users u).
- * own: я + imported_by + platform editor.
+ * own: я + imported_by (+ собеседники личных бесед при includeChatPeers).
  * domain: все с primary email @domain + provenance.owner_domain + platform editor (+ я).
  * @returns {number} next param index
  */
-function appendContactsScopeWhere(access, viewerUserId, where, params, idx) {
+function appendContactsScopeWhere(access, viewerUserId, where, params, idx, { includeChatPeers = false } = {}) {
   if (!access || access.dataScope === 'global') {
     return idx;
   }
@@ -346,7 +473,6 @@ function appendContactsScopeWhere(access, viewerUserId, where, params, idx) {
     const viewerParam = idx + 3;
     where.push(`(
       u.id = $${viewerParam}
-      OR u.role = 'editor'
       OR EXISTS (
         SELECT 1 FROM user_identities ui
         WHERE ui.user_id = u.id
@@ -369,13 +495,28 @@ function appendContactsScopeWhere(access, viewerUserId, where, params, idx) {
     );
     return idx + 4;
   }
-  where.push(`(
-    u.id = $${idx}
-    OR u.role = 'editor'
-    OR EXISTS (
-      SELECT 1 FROM contact_provenance cp
-      WHERE cp.contact_user_id = u.id AND cp.imported_by = $${idx}
-    )
+  // Набор id собирается один раз по индексам: OR из коррелированных EXISTS заставлял
+  // перебирать всю таблицу users (~145k) с подзапросами на каждую строку (~20 с).
+  const v = `$${idx}::int`;
+  where.push(`u.id IN (
+    SELECT ${v}
+    UNION SELECT cp.contact_user_id FROM contact_provenance cp WHERE cp.imported_by = ${v}${includeChatPeers ? `
+    UNION SELECT peer_cp.user_id
+      FROM conversation_participants me_cp
+      INNER JOIN conversations pc
+        ON pc.id = me_cp.conversation_id AND pc.conversation_type = 'private'
+      INNER JOIN conversation_participants peer_cp
+        ON peer_cp.conversation_id = me_cp.conversation_id AND peer_cp.user_id <> me_cp.user_id
+     WHERE me_cp.user_id = ${v}
+       AND EXISTS (
+         SELECT 1 FROM messages pm
+          WHERE pm.conversation_id = pc.id
+            AND pm.message_type = 'admin_chat'
+            AND pm.created_at > COALESCE(me_cp.cleared_at, '-infinity'::timestamp)
+       )
+    UNION SELECT cil.sender_user_id FROM contact_inbound_links cil WHERE cil.owner_user_id = ${v}
+    UNION SELECT cil.owner_user_id FROM contact_inbound_links cil WHERE cil.sender_user_id = ${v}
+    UNION SELECT e.id FROM users e WHERE e.role = 'editor'` : ''}
   )`);
   params.push(viewerUserId);
   return idx + 1;
@@ -385,14 +526,6 @@ async function canViewContact(access, contactUserId, viewerUserId) {
   if (!access) return false;
   if (access.dataScope === 'global') return true;
   if (Number(contactUserId) === Number(viewerUserId)) return true;
-
-  const { rows: roleRows } = await db.getQuery()(
-    `SELECT role FROM users WHERE id = $1 LIMIT 1`,
-    [contactUserId]
-  );
-  if (roleRows[0]?.role === ROLES.EDITOR || roleRows[0]?.role === 'editor') {
-    return true;
-  }
 
   if (access.dataScope === 'domain' && access.domain) {
     if (await contactPrimaryEmailOnDomain(contactUserId, access.domain)) {
@@ -425,36 +558,8 @@ function hasActionPermission(access, permission) {
   return Boolean(access?.permissions?.[permission]);
 }
 
+/** Импорт, ручное добавление и рассылки — только редактор (TZ_CONTACTS_ACCESS_AND_MESSAGING §2). */
 function canImportContacts(access) {
-  if (!access) return false;
-  if (access.dataScope === 'global' && hasActionPermission(access, PERMISSIONS.EDIT_CONTACTS)) {
-    return true;
-  }
-  if (hasActionPermission(access, PERMISSIONS.IMPORT_OWN_CONTACTS)) {
-    return access.dataScope === 'own' || access.dataScope === 'domain' || access.dataScope === 'global';
-  }
-  if (access.dataScope === 'domain' && hasActionPermission(access, PERMISSIONS.EDIT_DOMAIN_CONTACTS)) {
-    return true;
-  }
-  return false;
-}
-
-function canEditContacts(access) {
-  if (!access) return false;
-  if (access.dataScope === 'global' && hasActionPermission(access, PERMISSIONS.EDIT_CONTACTS)) {
-    return true;
-  }
-  if (access.dataScope === 'own' && hasActionPermission(access, PERMISSIONS.MANAGE_OWN_CONTACTS)) {
-    return true;
-  }
-  if (access.dataScope === 'domain' && hasActionPermission(access, PERMISSIONS.EDIT_DOMAIN_CONTACTS)) {
-    return true;
-  }
-  return false;
-}
-
-/** Platform editor: shared CRM fields (tags/files/block/identities). Boss@ ≠ editor. */
-function isPlatformEditor(access) {
   return Boolean(
     access
     && access.dataScope === 'global'
@@ -462,15 +567,34 @@ function isPlatformEditor(access) {
   );
 }
 
-function canBroadcast(access) {
+function canEditContacts(access) {
+  return canImportContacts(access);
+}
+
+/** Звонки и конференции: редактор или право на личные звонки (не завязано на правку контактов). */
+function canUseCalls(access) {
   if (!access) return false;
-  if (access.dataScope === 'global' && hasActionPermission(access, PERMISSIONS.BROADCAST)) {
-    return true;
-  }
-  if (hasActionPermission(access, PERMISSIONS.BROADCAST_OWN_CONTACTS)) {
-    return access.dataScope === 'own' || access.dataScope === 'domain';
-  }
-  return false;
+  return canEditContacts(access)
+    || hasActionPermission(access, PERMISSIONS.PERSONAL_CALLS)
+    || hasActionPermission(access, PERMISSIONS.SCHEDULE_CALLS);
+}
+
+/** Platform editor: только tokenRole=editor (linked wallet). Boss@ ≠ editor. */
+function isPlatformEditor(access) {
+  return Boolean(
+    access
+    && access.tokenRole === ROLES.EDITOR
+    && access.dataScope === 'global'
+    && hasActionPermission(access, PERMISSIONS.EDIT_CONTACTS)
+  );
+}
+
+function canBroadcast(access) {
+  return Boolean(
+    access
+    && access.dataScope === 'global'
+    && hasActionPermission(access, PERMISSIONS.BROADCAST)
+  );
 }
 
 async function filterContactIdsToScope(access, contactIds, viewerUserId) {
@@ -480,6 +604,33 @@ async function filterContactIdsToScope(access, contactIds, viewerUserId) {
   const out = [];
   for (const id of contactIds) {
     if (await canViewContact(access, id, viewerUserId)) {
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+/**
+ * Участники для «Звонок» из списка контактов.
+ * Как CRM-список (includeChatPeers): provenance + собеседники личных чатов.
+ * canViewContact намеренно без chat-peers (конференции/правка) — для записи на звонок peers нужны.
+ */
+async function filterSchedulePeerIds(access, contactIds, viewerUserId) {
+  const raw = [...new Set(
+    (contactIds || [])
+      .map((id) => Number(id))
+      .filter((id) => Number.isInteger(id) && id > 0)
+  )];
+  if (!raw.length) return [];
+  if (!access || access.dataScope === 'global') return raw;
+
+  const out = [];
+  for (const id of raw) {
+    if (await canViewContact(access, id, viewerUserId)) {
+      out.push(id);
+      continue;
+    }
+    if (await isPrivateChatPeer(viewerUserId, id) || await isInboundPeer(viewerUserId, id)) {
       out.push(id);
     }
   }
@@ -505,6 +656,7 @@ async function assertCanAccessProfileOwnedData(viewerUserId, profileIdRaw, optio
   if (!viewerUserId) {
     return { ok: false, status: 401, error: 'Unauthorized', profileId, access: null };
   }
+  // options.fresh — мутации CRM/таблиц/медиа (не читать кэш баланса)
   const access = await resolveAccess(viewerUserId, { fresh: options.fresh === true });
   if (!access || access.dataScope === 'none') {
     return { ok: false, status: 403, error: 'Forbidden', profileId, access };
@@ -538,6 +690,20 @@ function canViewImportJob(access, job, viewerUserId) {
   return false;
 }
 
+/** Кампания рассылки: global — любая, own/domain — только своя (sender_id). */
+function canManageBroadcastCampaign(access, campaign, viewerUserId) {
+  if (!access || !campaign) return false;
+  if (access.dataScope === 'global') return true;
+  return Number(campaign.sender_id) === Number(viewerUserId);
+}
+
+/** Задача парсера сайтов: platform editor — любая (вкл. по расписанию), иначе только своя. */
+function canViewParserJob(access, job, viewerUserId) {
+  if (!access || !job) return false;
+  if (isPlatformEditor(access)) return true;
+  return job.requested_by != null && Number(job.requested_by) === Number(viewerUserId);
+}
+
 function initialize() {
   ensureTables().catch((error) => {
     logger.warn('[accessResolver] initialize failed:', error.message);
@@ -551,15 +717,26 @@ module.exports = {
   recompute,
   recomputeAllWithWallets,
   recomputeAllWithEmailIdentities,
+  recomputeActiveSessionUsers,
   appendContactsScopeWhere,
+  isPrivateChatPeer,
+  isPublicChatPeer,
+  isCardChatPeer,
+  isInboundPeer,
+  canReplyTo,
+  REPLY_ONLY_MESSAGE,
   canViewContact,
   canEditContact,
   canEditContacts,
+  canUseCalls,
   isPlatformEditor,
   canImportContacts,
   canBroadcast,
   filterContactIdsToScope,
+  filterSchedulePeerIds,
   canViewImportJob,
+  canManageBroadcastCampaign,
+  canViewParserJob,
   parseProfileOwnerId,
   assertCanAccessProfileOwnedData,
   hasActionPermission,

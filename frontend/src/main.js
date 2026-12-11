@@ -17,10 +17,17 @@ import { createApp } from 'vue';
 import App from './App.vue';
 import router from './router';
 import axios from 'axios';
-import ElementPlus from 'element-plus';
 import 'element-plus/dist/index.css';
 import './assets/styles/element-plus-bridge.css';
-import { i18n, elementPlusLocales, setAppLocale } from './locales';
+import { i18n, setAppLocale } from './locales';
+import { startWebVitals } from './utils/webVitals';
+import { startTrafficAnalytics } from './services/trafficAnalyticsService';
+/* Ранний импорт: один store тостов в app.js, не в async-чанке EmailConnect */
+import { useNotifications } from './composables/useNotifications';
+useNotifications();
+
+/** Страховка: запросы прав в guard сами обрываются через 5 с (useScreenAccess / useActionAccess) */
+const ROUTE_WAIT_MS = 8000;
 
 // Настройка axios
 axios.defaults.baseURL = '/api';
@@ -30,11 +37,11 @@ axios.defaults.withCredentials = true;
 const app = createApp(App);
 
 const initialLocale = i18n.global.locale.value;
-setAppLocale(initialLocale);
+// Для не-ru языков переводы подгружаются отдельным чанком — монтируем после них.
+const localeReady = setAppLocale(initialLocale);
 
 app.use(i18n);
 app.use(router);
-app.use(ElementPlus, { locale: elementPlusLocales[initialLocale] || elementPlusLocales.en });
 
 // Не используем заглушки, так как сервер работает
 // if (import.meta.env.DEV) {
@@ -71,5 +78,15 @@ window.addEventListener('unhandledrejection', (event) => {
   }
 });
 
-app.mount('#app');
+// Монтируем, когда маршрут готов (права проверены, код страницы загружен): иначе страница мигает до проверки прав
+const routeReady = Promise.race([
+  router.isReady(),
+  new Promise((resolve) => { setTimeout(resolve, ROUTE_WAIT_MS); }),
+]);
+
+Promise.allSettled([localeReady, routeReady]).then(() => {
+  app.mount('#app');
+  startWebVitals();
+  startTrafficAnalytics(router);
+});
 // console.log('main.js: Application with router mounted');

@@ -23,6 +23,26 @@
       <!-- Основной контент с тенью -->
       <div class="content-block">
         <form class="content-form" @submit.prevent="handleSubmit">
+          <div v-if="isListingSimple && !isInfoPage" ref="listingCatalogSectionEl" class="form-section">
+            <h2>{{ t('content.editor.catalogFilters') }}</h2>
+            <p v-if="catalogShowErrors && catalogMissing.length" class="listing-catalog-error">
+              {{ t('content.editor.catalogRequired', { fields: catalogMissing.join(', ') }) }}
+            </p>
+            <CatalogEntityAttrsEditor
+              v-model:brand-custom="listingBrandCustom"
+              :section-id="catalogSectionId"
+              :attrs="catalogAttrs"
+              :disabled="isSubmitting"
+              :hidden-section-slugs="hiddenSectionSlugs"
+              :hidden-attr-keys="listingCreateHiddenAttrKeys"
+              required
+              :show-errors="catalogShowErrors"
+              @update:section-id="onListingSectionChange"
+              @update:attrs="onListingAttrsChange"
+              @missing="catalogMissing = $event"
+            />
+          </div>
+
           <!-- Параметры документа (не блог) / чипы каталога (блог) -->
           <div v-if="!isListingSimple" class="form-section">
             <h2>{{ t('content.editor.documentParams') }}</h2>
@@ -98,6 +118,7 @@
               <CatalogEntityAttrsEditor
                 v-model:section-id="catalogSectionId"
                 v-model:attrs="catalogAttrs"
+                :hidden-section-slugs="hiddenSectionSlugs"
               />
             </div>
             <p class="form-hint">
@@ -106,7 +127,11 @@
           </div>
 
           <!-- 1. Галерея (пост блога) -->
-          <div v-if="isListingSimple" class="form-section">
+          <div v-if="isInfoPage" class="form-section">
+            <h2>{{ t('blog.about.editor.sectionTitle') }}</h2>
+            <InfoSlidesEditor v-model="infoSlides" :disabled="isSubmitting" />
+          </div>
+          <div v-else-if="isListingSimple" class="form-section">
             <h2>{{ t('content.listingGallery.sectionTitle') }}</h2>
             <div class="form-group">
               <ListingMediaGallery
@@ -124,15 +149,28 @@
             <h2>{{ t('content.editor.mainInfo') }}</h2>
             <div class="form-group">
               <label for="title">{{ isListingSimple ? t('content.editor.pageTitlePlain') : t('content.editor.pageTitle') }}</label>
+              <input
+                v-if="isListingSimple && !isInfoPage"
+                v-model="listingTitleBase"
+                id="title"
+                type="text"
+                :placeholder="t('content.listingGallery.titlePlaceholder')"
+                class="form-input"
+                @input="onListingTitleBaseInput"
+              />
               <input 
+                v-else
                 v-model="form.title" 
                 id="title" 
                 type="text" 
-                :required="!isListingSimple"
+                :required="!isListingSimple || isInfoPage"
                 :placeholder="isListingSimple ? t('content.listingGallery.titlePlaceholder') : t('content.editor.pageTitlePlaceholder')"
                 class="form-input"
                 @input="onMainTitleInput"
               />
+              <p v-if="isListingSimple && !isInfoPage && form.title.trim()" class="form-hint">
+                {{ t('content.listingGallery.fullTitleHint', { title: form.title }) }}
+              </p>
             </div>
             <div class="form-group">
               <label for="summary">{{ isListingSimple ? t('content.editor.summaryPlain') : t('content.editor.summary') }}</label>
@@ -144,6 +182,43 @@
                 :placeholder="isListingSimple ? t('content.listingGallery.summaryPlaceholder') : t('content.editor.summaryPlaceholder')"
                 class="form-textarea"
                 @input="onMainSummaryInput"
+              />
+            </div>
+            <div v-if="isInfoPage" class="form-group">
+              <label for="info-order-index">{{ t('blog.about.editor.orderLabel') }}</label>
+              <input
+                id="info-order-index"
+                v-model.number="infoOrderIndex"
+                type="number"
+                min="0"
+                step="1"
+                class="form-input"
+                :disabled="isSubmitting"
+              />
+              <p class="form-hint">{{ t('blog.about.editor.orderHint') }}</p>
+            </div>
+            <div v-if="isInfoPage" class="form-group">
+              <label class="checkbox-label">
+                <input
+                  v-model="listingCarouselTail"
+                  type="checkbox"
+                  class="form-checkbox"
+                  :disabled="isSubmitting"
+                />
+                <span>{{ t('blog.about.editor.listingTail') }}</span>
+              </label>
+              <p class="form-hint">{{ t('blog.about.editor.listingTailHint') }}</p>
+            </div>
+            <div v-if="isListingSimple && !isInfoPage" class="form-group">
+              <label for="listing-price">{{ t('content.listingGallery.priceLabel') }}</label>
+              <input
+                id="listing-price"
+                v-model="listingPrice"
+                type="text"
+                class="form-input"
+                maxlength="120"
+                :placeholder="t('content.listingGallery.pricePlaceholder')"
+                :disabled="isSubmitting"
               />
             </div>
             <div v-if="!isListingSimple" class="form-group">
@@ -171,8 +246,8 @@
             </div>
           </div>
 
-          <!-- 3. Редактор -->
-          <div class="form-section">
+          <!-- 3. Редактор (у карточки «О компании» текст страницы собирает сервер из слайдов) -->
+          <div v-if="!isInfoPage" class="form-section">
             <h2>{{ t('content.editor.contentSection') }}</h2>
             <div v-if="isListingSimple || form.format === 'html'" class="form-group">
               <label for="content">{{ isListingSimple ? t('content.editor.mainContentPlain') : t('content.editor.mainContent') }}</label>
@@ -189,37 +264,6 @@
               <label for="file">{{ t('content.editor.file') }}</label>
               <input id="file" type="file" accept="application/pdf,image/png,image/jpeg" @change="onFileChange" class="form-input" />
               <p class="form-hint" v-if="fileName">{{ t('content.editor.fileSelected', { name: fileName }) }}</p>
-            </div>
-          </div>
-
-          <div
-            v-if="isListingSimple && (catalogSectionLabel || catalogSectionId || listingChips.length)"
-            class="form-section"
-          >
-            <div class="listing-chips" role="list">
-              <button
-                v-if="catalogSectionLabel || catalogSectionId"
-                type="button"
-                class="listing-chips__chip"
-                role="listitem"
-                :title="t('catalogFilters.removeChip', { label: catalogSectionLabel || catalogSectionId })"
-                @click="clearListingFrom('section')"
-              >
-                <span class="listing-chips__text">{{ catalogSectionLabel || catalogSectionId }}</span>
-                <span class="listing-chips__x" aria-hidden="true">×</span>
-              </button>
-              <button
-                v-for="chip in listingChips"
-                :key="chip.key"
-                type="button"
-                class="listing-chips__chip"
-                role="listitem"
-                :title="t('catalogFilters.removeChip', { label: chip.label })"
-                @click="clearListingFrom(chip.key)"
-              >
-                <span class="listing-chips__text">{{ chip.label }}</span>
-                <span class="listing-chips__x" aria-hidden="true">×</span>
-              </button>
             </div>
           </div>
 
@@ -308,6 +352,19 @@
           </div>
 
 
+          <div v-if="isListingSimple && !isInfoPage" class="form-section">
+            <div class="form-group">
+              <label for="listing-term">{{ t('content.listingTerm.label') }}</label>
+              <select id="listing-term" v-model="listingTermDays" class="form-select" :disabled="isSubmitting">
+                <option v-for="opt in listingTermSelectOptions" :key="opt.value" :value="opt.value">
+                  {{ opt.label }}
+                </option>
+              </select>
+              <p class="form-hint">{{ t('content.listingTerm.hint') }}</p>
+              <p v-if="listingTermStatus" class="form-hint">{{ listingTermStatus }}</p>
+            </div>
+          </div>
+
           <!-- Кнопки действий -->
           <div class="form-actions">
             <button type="button" class="btn btn-outline" :disabled="isSubmitting" @click="openPreview">
@@ -359,9 +416,21 @@
             <p v-if="!isListingSimple && form.format !== 'html'" class="preview-dialog__empty">
               {{ t('content.editor.previewFileOnly') }}
             </p>
+            <article v-else-if="isInfoPage" class="preview-listing-post">
+              <AboutInfoCarousel
+                v-if="infoSlides.length"
+                :carousel="{ title: form.title.trim(), slides: infoSlides }"
+                bare
+              />
+              <p v-else class="preview-dialog__empty">{{ t('blog.about.editor.empty') }}</p>
+            </article>
             <article v-else-if="isListingSimple" class="preview-listing-post">
               <div v-if="listingMediaHasSlides" class="preview-listing-post__media">
-                <ListingMediaCarousel :media="listingMedia" :alt="form.title" />
+                <ListingMediaCarousel
+                  :media="listingMedia"
+                  :alt="form.title"
+                  :tail-slides="listingTailSlides"
+                />
               </div>
               <h1 class="preview-listing-post__title">
                 {{ form.title.trim() || t('content.listingGallery.titlePlaceholder') }}
@@ -410,12 +479,19 @@ import RichTextEditor from '../components/editor/RichTextEditor.vue';
 import ContentMediaPickerModal from '../components/content/ContentMediaPickerModal.vue';
 import ListingMediaGallery from '../components/content/ListingMediaGallery.vue';
 import ListingMediaCarousel from '../components/blog/ListingMediaCarousel.vue';
+import InfoSlidesEditor from '../components/content/InfoSlidesEditor.vue';
+import AboutInfoCarousel from '../components/blog/AboutInfoCarousel.vue';
+import { INFO_SECTION_SLUGS, isInfoSection } from '../constants/infoSections';
 import pagesService from '../services/pagesService';
+import { useListingCarouselTail } from '../composables/useListingCarouselTail';
 import blogFeedService from '../services/blogFeedService';
 import CatalogEntityAttrsEditor from '../components/catalog/CatalogEntityAttrsEditor.vue';
 import {
+  CATALOG_BRAND_KEY,
+  CATALOG_OTHER_BRAND,
   catalogEntityPayloadFromEditor,
   catalogSelectionFromQuery,
+  catalogSelectionFromRoute,
   editorStateFromCatalog,
   fetchCatalogSections,
 } from '../services/catalogFiltersService';
@@ -424,6 +500,16 @@ import { PERMISSIONS } from './permissions.js';
 import { usePermissions } from '../composables/usePermissions';
 import UiGlyph from '../components/UiGlyph.vue';
 import { sanitizeCmsHtml, CMS_HTML_SANITIZE } from '../utils/sanitizeCmsHtml';
+import { buildListingTitle, buildListingMetaTitle } from '../constants/listingSeo';
+import {
+  DEFAULT_LISTING_TERM_DAYS,
+  LISTING_TERM_PERMANENT,
+  listingTermOptions,
+  normalizeListingTerm,
+} from '../utils/listingTerm';
+import { useAuthContext } from '@/composables/useAuth';
+import { listingPath } from '@/constants/listingsPath';
+const LISTING_DEAL_KEY = 'Сделка';
 
 // Props
 const props = defineProps({
@@ -452,9 +538,21 @@ const router = useRouter();
 const route = useRoute();
 const { t, locale } = useI18n();
 const PERMISSIONS_REF = PERMISSIONS; // для шаблона
+const {
+  userId: authUserIdRef,
+  email: authEmailRef,
+  userAccessLevel: authAccessLevelRef,
+} = useAuthContext();
+const authUserId = computed(() => authUserIdRef.value);
+const isB2b4Agent = computed(() => {
+  const email = String(authEmailRef.value || '').trim().toLowerCase();
+  return authAccessLevelRef.value?.level === 'readonly' && email.endsWith('@b2-b4.com');
+});
+
+const { listingTailSlides, ensureTail } = useListingCarouselTail();
 
 // Проверка прав доступа
-const { hasPermission, isEditor } = usePermissions();
+const { hasPermission } = usePermissions();
 const canEditContent = computed(() =>
   hasPermission(PERMISSIONS.MANAGE_LEGAL_DOCS)
   || hasPermission(PERMISSIONS.CREATE_OWN_ARTICLES)
@@ -464,15 +562,45 @@ const canEditContent = computed(() =>
 const canModerate = computed(() => hasPermission(PERMISSIONS.MANAGE_LEGAL_DOCS));
 const submitButtonLabel = computed(() => {
   if (isSubmitting.value) {
-    return canModerate.value ? t('content.editor.publishing') : t('content.moderation.submitting');
+    return canModerate.value || isListingSimple.value
+      ? t('content.editor.publishing')
+      : t('content.moderation.submitting');
   }
-  if (canModerate.value) return t('content.editor.publish');
+  if (canModerate.value || isListingSimple.value) return t('content.editor.publish');
   return t('content.moderation.submitForReview');
 });
 
 // Режим редактирования
 const isEditMode = computed(() => !!route.query.edit);
 const editId = computed(() => route.query.edit);
+
+/** Флаги создания страницы из URL — до первого рендера, без ожидания loadCategories. */
+function createPageFlagsFromRoute(routeOrQuery) {
+  const query = routeOrQuery?.query != null ? routeOrQuery.query : routeOrQuery;
+  const vis = query.visibility;
+  let visibility = 'public';
+  if (vis === 'internal' || vis === 'public') {
+    visibility = vis;
+  }
+  let showInBlog = false;
+  const blogFlag = query.show_in_blog ?? query.showInBlog;
+  if (blogFlag === '1' || blogFlag === 'true' || blogFlag === true) {
+    showInBlog = true;
+    visibility = 'public';
+  } else if (vis === 'public') {
+    showInBlog = true;
+  }
+  const fromQuery = routeOrQuery?.query != null
+    ? catalogSelectionFromRoute(routeOrQuery)
+    : catalogSelectionFromQuery(query);
+  if (fromQuery.section || Object.keys(fromQuery).some((k) => k !== 'section' && fromQuery[k])) {
+    showInBlog = true;
+    visibility = 'public';
+  }
+  return { visibility, showInBlog };
+}
+
+const initialCreatePageFlags = isEditMode.value ? null : createPageFlagsFromRoute(route);
 
 // Состояние формы
 const form = ref({
@@ -489,41 +617,112 @@ const form = ref({
     autoPublish: false
   },
   status: 'draft',
-  visibility: 'public',
+  visibility: initialCreatePageFlags?.visibility ?? 'public',
   requiredPermission: '',
   format: 'html',
   category: '',
-  showInBlog: false,
+  showInBlog: initialCreatePageFlags?.showInBlog ?? false,
   feedFilterIds: []
 });
 
 const catalogSectionId = ref('');
 const catalogAttrs = ref([]);
 const catalogSectionLabel = ref('');
+/** Название раздела для заголовка объявления — всегда по-русски, независимо от языка UI. */
+const catalogSectionLabelRu = ref('');
 /** Объявление ленты: упрощённый UI (формат скрыт, фильтры чипами, галерея). */
 const isListingSimple = computed(() => (
   form.value.visibility === 'public' && form.value.showInBlog === true
 ));
+/** Только /content/create: скрыть «Сделка». Редактирование не трогаем. */
+const listingCreateHiddenAttrKeys = computed(() => (
+  !isEditMode.value && isListingSimple.value ? [LISTING_DEAL_KEY] : []
+));
 const listingMedia = ref({ photos: [], video: null });
 const sharePreview = ref(null);
-const listingMediaDraft = computed(() => form.value.settings?.listing_media_draft === true);
-const listingFilterKeys = ref([]);
-const listingChips = computed(() => {
-  const map = {};
-  for (const row of catalogAttrs.value || []) {
-    if (row?.key && row?.value) map[row.key] = String(row.value);
-  }
-  const keys = listingFilterKeys.value.length
-    ? listingFilterKeys.value
-    : Object.keys(map);
-  const out = [];
-  for (const key of keys) {
-    if (map[key]) out.push({ key, label: map[key] });
-  }
-  return out;
+const listingTermDays = ref(DEFAULT_LISTING_TERM_DAYS);
+/** Срок и конец срока с сервера: бессрочно в списке, если его уже выставил редактор. */
+const savedListingTerm = ref(null);
+const listingPublishedUntil = ref(null);
+const listingTermSelectOptions = computed(() => listingTermOptions(t, {
+  canSetPermanent: canModerate.value,
+  current: savedListingTerm.value,
+}));
+const listingTermStatus = computed(() => {
+  if (form.value.status !== 'published') return '';
+  if (Number(savedListingTerm.value) === LISTING_TERM_PERMANENT) return t('content.listingTerm.untilPermanent');
+  if (!listingPublishedUntil.value) return '';
+  const date = new Date(listingPublishedUntil.value).toLocaleString(locale.value === 'en' ? 'en-GB' : 'ru-RU', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return t('content.listingTerm.until', { date });
 });
 
+function applySavedListingTerm(page) {
+  if (!page) return;
+  if (page.listing_term_days != null) {
+    savedListingTerm.value = Number(page.listing_term_days);
+    listingTermDays.value = normalizeListingTerm(page.listing_term_days);
+  }
+  listingPublishedUntil.value = page.published_until || null;
+}
+const listingMediaDraft = computed(() => form.value.settings?.listing_media_draft === true);
+const listingFilterKeys = ref([]);
+/** Название объявления без тегов (settings.listing_title_base); title = название — теги. */
+const listingTitleBase = ref('');
+const listingPrice = ref('');
+const catalogSectionSlug = ref('');
+/** Карточка «О компании»: вместо галереи, цены и срока — слайды и позиция в разделе (ведут только редакторы) */
+const isInfoPage = computed(() => isListingSimple.value && isInfoSection(catalogSectionSlug.value));
+/** Как на API страниц: раздел «О компании» — только с MANAGE_LEGAL_DOCS */
+const hiddenSectionSlugs = computed(() => (canModerate.value ? [] : [...INFO_SECTION_SLUGS]));
+const infoSlides = computed({
+  get: () => (Array.isArray(form.value.settings?.info_slides) ? form.value.settings.info_slides : []),
+  set: (slides) => {
+    form.value.settings = { ...(form.value.settings || {}), info_slides: slides };
+  },
+});
+const listingCarouselTail = computed({
+  get: () => form.value.settings?.listing_carousel_tail === true,
+  set: (on) => {
+    const next = { ...(form.value.settings || {}) };
+    if (on) next.listing_carousel_tail = true;
+    else delete next.listing_carousel_tail;
+    form.value.settings = next;
+  },
+});
+const infoOrderIndex = ref(0);
+
 const listingPreviewTags = computed(() => catalogFacetParts());
+
+const listingCatalogSectionEl = ref(null);
+const catalogMissing = ref([]);
+const catalogShowErrors = ref(false);
+/** «Другой бренд»: название бренда от автора, админ добавляет его в справочник после проверки. */
+const listingBrandCustom = computed({
+  get: () => String(form.value.settings?.listing_brand_custom || ''),
+  set: (value) => {
+    const next = { ...(form.value.settings || {}), listing_brand_custom: value };
+    delete next.listing_brand_custom_status;
+    form.value.settings = next;
+  },
+});
+
+function syncListingBrandCustomSettings() {
+  const brand = (catalogAttrs.value || []).find((a) => a?.key === CATALOG_BRAND_KEY)?.value;
+  const next = { ...(form.value.settings || {}) };
+  if (brand === CATALOG_OTHER_BRAND && String(next.listing_brand_custom || '').trim()) {
+    next.listing_brand_custom = String(next.listing_brand_custom).trim();
+  } else {
+    delete next.listing_brand_custom;
+    delete next.listing_brand_custom_status;
+  }
+  form.value.settings = next;
+}
 
 const listingMediaHasSlides = computed(() => {
   const photos = Array.isArray(listingMedia.value?.photos)
@@ -557,15 +756,10 @@ function syncAutoFillFromCatalog({ forceMain = false } = {}) {
   const parts = catalogFacetParts();
   const joinedKw = parts.length ? parts.join(', ') : '';
 
-  // Объявление ленты: фильтры → только SEO keywords; title/summary пишет пользователь и зеркалятся в Meta.
+  // Объявление ленты: title = название — теги фильтров; summary пишет автор и зеркалится в Meta.
   if (isListingSimple.value) {
     form.value.seo.keywords = joinedKw;
-    if (String(form.value.title || '').trim()) {
-      form.value.seo.title = String(form.value.title).trim();
-    }
-    if (String(form.value.summary || '').trim()) {
-      form.value.seo.description = String(form.value.summary).trim();
-    }
+    if (!isInfoPage.value) applyListingTitle();
     return;
   }
 
@@ -588,25 +782,44 @@ function syncAutoFillFromCatalog({ forceMain = false } = {}) {
   }
 }
 
-function clearListingFrom(key) {
-  if (key === 'section') {
-    catalogSectionId.value = '';
-    catalogSectionLabel.value = '';
-    catalogAttrs.value = [];
-    listingFilterKeys.value = [];
-    syncAutoFillFromCatalog();
-    return;
+/** На create поле «Сделка» скрыто и не записывается в attrs. */
+function withForcedListingDeal(attrs) {
+  if (isEditMode.value || !isListingSimple.value) {
+    return Array.isArray(attrs) ? attrs : [];
   }
-  const keys = listingFilterKeys.value.length
-    ? listingFilterKeys.value
-    : (catalogAttrs.value || []).map((r) => r.key).filter(Boolean);
-  const keep = [];
-  for (const k of keys) {
-    if (k === key) break;
-    const row = (catalogAttrs.value || []).find((r) => r.key === k);
-    if (row?.value) keep.push({ key: k, value: String(row.value) });
+  return (Array.isArray(attrs) ? attrs : [])
+    .filter((a) => a?.key && a.key !== LISTING_DEAL_KEY)
+    .map((a) => ({ key: a.key, value: String(a.value || '') }));
+}
+
+async function onListingSectionChange(id) {
+  catalogSectionId.value = id || '';
+  catalogAttrs.value = withForcedListingDeal([]);
+  catalogSectionLabel.value = '';
+  catalogSectionLabelRu.value = '';
+  catalogSectionSlug.value = '';
+  listingFilterKeys.value = [];
+  if (id) {
+    try {
+      const sections = await fetchCatalogSections({ all: 0 });
+      const match = sections.find((s) => s.id === id);
+      if (match && catalogSectionId.value === id) {
+        catalogSectionSlug.value = match.slug || '';
+        catalogSectionLabel.value = locale.value === 'en'
+          ? (match.label_en || match.label_ru || match.slug)
+          : (match.label_ru || match.label_en || match.slug);
+        catalogSectionLabelRu.value = match.label_ru || match.label_en || match.slug;
+        listingFilterKeys.value = Array.isArray(match.filter_keys) ? match.filter_keys : [];
+      }
+    } catch {
+      /* ignore */
+    }
   }
-  catalogAttrs.value = keep;
+  syncAutoFillFromCatalog();
+}
+
+function onListingAttrsChange(list) {
+  catalogAttrs.value = withForcedListingDeal(list);
   syncAutoFillFromCatalog();
 }
 
@@ -654,6 +867,11 @@ function resolveSharePreviewForSave(photos, video) {
   return null;
 }
 
+function listingPriceForApi() {
+  const text = String(listingPrice.value || '').trim();
+  return text || null;
+}
+
 function applyListingMediaToForm() {
   const photos = Array.isArray(listingMedia.value?.photos) ? listingMedia.value.photos.filter(Boolean) : [];
   const video = listingMedia.value?.video || null;
@@ -671,10 +889,37 @@ function applyListingMediaToForm() {
     autoPublish: false,
     compose_mode: 'listing',
     listing_media: { photos, video },
+    listing_title_base: String(listingTitleBase.value || '').trim(),
   };
   if (share) nextSettings.share_preview = share;
   else delete nextSettings.share_preview;
   form.value.settings = nextSettings;
+}
+
+function listingTitleEntries() {
+  const map = {};
+  for (const row of catalogAttrs.value || []) {
+    if (row?.key && row?.value) map[row.key] = String(row.value).trim();
+  }
+  const keys = listingFilterKeys.value.length ? listingFilterKeys.value : Object.keys(map);
+  return keys.filter((key) => map[key]).map((key) => ({ key, value: map[key] }));
+}
+
+function applyListingTitle() {
+  form.value.title = buildListingTitle(
+    listingTitleBase.value,
+    catalogSectionLabelRu.value,
+    listingTitleEntries(),
+  );
+  form.value.seo.title = buildListingMetaTitle(listingTitleBase.value, listingTitleEntries());
+  if (String(form.value.summary || '').trim()) {
+    form.value.seo.description = String(form.value.summary).trim();
+  }
+}
+
+function onListingTitleBaseInput() {
+  mainManual.value.title = true;
+  applyListingTitle();
 }
 
 function onMainTitleInput() {
@@ -911,6 +1156,26 @@ async function handleAddSection() {
   }
 }
 
+function normalizePageSettingsForEdit(page) {
+  let settings = page?.settings;
+  if (typeof settings === 'string') {
+    try {
+      settings = JSON.parse(settings);
+    } catch {
+      settings = {};
+    }
+  }
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+    settings = {};
+  }
+  const normalized = { autoPublish: false, ...settings };
+  if (Array.isArray(page?.info_slides)) {
+    normalized.info_slides = page.info_slides;
+  }
+  delete normalized.listing_price;
+  return normalized;
+}
+
 // Загрузка данных для редактирования
 async function loadPageForEdit() {
   if (!isEditMode.value || !editId.value) return;
@@ -925,7 +1190,11 @@ async function loadPageForEdit() {
       form.value.seo.description = page.seo?.description || '';
       form.value.seo.keywords = page.seo?.keywords || '';
       form.value.seo.og_image = page.seo?.og_image || page.seo?.image || '';
+      if (page.seo?.noindex === true) form.value.seo.noindex = true;
+      else delete form.value.seo.noindex;
       form.value.status = page.status || 'draft';
+      infoOrderIndex.value = Number(page.order_index) || 0;
+      applySavedListingTerm(page);
       form.value.visibility = page.visibility || 'public';
       form.value.requiredPermission = page.required_permission || '';
       form.value.format = page.format || 'html';
@@ -934,8 +1203,16 @@ async function loadPageForEdit() {
       form.value.feedFilterIds = Array.isArray(page.feed_filter_ids)
         ? page.feed_filter_ids.map((id) => Number(id)).filter((id) => !Number.isNaN(id))
         : [];
-      const settings = page.settings && typeof page.settings === 'object' ? page.settings : {};
-      form.value.settings = { autoPublish: false, ...settings };
+      const settings = normalizePageSettingsForEdit(page);
+      form.value.settings = settings;
+      listingTitleBase.value = typeof settings.listing_title_base === 'string'
+        ? settings.listing_title_base
+        : (page.title || '');
+      listingPrice.value = typeof page.listing_price === 'string'
+        ? page.listing_price
+        : (typeof settings.listing_price === 'string'
+          ? settings.listing_price
+          : (settings.listing_price != null ? String(settings.listing_price) : ''));
       const lm = settings.listing_media;
       if (lm && typeof lm === 'object') {
         listingMedia.value = {
@@ -962,23 +1239,30 @@ async function loadPageForEdit() {
       catalogSectionId.value = cat.sectionId || '';
       catalogAttrs.value = cat.attrs || [];
       if (page.catalog_section) {
+        catalogSectionSlug.value = page.catalog_section.slug || '';
         catalogSectionLabel.value = locale.value === 'en'
           ? (page.catalog_section.label_en || page.catalog_section.label_ru || page.catalog_section.slug || '')
           : (page.catalog_section.label_ru || page.catalog_section.label_en || page.catalog_section.slug || '');
+        catalogSectionLabelRu.value = page.catalog_section.label_ru
+          || page.catalog_section.label_en || page.catalog_section.slug || '';
         listingFilterKeys.value = Array.isArray(page.catalog_section.filter_keys)
           ? page.catalog_section.filter_keys
           : [];
       }
-      if (catalogSectionId.value && !listingFilterKeys.value.length) {
+      if (catalogSectionId.value && (!listingFilterKeys.value.length || !catalogSectionSlug.value)) {
         try {
           const sections = await fetchCatalogSections({ all: 0 });
           const match = sections.find((s) => s.id === catalogSectionId.value);
           if (match) {
-            listingFilterKeys.value = match.filter_keys || [];
+            if (!catalogSectionSlug.value) catalogSectionSlug.value = match.slug || '';
+            if (!listingFilterKeys.value.length) listingFilterKeys.value = match.filter_keys || [];
             if (!catalogSectionLabel.value) {
               catalogSectionLabel.value = locale.value === 'en'
                 ? (match.label_en || match.label_ru || match.slug)
                 : (match.label_ru || match.label_en || match.slug);
+            }
+            if (!catalogSectionLabelRu.value) {
+              catalogSectionLabelRu.value = match.label_ru || match.label_en || match.slug;
             }
           }
         } catch {
@@ -992,25 +1276,43 @@ async function loadPageForEdit() {
   }
 }
 
-async function persistPage({ asDraft = false } = {}) {
+async function persistPage({ asDraft = false, skipSubmittingGuard = false } = {}) {
   if (!isListingSimple.value) {
     if (!form.value.title.trim()) {
       alert(t('content.editor.titleRequired'));
-      return;
+      return null;
     }
     if (!form.value.summary.trim()) {
       alert(t('content.editor.summaryRequired'));
-      return;
+      return null;
     }
     if (form.value.format === 'html') {
       const textContent = String(form.value.content || '').replace(/<[^>]*>/g, '').trim();
       if (!textContent) {
         alert(t('content.editor.contentRequired'));
-        return;
+        return null;
       }
     } else if (!fileBlob.value) {
       alert(t('content.editor.fileRequired'));
-      return;
+      return null;
+    }
+  }
+
+  if (isListingSimple.value && !asDraft && catalogMissing.value.length) {
+    catalogShowErrors.value = true;
+    listingCatalogSectionEl.value?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    alert(t('content.editor.catalogRequired', { fields: catalogMissing.value.join(', ') }));
+    return null;
+  }
+
+  if (isInfoPage.value && !asDraft) {
+    if (!form.value.title.trim()) {
+      alert(t('content.editor.titleRequired'));
+      return null;
+    }
+    if (!infoSlides.value.length) {
+      alert(t('blog.about.editor.slidesRequired'));
+      return null;
     }
   }
 
@@ -1018,26 +1320,29 @@ async function persistPage({ asDraft = false } = {}) {
     form.value.format = 'html';
     form.value.visibility = 'public';
     form.value.showInBlog = true;
-    applyListingMediaToForm();
+    if (!isInfoPage.value) {
+      syncListingBrandCustomSettings();
+      applyListingTitle();
+      applyListingMediaToForm();
+    }
   }
 
-  const status = asDraft
-    ? 'draft'
-    : (canModerate.value ? 'published' : 'pending');
-  const submitForReview = asDraft ? false : !canModerate.value;
+  /* Объявления публикуются сразу, без модерации; остальной контент автора — на проверку. */
+  const directPublish = canModerate.value || isListingSimple.value;
+  const status = asDraft ? 'draft' : (directPublish ? 'published' : 'pending');
+  const submitForReview = asDraft ? false : !directPublish;
 
   try {
-    isSubmitting.value = true;
+    if (!skipSubmittingGuard) isSubmitting.value = true;
     const feedFilterIdsPayload = (form.value.visibility === 'public' && form.value.showInBlog)
       ? (form.value.feedFilterIds || []).map((id) => Number(id)).filter((id) => !Number.isNaN(id))
       : [];
     const catalogPayload = (form.value.visibility === 'public' && form.value.showInBlog)
       ? catalogEntityPayloadFromEditor({
           sectionId: catalogSectionId.value,
-          attrs: catalogAttrs.value,
+          attrs: withForcedListingDeal(catalogAttrs.value),
         })
       : { catalog_section_id: null, catalog_attrs: [] };
-
     let page;
     const editingId = editId.value;
     if (editingId) {
@@ -1062,7 +1367,14 @@ async function persistPage({ asDraft = false } = {}) {
           feed_filter_ids: feedFilterIdsPayload,
           catalog_section_id: catalogPayload.catalog_section_id,
           catalog_attrs: catalogPayload.catalog_attrs,
+          ...(isListingSimple.value ? { listing_term_days: listingTermDays.value } : {}),
+          ...(isListingSimple.value ? { listing_price: listingPriceForApi() } : {}),
+          ...(isInfoPage.value ? { order_index: Number(infoOrderIndex.value) || 0 } : {}),
         };
+        // Черновик (в т.ч. из ленты «Продать») получает адрес по названию; у опубликованного адрес не меняем
+        if (isListingSimple.value && form.value.status === 'draft' && String(listingTitleBase.value || '').trim()) {
+          pageData.slug = String(listingTitleBase.value).trim();
+        }
         page = await pagesService.updatePage(editingId, pageData);
       } else {
         const fd = new FormData();
@@ -1114,7 +1426,16 @@ async function persistPage({ asDraft = false } = {}) {
         feed_filter_ids: feedFilterIdsPayload,
         catalog_section_id: catalogPayload.catalog_section_id,
         catalog_attrs: catalogPayload.catalog_attrs,
+        ...(isListingSimple.value ? { listing_term_days: listingTermDays.value } : {}),
+        ...(isListingSimple.value ? { listing_price: listingPriceForApi() } : {}),
+        ...(isInfoPage.value ? { order_index: Number(infoOrderIndex.value) || 0 } : {}),
       };
+      // Адрес объявления — по названию без тегов: теги длинные и могут меняться
+      if (isInfoPage.value) {
+        pageData.slug = form.value.title.trim();
+      } else if (isListingSimple.value && String(listingTitleBase.value || '').trim()) {
+        pageData.slug = String(listingTitleBase.value).trim();
+      }
       page = await pagesService.createPage(pageData);
     } else {
       const fd = new FormData();
@@ -1149,6 +1470,7 @@ async function persistPage({ asDraft = false } = {}) {
     }
 
     form.value.status = page.status || status;
+    applySavedListingTerm(page);
 
     if (page.feed_filter_error) {
       alert(t('content.editor.feedFilterSyncError', { message: page.feed_filter_error }));
@@ -1166,39 +1488,23 @@ async function persistPage({ asDraft = false } = {}) {
           },
         });
       }
-      return;
+      return page;
     }
 
-    const seo = page.seoHtml || null;
     const inBlog = form.value.visibility === 'public' && form.value.showInBlog;
 
     if (!canModerate.value && page.status === 'pending') {
       alert(t('content.editor.submittedForReview'));
       router.push({ name: 'content-list' });
-      return;
+      return page;
     }
 
-    if (seo && seo.ready && seo.url) {
-      const openBlog = inBlog && window.confirm(
-        `${t('content.editor.seoReady')}\n\n${t('content.editor.openInBlogConfirm')}`
-      );
-      if (openBlog) {
-        const path = inBlog
-          ? `/blog/${encodeURIComponent(page.slug)}`
-          : `/content/published/${encodeURIComponent(page.slug)}`;
-        window.open(path, '_blank');
-      }
-    } else if (page.visibility === 'public' && page.status === 'published' && page.slug && seo && !seo.skipped) {
-      alert(
-        `${t('content.editor.seoNotReady')}\n${seo.error ? seo.error : ''}\n\n${t('content.editor.seoNotReadyHint')}`
-      );
-    }
-
-    if (inBlog && seo?.ready) {
+    if (inBlog) {
       router.push({ name: 'blog' });
     } else {
       router.push({ name: 'content-list' });
     }
+    return page;
   } catch (error) {
     console.error('Ошибка при создании страницы:', error);
     const msg =
@@ -1206,8 +1512,9 @@ async function persistPage({ asDraft = false } = {}) {
       error?.message ||
       error;
     alert(t('content.editor.createError') + msg);
+    return null;
   } finally {
-    isSubmitting.value = false;
+    if (!skipSubmittingGuard) isSubmitting.value = false;
   }
 }
 
@@ -1215,7 +1522,7 @@ function saveDraft() {
   return persistPage({ asDraft: true });
 }
 
-function handleSubmit() {
+async function handleSubmit() {
   return persistPage({ asDraft: false });
 }
 
@@ -1259,6 +1566,7 @@ watch(() => form.value.showInBlog, (on) => {
 
 // Загрузка данных при монтировании
 onMounted(async () => {
+  ensureTail();
   if (!props.isAuthenticated || !canEditContent.value) {
     router.push({ name: 'content-list' });
     return;
@@ -1270,36 +1578,26 @@ onMounted(async () => {
   if (isEditMode.value) {
     await loadPageForEdit();
   } else {
-    const vis = route.query.visibility;
-    if (vis === 'internal' || vis === 'public') {
-      form.value.visibility = vis;
-    }
-    // Создание из /blog (visibility=public) → пост должен попасть в общую ленту после модерации
-    const blogFlag = route.query.show_in_blog ?? route.query.showInBlog;
-    if (blogFlag === '1' || blogFlag === 'true' || blogFlag === true) {
-      form.value.showInBlog = true;
-      form.value.visibility = 'public';
-    } else if (vis === 'public') {
-      form.value.showInBlog = true;
-    }
-    const fromQuery = catalogSelectionFromQuery(route.query);
+    const fromQuery = catalogSelectionFromRoute(route);
     if (fromQuery.section || Object.keys(fromQuery).some((k) => k !== 'section' && fromQuery[k])) {
-      form.value.showInBlog = true;
-      form.value.visibility = 'public';
       try {
         const sections = await fetchCatalogSections({ all: 0 });
         const match = sections.find((s) => s.slug === fromQuery.section || s.id === fromQuery.section);
         if (match) {
           catalogSectionId.value = match.id;
+          catalogSectionSlug.value = match.slug || '';
           catalogSectionLabel.value = locale.value === 'en'
             ? (match.label_en || match.label_ru || match.slug)
             : (match.label_ru || match.label_en || match.slug);
+          catalogSectionLabelRu.value = match.label_ru || match.label_en || match.slug;
           listingFilterKeys.value = Array.isArray(match.filter_keys) ? match.filter_keys : [];
         }
         const allowedKeys = new Set(match?.filter_keys || []);
-        catalogAttrs.value = Object.entries(fromQuery)
-          .filter(([k, v]) => k !== 'section' && v && (!allowedKeys.size || allowedKeys.has(k)))
-          .map(([key, value]) => ({ key, value: String(value) }));
+        catalogAttrs.value = withForcedListingDeal(
+          Object.entries(fromQuery)
+            .filter(([k, v]) => k !== 'section' && v && (!allowedKeys.size || allowedKeys.has(k)))
+            .map(([key, value]) => ({ key, value: String(value) }))
+        );
         await nextTick();
         syncAutoFillFromCatalog({ forceMain: true });
       } catch (e) {
@@ -1323,16 +1621,22 @@ watch(
 
 watch(catalogSectionId, async (id) => {
   if (isEditMode.value || !id) {
-    if (!id) catalogSectionLabel.value = '';
+    if (!id) {
+      catalogSectionLabel.value = '';
+      catalogSectionLabelRu.value = '';
+      catalogSectionSlug.value = '';
+    }
     return;
   }
   try {
     const sections = await fetchCatalogSections({ all: 0 });
     const match = sections.find((s) => s.id === id);
     if (match) {
+      catalogSectionSlug.value = match.slug || '';
       catalogSectionLabel.value = locale.value === 'en'
         ? (match.label_en || match.label_ru || match.slug)
         : (match.label_ru || match.label_en || match.slug);
+      catalogSectionLabelRu.value = match.label_ru || match.label_en || match.slug;
       syncAutoFillFromCatalog();
     }
   } catch {
@@ -1461,6 +1765,16 @@ onUnmounted(() => {
   line-height: 1.4;
 }
 
+.listing-catalog-error {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 0.9rem;
+  line-height: 1.4;
+}
+
 .og-image-row {
   display: flex;
   flex-wrap: wrap;
@@ -1502,44 +1816,6 @@ onUnmounted(() => {
   margin-top: 8px;
   font-size: 0.9rem;
   color: var(--color-grey-dark);
-}
-
-.listing-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.listing-chips__chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  padding: 6px 10px;
-  border: 0;
-  border-radius: var(--radius-sm, 6px);
-  background: var(--color-light, #eef1f4);
-  color: var(--color-dark, #222);
-  font-size: var(--font-size-sm, 0.875rem);
-  cursor: pointer;
-}
-
-.listing-chips__chip:hover {
-  opacity: 0.88;
-}
-
-.listing-chips__text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.listing-chips__x {
-  flex-shrink: 0;
-  font-size: 1rem;
-  line-height: 1;
-  opacity: 0.7;
 }
 
 .form-input[readonly],

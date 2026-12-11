@@ -10,6 +10,7 @@ const db = require('../db');
 function err(status, message, code) {
   const e = new Error(message);
   e.status = status;
+  e.expose = status < 500;
   e.code = code;
   return e;
 }

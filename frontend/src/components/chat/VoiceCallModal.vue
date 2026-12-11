@@ -1,17 +1,64 @@
 <template>
   <Teleport to="body">
-    <div class="voice-call-modal" role="dialog" aria-modal="true">
-      <div class="voice-call-modal__card">
-        <header class="voice-call-modal__head">
-          <h3>{{ $t('chat.voiceCall.title') }}</h3>
-          <button type="button" class="voice-call-modal__close" :aria-label="$t('common.close')" @click="close">
-            <svg viewBox="0 0 24 24" class="voice-call-modal__close-icon" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-              <path d="M6 6l12 12M18 6L6 18" />
-            </svg>
-          </button>
-        </header>
+    <div
+      class="voice-call-modal"
+      :class="{ 'voice-call-modal--minimized': minimized }"
+      role="dialog"
+      :aria-modal="minimized ? 'false' : 'true'"
+    >
+      <div v-show="!minimized" class="voice-call-modal__card" :style="cardDragStyle">
+        <div
+          class="voice-call-modal__drag-zone"
+          aria-hidden="true"
+          @pointerdown="startModalDrag"
+        />
+      <div class="voice-call-modal__head">
+        <button
+          type="button"
+          class="voice-call-modal__minimize"
+          :aria-label="$t('chat.voiceCall.minimize')"
+          :title="$t('chat.voiceCall.minimize')"
+          @click="emit('update:minimized', true)"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 9l6 6 6-6" />
+          </svg>
+        </button>
+      <div v-if="staffAllowed" class="voice-call-modal__modes" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          class="voice-call-modal__mode"
+          :class="{ 'is-active': mode === 'staff' }"
+          :aria-selected="mode === 'staff'"
+          :disabled="modeLocked"
+          @click="setMode('staff')"
+        >{{ $t('inboundCalls.modeStaff') }}</button>
+        <button
+          type="button"
+          role="tab"
+          class="voice-call-modal__mode"
+          :class="{ 'is-active': mode === 'ai' }"
+          :aria-selected="mode === 'ai'"
+          :disabled="modeLocked"
+          @click="setMode('ai')"
+        >{{ $t('inboundCalls.modeAi') }}</button>
+      </div>
+      </div>
 
-      <div v-if="!config.enabled" class="voice-call-modal__stage voice-call-modal__stage--solo">
+      <template v-if="mode === 'staff'">
+        <StaffCallPanel
+          ref="staffPanelRef"
+          v-model:privacy-accepted="privacyAccepted"
+          :privacy-docs-url="privacyDocsUrl"
+          :page-id="pageId"
+          @busy="staffBusy = $event"
+          @switch-ai="setMode('ai')"
+          @book-staff="goBookStaff"
+          @cancel="close"
+        />
+      </template>
+      <div v-else-if="!config.enabled" class="voice-call-modal__stage voice-call-modal__stage--solo">
         <p class="voice-call-modal__status">{{ $t('chat.voiceCall.disabled') }}</p>
       </div>
       <div v-else-if="!config.call_ready" class="voice-call-modal__stage voice-call-modal__stage--solo">
@@ -48,7 +95,7 @@
               <button
                 type="button"
                 class="voice-call-modal__fab voice-call-modal__fab--start"
-                :disabled="busy || (needsPay && invoice?.status !== 'paid' && creditsSeconds < selectedMinutes * 60)"
+                :disabled="busy || !privacyAccepted || (needsPay && invoice?.status !== 'paid' && creditsSeconds < selectedMinutes * 60)"
                 :aria-label="$t('chat.voiceCall.start')"
                 :title="$t('chat.voiceCall.start')"
                 @click="startCall"
@@ -57,20 +104,28 @@
                   <path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6 19.8 19.8 0 0 1-3.1-8.7A2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.3 1.8.6 2.6a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.5-1.1a2 2 0 0 1 2.1-.4c.8.3 1.7.5 2.6.6a2 2 0 0 1 1.7 2z" />
                 </svg>
               </button>
-              <span class="voice-call-modal__fab-caption">{{ $t('chat.voiceCall.start') }}</span>
+              <label class="voice-call-modal__consent">
+                <input v-model="privacyAccepted" type="checkbox" />
+                <span>
+                  {{ $t('auth.consent.prefix') }}
+                  <a :href="privacyDocsUrl" target="_blank" rel="noopener noreferrer" @click.stop>{{ $t('auth.consent.link') }}</a>
+                </span>
+              </label>
+              <button
+                type="button"
+                class="voice-call-modal__text-link"
+                @click="goBookStaff"
+              >
+                {{ $t('chat.voiceCall.toHuman') }}
+              </button>
+              <button
+                type="button"
+                class="voice-call-modal__text-link voice-call-modal__text-link--cancel"
+                @click="close"
+              >
+                {{ $t('common.cancel') }}
+              </button>
             </div>
-
-            <p v-if="!showTariffs && !inCall" class="voice-call-modal__hint-line">
-              {{ $t('chat.voiceCall.freeMode') }}
-            </p>
-            <button
-              v-if="!inCall"
-              type="button"
-              class="voice-call-modal__text-link"
-              @click="goBookStaff"
-            >
-              {{ $t('chat.voiceCall.toHuman') }}
-            </button>
           </div>
 
           <div v-if="showTariffs && !inCall" class="voice-call-modal__packages">
@@ -170,22 +225,68 @@
         </section>
       </template>
     </div>
+    <!-- Свёрнуто: разговор продолжается, страницы под ним доступны -->
+    <div v-if="minimized" class="voice-call-modal__mini" role="status">
+      <span v-if="callActive" class="voice-call-modal__mini-dot" aria-hidden="true" />
+      <span class="voice-call-modal__mini-label">{{ miniLabel }}</span>
+      <span v-if="miniTime" class="voice-call-modal__mini-time">{{ miniTime }}</span>
+      <button
+        type="button"
+        class="voice-call-modal__mini-btn"
+        :aria-label="$t('chat.voiceCall.expand')"
+        :title="$t('chat.voiceCall.expand')"
+        @click="emit('update:minimized', false)"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M6 15l6-6 6 6" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        class="voice-call-modal__mini-btn voice-call-modal__mini-btn--hangup"
+        :aria-label="$t('chat.voiceCall.hangup')"
+        :title="$t('chat.voiceCall.hangup')"
+        @click="close"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6 19.8 19.8 0 0 1-3.1-8.7A2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.3 1.8.6 2.6a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.5-1.1a2 2 0 0 1 2.1-.4c.8.3 1.7.5 2.6.6a2 2 0 0 1 1.7 2z" />
+        </svg>
+      </button>
+    </div>
     <audio ref="playbackEl" class="voice-call-modal__playback" aria-hidden="true" />
     </div>
   </Teleport>
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import api from '@/api/axios';
 import { getFromStorage, setToStorage } from '@/utils/storage';
 import { generateUniqueId } from '@/utils/helpers';
+import { usePermissions } from '@/composables/usePermissions';
+import { getPrivacyDocsUrl } from '@/constants/publishedDocs';
+import StaffCallPanel from './StaffCallPanel.vue';
 
-const emit = defineEmits(['close']);
+const props = defineProps({
+  pageId: { type: [Number, String], default: null },
+  initialMode: { type: String, default: 'staff' },
+  minimized: { type: Boolean, default: false }
+});
+const emit = defineEmits(['close', 'update:minimized', 'call-active']);
 const { t, locale } = useI18n();
 const router = useRouter();
+const { isEditor } = usePermissions();
+
+const staffAllowed = computed(() => !isEditor.value);
+const mode = ref(props.initialMode === 'staff' && staffAllowed.value ? 'staff' : 'ai');
+const staffBusy = ref(false);
+
+const privacyDocsUrl = getPrivacyDocsUrl();
+/** Общее для ИИ и сотрудника; запоминается в браузере */
+const privacyAccepted = ref(String(getFromStorage('voiceCallPrivacyAccepted', 'false')) === 'true');
+watch(privacyAccepted, (value) => setToStorage('voiceCallPrivacyAccepted', value));
 
 const config = ref({ enabled: true, paid_enabled: false, packages: [], token_symbol: 'USDT', call_ready: false });
 const selectedPackageId = ref('');
@@ -202,6 +303,8 @@ const selectedSinkId = ref(getFromStorage('voiceCallSinkId', '') || '');
 const supportsSetSinkId = ref(false);
 const speakerOn = ref(String(getFromStorage('voiceCallSpeakerOn', 'false')) === 'true');
 const micMuted = ref(false);
+const dragX = ref(0);
+const dragY = ref(0);
 
 let ws = null;
 let timer = null;
@@ -223,6 +326,7 @@ let transcriptLog = [];
 let micSourceNode = null;
 let saveRecordingEnabled = true;
 let hangupInFlight = null;
+let dragState = null;
 
 const selectedPkg = computed(() => (config.value.packages || []).find((p) => p.id === selectedPackageId.value) || null);
 const selectedMinutes = computed(() => Number(selectedPkg.value?.minutes || 0));
@@ -232,6 +336,32 @@ const showTariffs = computed(() => Boolean(
 ));
 const needsPay = computed(() => Boolean(showTariffs.value && Number(selectedPkg.value?.price || 0) > 0));
 const inCall = computed(() => state.value === 'live' || state.value === 'connecting');
+const modeLocked = computed(() => inCall.value || staffBusy.value);
+const staffPanelRef = ref(null);
+const callActive = computed(() => inCall.value || (mode.value === 'staff' && staffBusy.value));
+watch(callActive, (value) => emit('call-active', value), { immediate: true });
+const miniLabel = computed(() => {
+  if (mode.value === 'staff') return staffPanelRef.value?.statusLabel || t('inboundCalls.modeStaff');
+  return statusLabel.value;
+});
+const miniTime = computed(() => {
+  if (mode.value === 'staff') {
+    const phase = staffPanelRef.value?.phase;
+    return phase === 'live' || phase === 'reconnecting' ? formatTime(staffPanelRef.value.elapsed) : '';
+  }
+  return inCall.value ? formatTime(remaining.value) : '';
+});
+const cardDragStyle = computed(() => ({
+  transform: `translate3d(${dragX.value}px, ${dragY.value}px, 0)`
+}));
+
+function setMode(next) {
+  if (modeLocked.value || next === mode.value) return;
+  if (next === 'staff' && !staffAllowed.value) return;
+  errorText.value = '';
+  staffBusy.value = false;
+  mode.value = next;
+}
 const canControlSpeaker = computed(() => supportsSetSinkId.value && outputDevices.value.length > 0);
 
 const statusLabel = computed(() => {
@@ -421,6 +551,64 @@ function guestPayload() {
   return { guestId: id };
 }
 
+function clampModalPosition(nextX, nextY) {
+  if (!dragState) return { x: nextX, y: nextY };
+  const margin = 8;
+  const minX = margin - dragState.baseLeft;
+  const maxX = window.innerWidth - margin - dragState.baseRight;
+  const minY = margin - dragState.baseTop;
+  const maxY = window.innerHeight - margin - dragState.baseBottom;
+  return {
+    x: Math.min(maxX, Math.max(minX, nextX)),
+    y: Math.min(maxY, Math.max(minY, nextY))
+  };
+}
+
+function onModalDragMove(event) {
+  if (!dragState) return;
+  event.preventDefault();
+  const next = clampModalPosition(
+    dragState.startX + event.clientX - dragState.pointerX,
+    dragState.startY + event.clientY - dragState.pointerY
+  );
+  dragX.value = next.x;
+  dragY.value = next.y;
+}
+
+function stopModalDrag() {
+  dragState = null;
+  window.removeEventListener('pointermove', onModalDragMove);
+  window.removeEventListener('pointerup', stopModalDrag);
+  window.removeEventListener('pointercancel', stopModalDrag);
+}
+
+function startModalDrag(event) {
+  if (!window.matchMedia?.('(pointer: fine)').matches) return;
+  const card = event.currentTarget?.parentElement;
+  if (!card) return;
+  const rect = card.getBoundingClientRect();
+  dragState = {
+    pointerX: event.clientX,
+    pointerY: event.clientY,
+    startX: dragX.value,
+    startY: dragY.value,
+    baseLeft: rect.left - dragX.value,
+    baseRight: rect.right - dragX.value,
+    baseTop: rect.top - dragY.value,
+    baseBottom: rect.bottom - dragY.value
+  };
+  event.preventDefault();
+  event.currentTarget.setPointerCapture?.(event.pointerId);
+  window.addEventListener('pointermove', onModalDragMove);
+  window.addEventListener('pointerup', stopModalDrag);
+  window.addEventListener('pointercancel', stopModalDrag);
+}
+
+function resetModalPosition() {
+  dragX.value = 0;
+  dragY.value = 0;
+}
+
 function close() {
   hangup();
   emit('close');
@@ -500,6 +688,7 @@ async function checkPay() {
 }
 
 async function startCall() {
+  if (!privacyAccepted.value) return;
   busy.value = true;
   errorText.value = '';
   micMuted.value = false;
@@ -795,11 +984,14 @@ async function hangup() {
 }
 
 onMounted(async () => {
+  window.addEventListener('resize', resetModalPosition);
   detectSetSinkSupport();
   await loadConfig();
 });
 
 onUnmounted(() => {
+  stopModalDrag();
+  window.removeEventListener('resize', resetModalPosition);
   hangup();
 });
 </script>
@@ -834,48 +1026,205 @@ onUnmounted(() => {
   box-shadow: none;
 }
 
+.voice-call-modal__drag-zone {
+  display: none;
+}
+
+/* Десктоп: портретная «трубка» по центру; мобильный — во весь экран, как было */
+@media (min-width: 769px) {
+  .voice-call-modal {
+    align-items: center;
+    justify-content: center;
+    background: color-mix(in srgb, var(--color-dark, #111) 55%, transparent);
+  }
+
+  .voice-call-modal__card {
+    width: min(390px, calc(100vw - 32px));
+    height: min(800px, calc(100dvh - 48px));
+    min-height: 0;
+    max-height: calc(100dvh - 48px);
+    border-radius: 44px;
+    padding: 18px 22px 22px;
+    border: 10px solid #1d1f24;
+    box-shadow:
+      0 0 0 2px #3a3d44,
+      0 30px 80px color-mix(in srgb, #000 45%, transparent);
+  }
+
+  .voice-call-modal__drag-zone {
+    display: block;
+    width: 96px;
+    height: 22px;
+    margin: -6px auto 8px;
+    border-radius: 0 0 14px 14px;
+    background: #1d1f24;
+    flex: 0 0 auto;
+    cursor: grab;
+    touch-action: none;
+  }
+
+  .voice-call-modal__drag-zone:active {
+    cursor: grabbing;
+  }
+}
+
 .voice-call-modal__head {
+  position: relative;
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  flex: 0 0 auto;
+  justify-content: center;
+  min-height: 36px;
   margin-bottom: var(--spacing-sm);
-  position: sticky;
-  top: 0;
+  flex: 0 0 auto;
+}
+
+.voice-call-modal__minimize {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  transform: translateY(-50%);
   z-index: 2;
-  background: var(--color-white);
-  padding-bottom: var(--spacing-xs);
-}
-
-.voice-call-modal__head h3 {
-  margin: 0;
-  font-size: 1.05rem;
-  font-weight: 600;
-  color: var(--color-text, var(--color-dark));
-}
-
-.voice-call-modal__close {
-  border: 1px solid var(--color-border);
-  background: var(--color-white);
-  font-size: 1.35rem;
-  line-height: 1;
-  cursor: pointer;
-  color: var(--color-text, var(--color-dark));
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
+  width: 36px;
+  height: 36px;
   display: grid;
   place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--color-border) 45%, white);
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.voice-call-modal__minimize:hover {
+  background: color-mix(in srgb, var(--color-border) 80%, white);
+}
+
+.voice-call-modal__minimize svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* Свёрнуто: оверлей не перекрывает страницу; справа внизу — PageNavWidget */
+.voice-call-modal.voice-call-modal--minimized {
+  inset: auto auto max(16px, env(safe-area-inset-bottom)) 16px;
+  display: block;
+  background: transparent;
+  pointer-events: none;
+}
+
+.voice-call-modal__mini {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 96px);
+  padding: 8px 8px 8px 16px;
+  border-radius: 999px;
+  background: #1d1f24;
+  color: #fff;
+  box-shadow: 0 8px 24px color-mix(in srgb, #000 35%, transparent);
+  pointer-events: auto;
+}
+
+.voice-call-modal__mini-dot {
   flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #22c55e;
+  animation: voice-call-mini-pulse 1.6s ease-in-out infinite;
 }
 
-.voice-call-modal__close:hover {
-  background: var(--color-light, #f5f5f5);
+@keyframes voice-call-mini-pulse {
+  50% { opacity: 0.35; }
 }
 
-.voice-call-modal__close-icon {
+.voice-call-modal__mini-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 0.9rem;
+  font-weight: 500;
+}
+
+.voice-call-modal__mini-time {
+  flex-shrink: 0;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
+.voice-call-modal__mini-btn {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  cursor: pointer;
+}
+
+.voice-call-modal__mini-btn:hover {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+.voice-call-modal__mini-btn svg {
   width: 18px;
   height: 18px;
+}
+
+.voice-call-modal__mini-btn--hangup {
+  background: var(--color-danger, #dc2626);
+}
+
+.voice-call-modal__mini-btn--hangup:hover {
+  background: color-mix(in srgb, var(--color-danger, #dc2626) 85%, #000);
+}
+
+.voice-call-modal__mini-btn--hangup svg {
+  transform: rotate(135deg);
+}
+
+.voice-call-modal__modes {
+  display: flex;
+  align-self: center;
+  gap: 4px;
+  width: min(220px, 100%);
+  padding: 4px;
+  margin: 0 auto;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-border) 45%, white);
+  flex: 0 0 auto;
+}
+
+.voice-call-modal__mode {
+  flex: 1 1 0;
+  min-width: 0;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  border-radius: 999px;
+  padding: 8px 18px;
+  font-size: 0.95rem;
+  font-weight: 500;
+  color: var(--color-text-light, #667);
+  cursor: pointer;
+}
+
+.voice-call-modal__mode.is-active {
+  background: var(--color-white);
+  color: var(--color-text);
+  box-shadow: 0 1px 4px color-mix(in srgb, #000 12%, transparent);
+}
+
+.voice-call-modal__mode:disabled:not(.is-active) {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .voice-call-modal__body {
@@ -920,11 +1269,27 @@ onUnmounted(() => {
   color: var(--color-text);
 }
 
-.voice-call-modal__hint-line {
-  margin: var(--spacing-sm) 0 0;
-  font-size: 0.95rem;
-  color: var(--color-text-light, #667);
-  max-width: 32ch;
+.voice-call-modal__consent {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: var(--spacing-sm);
+  font-size: 0.85rem;
+  line-height: 1.35;
+  white-space: nowrap;
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.voice-call-modal__consent input {
+  flex-shrink: 0;
+  margin: 0;
+}
+
+.voice-call-modal__consent a {
+  color: var(--color-primary);
+  text-decoration: underline;
 }
 
 .voice-call-modal__packages {
@@ -959,8 +1324,8 @@ onUnmounted(() => {
 }
 
 .voice-call-modal__fab {
-  width: 96px;
-  height: 96px;
+  width: 80px;
+  height: 80px;
   border: 0;
   border-radius: 50%;
   display: grid;
@@ -986,8 +1351,8 @@ onUnmounted(() => {
 }
 
 .voice-call-modal__fab-icon {
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   fill: none;
   stroke: currentColor;
 }
@@ -1104,6 +1469,17 @@ onUnmounted(() => {
 
 .voice-call-modal__text-link:hover {
   filter: brightness(0.92);
+}
+
+.voice-call-modal__text-link--cancel {
+  border: 1px solid color-mix(in srgb, var(--color-danger) 28%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-danger) 10%, white);
+  color: var(--color-danger);
+  font-weight: 600;
+  text-decoration: none;
+  margin-top: 36px;
+  padding: 8px 18px;
 }
 
 .voice-call-modal__hint {

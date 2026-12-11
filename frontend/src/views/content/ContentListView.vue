@@ -21,10 +21,18 @@
     <AdminPageShell :show-close="true" :fallback="{ name: 'crm' }">
       <HubGrid>
         <HubCard
-          v-if="isEditor && canAccessPath('/content/moderation')"
+          v-if="!isAuthenticated || (isEditor && canAccessPath('/content/moderation'))"
+          :disabled="!isAuthenticated"
           :title="t('content.list.moderation.title')"
           :description="t('content.list.moderation.description')"
           @open="goToModeration"
+        />
+        <HubCard
+          v-if="!isAuthenticated || (isEditor && canAccessPath('/content/traffic'))"
+          :disabled="!isAuthenticated"
+          title="Аналитика посещений"
+          description="Посетители, просмотры, популярные страницы, источники и устройства"
+          @open="goToTraffic"
         />
         <HubCard
           v-if="canAccessPath('/content/published')"
@@ -33,31 +41,36 @@
           @open="goToPublished"
         />
         <HubCard
-          v-if="canAccessPath('/content/internal')"
+          v-if="!isAuthenticated || canAccessPath('/content/internal')"
+          :disabled="!isAuthenticated"
           :title="t('content.list.internal.title')"
           :description="t('content.list.internal.description')"
           @open="goToInternal"
         />
         <HubCard
-          v-if="canAccessPath('/content/templates')"
+          v-if="!isAuthenticated || canAccessPath('/content/templates')"
+          :disabled="!isAuthenticated"
           :title="t('content.list.templates.title')"
           :description="t('content.list.templates.description')"
           @open="goToTemplates"
         />
         <HubCard
-          v-if="canAccessPath('/content/settings')"
+          v-if="!isAuthenticated || canAccessPath('/content/settings')"
+          :disabled="!isAuthenticated"
           :title="t('content.list.settings.title')"
           :description="t('content.list.settings.description')"
           @open="goToContentSettings"
         />
         <HubCard
-          v-if="canAccessPath('/content/system-messages/table')"
+          v-if="!isAuthenticated || canAccessPath('/content/system-messages/table')"
+          :disabled="!isAuthenticated"
           :title="t('content.list.systemMessages.title')"
           :description="t('content.list.systemMessages.description')"
           @open="goToSystemMessages"
         />
         <HubCard
-          v-if="isEditor && canAccessPath('/content/media')"
+          v-if="!isAuthenticated || (isEditor && canAccessPath('/content/media'))"
+          :disabled="!isAuthenticated"
           :title="t('content.list.media.title')"
           :description="t('content.list.media.description')"
           @open="goToMedia"
@@ -99,6 +112,7 @@ onMounted(() => {
 function goToTemplates() { router.push({ name: 'content-templates' }); }
 function goToMedia() { router.push({ name: 'content-media' }); }
 function goToModeration() { router.push({ name: 'content-moderation' }); }
+function goToTraffic() { router.push({ name: 'content-traffic' }); }
 function goToPublished() { router.push({ name: 'content-published' }); }
 function goToContentSettings() { router.push({ name: 'content-settings' }); }
 function goToInternal() { router.push({ name: 'content-internal' }); }

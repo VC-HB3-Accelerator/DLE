@@ -19,7 +19,15 @@ export default function useBlockchainNetworks() {
     try {
       const { data } = await axios.get('/settings/rpc');
       const networksArr = data.data || [];
-      networks.value = networksArr.map(n => ({
+      // Несколько RPC на одну сеть — в списке сетей одна строка на network_id (первая по порядку БД)
+      const seenNetworkIds = new Set();
+      const uniqueNetworks = networksArr.filter((n) => {
+        const key = String(n.network_id || '');
+        if (seenNetworkIds.has(key)) return false;
+        seenNetworkIds.add(key);
+        return true;
+      });
+      networks.value = uniqueNetworks.map(n => ({
         value: n.network_id,
         label: n.network_id, // Можно заменить на красивое имя, если появится
         url: n.rpc_url

@@ -15,143 +15,172 @@
       <section
         ref="videoPanelRef"
         class="live-panel video-panel"
-        :class="{ 'is-fullscreen': videoFullscreen, 'has-chat-open': chatVisible }"
+        :class="{ 'is-fullscreen': videoFullscreen }"
       >
         <div class="video-panel-head">
           <h3>{{ t('contacts.conference.live.videoTitle') }}</h3>
-          <div class="video-panel-head-actions">
-            <el-button
-              v-if="videoFullscreen && isConferenceHost"
-              size="small"
-              type="danger"
-              plain
-              :loading="ending"
-              @click="endConference"
+        </div>
+        <div
+          class="video-stage-wrap"
+          :class="{
+            'has-left-dock': showTranscriptDock,
+            'has-right-dock': showRightDock,
+            'is-narrow': isNarrowLive,
+          }"
+        >
+          <aside
+            v-if="showTranscriptDock"
+            class="live-dock live-dock--left"
+            :style="leftDockStyle"
+          >
+            <div class="live-side-panel">
+              <div class="live-side-panel__head">
+                <h3>{{ t('contacts.conference.live.transcriptTitle') }}</h3>
+                <button
+                  type="button"
+                  class="live-side-panel__close"
+                  :title="t('contacts.conference.live.transcriptTitle')"
+                  :aria-label="t('contacts.conference.live.transcriptTitle')"
+                  @click="closeTranscriptDock"
+                >
+                  <UiGlyph name="times" :size="16" />
+                </button>
+              </div>
+              <div class="transcript-log live-side-panel__body">
+                <el-empty
+                  v-if="!voiceTranscriptItems.length"
+                  :description="t('contacts.conference.live.transcriptEmpty')"
+                />
+                <div
+                  v-for="item in voiceTranscriptItems"
+                  :key="`v-${item.id || item._key}`"
+                  class="transcript-line"
+                >
+                  <el-tag size="small">{{ roleLabel(item.role) }}</el-tag>
+                  <span>{{ displayVoiceText(item) }}</span>
+                  <span v-if="voiceSubtitle(item)" class="chat-original">{{ voiceSubtitle(item) }}</span>
+                </div>
+              </div>
+            </div>
+          </aside>
+          <div
+            v-if="showTranscriptDock && !isNarrowLive"
+            class="live-splitter"
+            role="separator"
+            aria-orientation="vertical"
+            @mousedown.prevent="startDockResize('left', $event)"
+            @touchstart.prevent="startDockResize('left', $event)"
+          />
+
+          <div class="video-stage-center">
+            <div class="video-stage-main">
+              <div class="video-stage video-stage-split">
+                <div class="video-tile">
+                  <div class="video-tile-label">{{ t('contacts.conference.live.videoYou') }}</div>
+                  <!--
+                    Mount без Vue-детей: LiveKit attach/clearContainer ломает vnode
+                    (emitsOptions on null) если плейсхолдер внутри того же ref.
+                  -->
+                  <div class="video-mount-wrap">
+                    <div ref="localVideoMount" class="video-mount"></div>
+                    <div v-if="!cameraOn && !screenOn" class="video-placeholder small">
+                      {{ t('contacts.conference.live.videoStubLocal') }}
+                    </div>
+                  </div>
+                </div>
+                <div class="video-tile">
+                  <div class="video-tile-label">{{ t('contacts.conference.live.videoPeer') }}</div>
+                  <div class="video-mount-wrap">
+                    <div ref="remoteVideoMount" class="video-mount"></div>
+                    <div v-if="livekitStatus !== 'connected'" class="video-placeholder small">
+                      {{ livekitHint }}
+                    </div>
+                    <div v-else-if="!hasRemoteVideo" class="video-placeholder small">
+                      {{ t('contacts.conference.live.videoWaitingPeer') }}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div v-if="interpretCaption" class="interpret-caption interpret-caption--overlay">
+                <span class="interpret-caption-label">{{ t('contacts.conference.live.interpretCaption') }}</span>
+                <span>{{ interpretCaption }}</span>
+              </div>
+            </div>
+
+            <div class="video-controls-bar" role="toolbar" :aria-label="t('contacts.conference.live.videoTitle')">
+            <button
+              type="button"
+              class="video-icon-btn"
+              :class="{ 'is-on': micOn, 'is-muted': !micOn }"
+              :disabled="livekitConnecting || interpretationRunning || mediaBusy"
+              :title="micOn ? t('contacts.conference.live.videoMicOff') : t('contacts.conference.live.videoMicOn')"
+              :aria-label="micOn ? t('contacts.conference.live.videoMicOff') : t('contacts.conference.live.videoMicOn')"
+              @click="toggleMic"
             >
-              {{ t('contacts.conference.live.end') }}
-            </el-button>
-            <el-button v-if="videoFullscreen" size="small" @click="leaveRoom">
-              {{ t('contacts.conference.live.leave') }}
-            </el-button>
-            <el-button size="small" @click="toggleVideoFullscreen">
-              {{
+              <UiGlyph :name="micOn ? 'mic' : 'mic-off'" :size="20" />
+            </button>
+            <button
+              type="button"
+              class="video-icon-btn"
+              :class="{ 'is-on': cameraOn, 'is-muted': !cameraOn }"
+              :disabled="livekitConnecting || mediaBusy"
+              :title="cameraOn ? t('contacts.conference.live.videoCameraOff') : t('contacts.conference.live.videoCameraOn')"
+              :aria-label="cameraOn ? t('contacts.conference.live.videoCameraOff') : t('contacts.conference.live.videoCameraOn')"
+              @click="toggleCamera"
+            >
+              <UiGlyph :name="cameraOn ? 'camera' : 'camera-off'" :size="20" />
+            </button>
+            <button
+              v-if="isEditor"
+              type="button"
+              class="video-icon-btn"
+              :class="{ 'is-on': screenOn }"
+              :disabled="livekitConnecting || mediaBusy"
+              :title="screenOn ? t('contacts.conference.live.videoScreenOff') : t('contacts.conference.live.videoScreenOn')"
+              :aria-label="screenOn ? t('contacts.conference.live.videoScreenOff') : t('contacts.conference.live.videoScreenOn')"
+              @click="toggleScreen"
+            >
+              <UiGlyph name="screen" :size="20" />
+            </button>
+            <button
+              type="button"
+              class="video-icon-btn"
+              :title="
                 videoFullscreen
                   ? t('contacts.conference.live.videoFullscreenExit')
                   : t('contacts.conference.live.videoFullscreen')
-              }}
-            </el-button>
-          </div>
-        </div>
-        <div class="video-stage video-stage-split">
-          <div class="video-tile">
-            <div class="video-tile-label">{{ t('contacts.conference.live.videoYou') }}</div>
-            <!--
-              Mount без Vue-детей: LiveKit attach/clearContainer ломает vnode
-              (emitsOptions on null) если плейсхолдер внутри того же ref.
-            -->
-            <div class="video-mount-wrap">
-              <div ref="localVideoMount" class="video-mount"></div>
-              <div v-if="!cameraOn && !screenOn" class="video-placeholder small">
-                {{ t('contacts.conference.live.videoStubLocal') }}
-              </div>
-            </div>
-          </div>
-          <div class="video-tile">
-            <div class="video-tile-label">{{ t('contacts.conference.live.videoPeer') }}</div>
-            <div class="video-mount-wrap">
-              <div ref="remoteVideoMount" class="video-mount"></div>
-              <div v-if="livekitStatus !== 'connected'" class="video-placeholder small">
-                {{ livekitHint }}
-              </div>
-              <div v-else-if="!hasRemoteVideo" class="video-placeholder small">
-                {{ t('contacts.conference.live.videoWaitingPeer') }}
-              </div>
-            </div>
-          </div>
-        </div>
-        <div v-if="interpretCaption" class="interpret-caption">
-          <span class="interpret-caption-label">{{ t('contacts.conference.live.interpretCaption') }}</span>
-          <span>{{ interpretCaption }}</span>
-        </div>
-        <div class="video-actions">
-          <el-button
-            size="small"
-            :loading="livekitConnecting"
-            :type="livekitStatus === 'connected' ? 'success' : 'primary'"
-            @click="onConnectRoomClick"
-          >
-            {{
-              livekitStatus === 'connected'
-                ? t('contacts.conference.live.videoRoomOn')
-                : t('contacts.conference.live.videoRoomConnect')
-            }}
-          </el-button>
-          <el-button
-            size="small"
-            :loading="mediaBusy"
-            :disabled="livekitConnecting || interpretationRunning"
-            :type="micOn ? 'primary' : 'default'"
-            @click="toggleMic"
-          >
-            {{
-              micOn
-                ? t('contacts.conference.live.videoMicOff')
-                : t('contacts.conference.live.videoMicOn')
-            }}
-          </el-button>
-          <el-button
-            size="small"
-            :loading="mediaBusy"
-            :disabled="livekitConnecting"
-            :type="cameraOn ? 'primary' : 'default'"
-            @click="toggleCamera"
-          >
-            {{
-              cameraOn
-                ? t('contacts.conference.live.videoCameraOff')
-                : t('contacts.conference.live.videoCameraOn')
-            }}
-          </el-button>
-          <el-button
-            v-if="isEditor"
-            size="small"
-            :loading="mediaBusy"
-            :disabled="livekitConnecting"
-            :type="screenOn ? 'primary' : 'default'"
-            @click="toggleScreen"
-          >
-            {{
-              screenOn
-                ? t('contacts.conference.live.videoScreenOff')
-                : t('contacts.conference.live.videoScreenOn')
-            }}
-          </el-button>
-          <el-button size="small" @click="toggleVideoFullscreen">
-            {{
-              videoFullscreen
-                ? t('contacts.conference.live.videoFullscreenExit')
-                : t('contacts.conference.live.videoFullscreen')
-            }}
-          </el-button>
-          <el-button
-            size="small"
-            :type="chatVisible ? 'primary' : 'default'"
-            @click="toggleChatPanel"
-          >
-            {{
-              chatVisible
-                ? t('contacts.conference.live.chatHide')
-                : t('contacts.conference.live.chatShow')
-            }}
-          </el-button>
-          <template v-if="canPickListenLanguage">
-            <label class="video-lang-label">{{ t('contacts.conference.live.listenLanguage') }}</label>
+              "
+              :aria-label="
+                videoFullscreen
+                  ? t('contacts.conference.live.videoFullscreenExit')
+                  : t('contacts.conference.live.videoFullscreen')
+              "
+              @click="toggleVideoFullscreen"
+            >
+              <UiGlyph name="expand" :size="20" />
+            </button>
+            <button
+              type="button"
+              class="video-icon-btn video-icon-btn--chat"
+              :class="{ 'is-on': chatVisible }"
+              :title="chatVisible ? t('contacts.conference.live.chatHide') : t('contacts.conference.live.chatShow')"
+              :aria-label="chatVisible ? t('contacts.conference.live.chatHide') : t('contacts.conference.live.chatShow')"
+              @click="toggleChatPanel"
+            >
+              <UiGlyph name="chat" :size="20" />
+              <span v-if="chatUnread > 0" class="chat-unread-badge" aria-hidden="true">
+                {{ chatUnread > 99 ? '99+' : chatUnread }}
+              </span>
+            </button>
             <el-select
+              v-if="canPickListenLanguage"
               :model-value="myListenLanguage"
               filterable
               size="small"
-              class="video-lang-select"
+              class="video-lang-select video-lang-select--overlay"
               :loading="langSaving"
+              :title="t('contacts.conference.live.listenLanguage')"
               @change="onListenLanguageChange"
             >
               <el-option
@@ -161,43 +190,225 @@
                 :value="lang.value"
               />
             </el-select>
-          </template>
-          <el-button
-            v-if="canUseInterpretation"
-            size="small"
-            :type="interpretationRunning ? 'warning' : 'success'"
-            :loading="interpretationToggling"
-            :disabled="livekitStatus !== 'connected'"
-            @click="toggleInterpretation"
+            <button
+              v-if="canUseInterpretation"
+              type="button"
+              class="video-icon-btn"
+              :class="{ 'is-warn': interpretationRunning && interpretStatus === 'connected', 'is-on': !interpretationRunning }"
+              :disabled="livekitStatus !== 'connected' || interpretationToggling"
+              :title="
+                interpretationRunning && interpretStatus === 'connected'
+                  ? t('contacts.conference.live.stopInterpretation')
+                  : t('contacts.conference.live.startInterpretation')
+              "
+              :aria-label="
+                interpretationRunning && interpretStatus === 'connected'
+                  ? t('contacts.conference.live.stopInterpretation')
+                  : t('contacts.conference.live.startInterpretation')
+              "
+              @click="toggleInterpretation"
+            >
+              <UiGlyph name="globe" :size="20" />
+            </button>
+            <button
+              v-if="interpretationRunning"
+              type="button"
+              class="video-icon-btn"
+              :class="{ 'is-on': transcriptVisible }"
+              :title="t('contacts.conference.live.transcriptTitle')"
+              :aria-label="t('contacts.conference.live.transcriptTitle')"
+              @click="toggleTranscriptSheet"
+            >
+              <UiGlyph name="file" :size="20" />
+            </button>
+            <template v-if="isEditor">
+              <button
+                v-if="agentEnabled && !agentRunning"
+                type="button"
+                class="video-icon-btn is-on"
+                :disabled="livekitStatus !== 'connected' || agentStarting"
+                :title="t('contacts.conference.live.startAgent')"
+                :aria-label="t('contacts.conference.live.startAgent')"
+                @click="startAgent"
+              >
+                <UiGlyph name="play" :size="20" />
+              </button>
+              <button
+                v-else-if="agentEnabled && agentRunning"
+                type="button"
+                class="video-icon-btn"
+                :class="agentMuted ? 'is-on' : 'is-warn'"
+                :disabled="muteSaving"
+                :title="agentMuted
+                  ? t('contacts.conference.live.unmuteAgent')
+                  : t('contacts.conference.live.muteAgent')"
+                :aria-label="agentMuted
+                  ? t('contacts.conference.live.unmuteAgent')
+                  : t('contacts.conference.live.muteAgent')"
+                @click="toggleMute"
+              >
+                <UiGlyph :name="agentMuted ? 'play' : 'pause'" :size="20" />
+              </button>
+              <button
+                type="button"
+                class="video-icon-btn"
+                :title="agentEnabled
+                  ? t('contacts.conference.live.openAgentSettings')
+                  : t('contacts.conference.live.agentEnableInSettings')"
+                :aria-label="agentEnabled
+                  ? t('contacts.conference.live.openAgentSettings')
+                  : t('contacts.conference.live.agentEnableInSettings')"
+                @click="goAgent"
+              >
+                <UiGlyph name="settings" :size="20" />
+              </button>
+              <button
+                type="button"
+                class="video-icon-btn"
+                :class="{ 'is-on': coachVisible }"
+                :title="t('contacts.conference.live.coachTitle')"
+                :aria-label="t('contacts.conference.live.coachTitle')"
+                @click="toggleCoachSheet"
+              >
+                <UiGlyph name="edit" :size="20" />
+              </button>
+            </template>
+            <button
+              v-if="isConferenceHost"
+              type="button"
+              class="video-icon-btn is-on"
+              :disabled="confirmNotifying"
+              :title="t('contacts.conference.live.confirmCall')"
+              :aria-label="t('contacts.conference.live.confirmCall')"
+              @click="confirmCallNotify"
+            >
+              <UiGlyph name="check" :size="20" />
+            </button>
+            <button
+              v-if="isConferenceHost"
+              type="button"
+              class="video-icon-btn is-danger"
+              :disabled="ending"
+              :title="t('contacts.conference.live.end')"
+              :aria-label="t('contacts.conference.live.end')"
+              @click="endConference"
+            >
+              <UiGlyph name="stop" :size="20" />
+            </button>
+            <button
+              type="button"
+              class="video-icon-btn is-danger"
+              :title="t('contacts.conference.live.leave')"
+              :aria-label="t('contacts.conference.live.leave')"
+              @click="leaveRoom"
+            >
+              <UiGlyph name="phone" :size="20" />
+            </button>
+            </div>
+          </div>
+
+          <div
+            v-if="showRightDock && !isNarrowLive"
+            class="live-splitter"
+            role="separator"
+            aria-orientation="vertical"
+            @mousedown.prevent="startDockResize('right', $event)"
+            @touchstart.prevent="startDockResize('right', $event)"
+          />
+          <div
+            v-if="showRightDock"
+            class="live-dock live-dock--right"
+            :style="rightDockStyle"
           >
-            {{
-              interpretationRunning && interpretStatus === 'connected'
-                ? t('contacts.conference.live.stopInterpretation')
-                : t('contacts.conference.live.startInterpretation')
-            }}
-          </el-button>
-          <el-button
-            v-if="isConferenceHost"
-            size="small"
-            type="success"
-            :loading="confirmNotifying"
-            @click="confirmCallNotify"
-          >
-            {{ t('contacts.conference.live.confirmCall') }}
-          </el-button>
-          <el-button
-            v-if="isConferenceHost"
-            size="small"
-            type="danger"
-            plain
-            :loading="ending"
-            @click="endConference"
-          >
-            {{ t('contacts.conference.live.end') }}
-          </el-button>
-          <el-button size="small" type="danger" @click="leaveRoom">
-            {{ t('contacts.conference.live.leave') }}
-          </el-button>
+            <aside v-if="chatVisible" class="live-side-panel">
+              <div class="live-side-panel__head">
+                <h3>{{ t('contacts.conference.live.chatShow') }}</h3>
+                <button
+                  type="button"
+                  class="live-side-panel__close"
+                  :title="t('contacts.conference.live.chatHide')"
+                  :aria-label="t('contacts.conference.live.chatHide')"
+                  @click="chatVisible = false"
+                >
+                  <UiGlyph name="times" :size="16" />
+                </button>
+              </div>
+              <div class="chat-compose live-side-panel__compose">
+                <el-input
+                  v-model="chatDraft"
+                  :placeholder="t('contacts.conference.live.chatPlaceholder')"
+                  @keyup.enter="sendChat"
+                />
+                <el-button type="primary" :disabled="!chatDraft.trim()" @click="sendChat">
+                  {{ t('common.send') }}
+                </el-button>
+              </div>
+              <div class="chat-log live-side-panel__body">
+                <el-empty
+                  v-if="!visibleChatItems.length"
+                  :description="t('contacts.conference.live.chatEmpty')"
+                />
+                <div
+                  v-for="item in visibleChatItems"
+                  :key="item.id || item._key"
+                  class="chat-line"
+                >
+                  <span class="chat-role">{{ roleLabel(item.role) }}</span>
+                  <div class="chat-texts">
+                    <span>{{ displayChatText(item) }}</span>
+                    <span v-if="chatSubtitle(item)" class="chat-original">{{ chatSubtitle(item) }}</span>
+                  </div>
+                </div>
+              </div>
+            </aside>
+
+            <aside v-if="isEditor && coachVisible" class="live-side-panel">
+              <div class="live-side-panel__head">
+                <h3>{{ t('contacts.conference.live.coachTitle') }}</h3>
+                <button
+                  type="button"
+                  class="live-side-panel__close"
+                  :title="t('contacts.conference.live.coachTitle')"
+                  :aria-label="t('contacts.conference.live.coachTitle')"
+                  @click="coachVisible = false"
+                >
+                  <UiGlyph name="times" :size="16" />
+                </button>
+              </div>
+              <p class="coach-hint">{{ t('contacts.conference.live.coachHint') }}</p>
+              <el-input
+                v-model="coachDraft"
+                type="textarea"
+                :rows="3"
+                :placeholder="t('contacts.conference.live.coachPlaceholder')"
+              />
+              <div class="coach-actions">
+                <el-button
+                  type="primary"
+                  :loading="coachSaving"
+                  :disabled="!coachDraft.trim()"
+                  @click="sendCoach"
+                >
+                  {{ t('contacts.conference.live.coachSend') }}
+                </el-button>
+                <el-button
+                  :type="pttListening ? 'danger' : 'default'"
+                  @mousedown.prevent="startPtt"
+                  @mouseup.prevent="stopPtt"
+                  @mouseleave="stopPtt"
+                  @touchstart.prevent="startPtt"
+                  @touchend.prevent="stopPtt"
+                >
+                  {{ pttListening
+                    ? t('contacts.conference.live.pttHold')
+                    : t('contacts.conference.live.ptt') }}
+                </el-button>
+              </div>
+              <ul v-if="coachRules.length" class="coach-list">
+                <li v-for="rule in coachRules" :key="rule.id">{{ rule.body }}</li>
+              </ul>
+            </aside>
+          </div>
         </div>
         <p v-if="livekitStatus !== 'connected'" class="video-hint">
           {{ t('contacts.conference.live.videoJoinHint') }}
@@ -206,146 +417,25 @@
           {{ t('contacts.conference.live.videoEnableHint') }}
         </p>
       </section>
-
-      <section
-        v-if="interpretationRunning"
-        class="live-panel transcript-panel"
-      >
-        <h3>{{ t('contacts.conference.live.transcriptTitle') }}</h3>
-        <div class="transcript-log">
-          <el-empty
-            v-if="!voiceTranscriptItems.length"
-            :description="t('contacts.conference.live.transcriptEmpty')"
-          />
-          <div
-            v-for="item in voiceTranscriptItems"
-            :key="`v-${item.id || item._key}`"
-            class="transcript-line"
-          >
-            <el-tag size="small">{{ roleLabel(item.role) }}</el-tag>
-            <span>{{ displayVoiceText(item) }}</span>
-            <span v-if="voiceSubtitle(item)" class="chat-original">{{ voiceSubtitle(item) }}</span>
-          </div>
-        </div>
-      </section>
-
-      <section v-if="chatVisible" class="live-panel chat-panel">
-        <div class="chat-compose">
-          <el-input
-            v-model="chatDraft"
-            :placeholder="t('contacts.conference.live.chatPlaceholder')"
-            @keyup.enter="sendChat"
-          />
-          <el-button type="primary" :disabled="!chatDraft.trim()" @click="sendChat">
-            {{ t('common.send') }}
-          </el-button>
-        </div>
-        <div class="chat-log">
-          <el-empty
-            v-if="!visibleChatItems.length"
-            :description="t('contacts.conference.live.chatEmpty')"
-          />
-          <div
-            v-for="item in visibleChatItems"
-            :key="item.id || item._key"
-            class="chat-line"
-          >
-            <span class="chat-role">{{ roleLabel(item.role) }}</span>
-            <div class="chat-texts">
-              <span>{{ displayChatText(item) }}</span>
-              <span v-if="chatSubtitle(item)" class="chat-original">{{ chatSubtitle(item) }}</span>
-            </div>
-          </div>
-        </div>
-      </section>
     </div>
-
-    <div v-if="isEditor" class="live-actions">
-      <div class="live-actions-agent">
-        <el-button
-          v-if="!agentEnabled"
-          plain
-          @click="goAgent"
-        >
-          {{ t('contacts.conference.live.agentEnableInSettings') }}
-        </el-button>
-        <el-button
-          v-else-if="!agentRunning"
-          type="primary"
-          :loading="agentStarting"
-          :disabled="livekitStatus !== 'connected'"
-          @click="startAgent"
-        >
-          {{ t('contacts.conference.live.startAgent') }}
-        </el-button>
-        <el-button
-          v-else
-          :type="agentMuted ? 'success' : 'warning'"
-          :loading="muteSaving"
-          @click="toggleMute"
-        >
-          {{ agentMuted
-            ? t('contacts.conference.live.unmuteAgent')
-            : t('contacts.conference.live.muteAgent') }}
-        </el-button>
-        <el-button plain @click="goAgent">
-          {{ t('contacts.conference.live.openAgentSettings') }}
-        </el-button>
-      </div>
-    </div>
-
-    <section v-if="isEditor" class="live-panel coach-panel">
-      <h3>{{ t('contacts.conference.live.coachTitle') }}</h3>
-      <p class="coach-hint">{{ t('contacts.conference.live.coachHint') }}</p>
-      <el-input
-        v-model="coachDraft"
-        type="textarea"
-        :rows="3"
-        :placeholder="t('contacts.conference.live.coachPlaceholder')"
-      />
-      <div class="coach-actions">
-        <el-button
-          type="primary"
-          :loading="coachSaving"
-          :disabled="!coachDraft.trim()"
-          @click="sendCoach"
-        >
-          {{ t('contacts.conference.live.coachSend') }}
-        </el-button>
-        <el-button
-          :type="pttListening ? 'danger' : 'default'"
-          @mousedown.prevent="startPtt"
-          @mouseup.prevent="stopPtt"
-          @mouseleave="stopPtt"
-          @touchstart.prevent="startPtt"
-          @touchend.prevent="stopPtt"
-        >
-          {{ pttListening
-            ? t('contacts.conference.live.pttHold')
-            : t('contacts.conference.live.ptt') }}
-        </el-button>
-      </div>
-      <ul v-if="coachRules.length" class="coach-list">
-        <li v-for="rule in coachRules" :key="rule.id">{{ rule.body }}</li>
-      </ul>
-    </section>
   </div>
 </template>
 
 <script setup>
-import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import PageCloseButton from '@/components/PageCloseButton.vue';
+import UiGlyph from '@/components/UiGlyph.vue';
 import conferenceService from '@/services/conferenceService';
+import websocketServiceModule from '@/services/websocketService';
 import { usePermissions } from '@/composables/usePermissions';
 import { useAuthContext } from '@/composables/useAuth';
 import { createConferenceRealtimeController } from '@/composables/useConferenceRealtime';
 import {
   createConferenceLivekitController,
   captureConferenceCameraTrack,
-  captureConferenceMedia,
   attachCapturedPreview
 } from '@/composables/useConferenceLivekit';
 import { createConferenceInterpretationController } from '@/composables/useConferenceInterpretation';
@@ -360,6 +450,7 @@ const route = useRoute();
 const router = useRouter();
 const { isEditor } = usePermissions();
 const { userId } = useAuthContext();
+const { websocketService } = websocketServiceModule;
 const speechLanguages = CONFERENCE_SPEECH_LANGUAGES;
 const langSaving = ref(false);
 
@@ -372,7 +463,114 @@ const loading = ref(false);
 const session = ref(null);
 const chatDraft = ref('');
 const chatVisible = ref(false);
+const coachVisible = ref(false);
+const transcriptVisible = ref(false);
+const isNarrowLive = ref(false);
 const coachDraft = ref('');
+const DOCK_WIDTH_MIN = 180;
+const DOCK_WIDTH_MAX = 520;
+const DOCK_WIDTH_DEFAULT = 280;
+const leftDockWidth = ref(DOCK_WIDTH_DEFAULT);
+const rightDockWidth = ref(DOCK_WIDTH_DEFAULT);
+const leftDockStyle = computed(() => {
+  if (isNarrowLive.value) return {};
+  return {
+    flex: `0 0 ${leftDockWidth.value}px`,
+    width: `${leftDockWidth.value}px`,
+    maxWidth: 'none',
+  };
+});
+const rightDockStyle = computed(() => {
+  if (isNarrowLive.value) return {};
+  return {
+    flex: `0 0 ${rightDockWidth.value}px`,
+    width: `${rightDockWidth.value}px`,
+    maxWidth: 'none',
+  };
+});
+
+const showTranscriptDock = computed(
+  () => interpretationRunning.value && transcriptVisible.value,
+);
+const showRightDock = computed(
+  () => chatVisible.value || (isEditor.value && coachVisible.value),
+);
+
+let dockResizeCleanup = null;
+let narrowMediaQuery = null;
+
+function syncNarrowLive() {
+  isNarrowLive.value = Boolean(narrowMediaQuery?.matches);
+}
+
+function closeTranscriptDock() {
+  transcriptVisible.value = false;
+}
+
+function toggleTranscriptSheet() {
+  transcriptVisible.value = !transcriptVisible.value;
+  if (transcriptVisible.value) {
+    chatVisible.value = false;
+    coachVisible.value = false;
+  }
+}
+
+function toggleChatPanel() {
+  chatVisible.value = !chatVisible.value;
+  if (chatVisible.value && isNarrowLive.value) {
+    transcriptVisible.value = false;
+    coachVisible.value = false;
+  }
+}
+
+function toggleCoachSheet() {
+  coachVisible.value = !coachVisible.value;
+  if (coachVisible.value && isNarrowLive.value) {
+    chatVisible.value = false;
+    transcriptVisible.value = false;
+  }
+}
+
+function clampDockWidth(px) {
+  return Math.min(DOCK_WIDTH_MAX, Math.max(DOCK_WIDTH_MIN, Math.round(px)));
+}
+
+function clientXFromEvent(event) {
+  if (event?.touches?.length) return event.touches[0].clientX;
+  if (event?.changedTouches?.length) return event.changedTouches[0].clientX;
+  return event?.clientX ?? 0;
+}
+
+function startDockResize(side, event) {
+  if (dockResizeCleanup) dockResizeCleanup();
+  const startX = clientXFromEvent(event);
+  const startWidth = side === 'left' ? leftDockWidth.value : rightDockWidth.value;
+  const onMove = (ev) => {
+    const x = clientXFromEvent(ev);
+    const dx = x - startX;
+    if (side === 'left') {
+      leftDockWidth.value = clampDockWidth(startWidth + dx);
+    } else {
+      rightDockWidth.value = clampDockWidth(startWidth - dx);
+    }
+  };
+  const onUp = () => {
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('mouseup', onUp);
+    window.removeEventListener('touchmove', onMove);
+    window.removeEventListener('touchend', onUp);
+    window.removeEventListener('touchcancel', onUp);
+    document.body.classList.remove('conference-dock-resizing');
+    dockResizeCleanup = null;
+  };
+  document.body.classList.add('conference-dock-resizing');
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
+  window.addEventListener('touchmove', onMove, { passive: false });
+  window.addEventListener('touchend', onUp);
+  window.addEventListener('touchcancel', onUp);
+  dockResizeCleanup = onUp;
+}
 const transcriptItems = ref([]);
 const coachRules = ref([]);
 const agentRunning = ref(false);
@@ -401,6 +599,19 @@ const lastInterpretLine = ref(null);
 const interpretStatus = ref('disconnected');
 const interpretationRunning = ref(false);
 const interpretationToggling = ref(false);
+
+watch(interpretationRunning, (on) => {
+  if (on) {
+    transcriptVisible.value = !isNarrowLive.value;
+  } else {
+    transcriptVisible.value = false;
+  }
+});
+
+watch(isNarrowLive, (narrow) => {
+  if (!interpretationRunning.value) return;
+  if (narrow) transcriptVisible.value = false;
+});
 
 let realtime = null;
 let interpretation = null;
@@ -556,6 +767,26 @@ const visibleChatItems = computed(() =>
   )
 );
 
+// Непрочитанные в чате: только набранные собеседником (source='chat'), пока панель закрыта.
+// История до входа в эфир не считается — граница ставится по первой загрузке.
+const chatSeenId = ref(null);
+const chatFromPeer = computed(() => {
+  const mine = isConferenceHost.value ? 'host' : 'participant';
+  return (transcriptItems.value || []).filter(
+    (i) => i.source === 'chat' && (i.role === 'host' || i.role === 'participant') && i.role !== mine
+  );
+});
+const chatLastPeerId = computed(() =>
+  chatFromPeer.value.reduce((max, i) => Math.max(max, Number(i.id) || 0), 0)
+);
+const chatUnread = computed(() => {
+  if (chatVisible.value || chatSeenId.value == null) return 0;
+  return chatFromPeer.value.filter((i) => Number(i.id) > chatSeenId.value).length;
+});
+watch([chatVisible, chatLastPeerId], ([visible, lastId]) => {
+  if (visible && chatSeenId.value != null) chatSeenId.value = lastId;
+});
+
 /** Голосовой транскрипт: agent + participant + host (синхрон) */
 const voiceTranscriptItems = computed(() =>
   (transcriptItems.value || []).filter((i) => {
@@ -649,6 +880,7 @@ function applyLive(data) {
   }
   if (Array.isArray(data.transcript)) {
     transcriptItems.value = data.transcript;
+    if (chatSeenId.value == null) chatSeenId.value = chatLastPeerId.value;
   }
   // Команды Realtime обрабатывает только владелец (primary / solo host)
   if (canUseAgentRealtime.value) {
@@ -1077,33 +1309,44 @@ function cameraErrorMessage(e) {
   return e?.response?.data?.error || e?.message || t('contacts.conference.live.videoCameraError');
 }
 
-async function connectLivekit({ silent = false } = {}) {
-  if (livekit?.connected) {
-    if (!silent) ElMessage.success(t('contacts.conference.live.videoRoomReady'));
-    return true;
-  }
+/**
+ * Отдельной кнопки входа нет: в комнату подключает первое включение микрофона, камеры или экрана.
+ * Ошибка подключения помечена roomError — её текст показываем как есть.
+ */
+async function ensureRoom() {
+  if (livekit?.connected) return;
   livekitConnecting.value = true;
   try {
     await ensureLivekit();
-    if (!silent) ElMessage.success(t('contacts.conference.live.videoRoomReady'));
-    return true;
   } catch (e) {
     const raw = e?.response?.data?.error || e?.message || '';
     const isPc =
       /could not establish pc connection|pc connection|ice connection|peerconnection/i.test(
         String(raw)
       );
-    const msg = isPc
-      ? t('contacts.conference.live.videoLivekitPcError')
-      : raw || t('contacts.conference.live.videoLivekitError');
-    if (silent) {
-      ElMessage.warning(msg);
-    } else {
-      ElMessage.error(msg);
-    }
-    return false;
+    const error = new Error(
+      isPc
+        ? t('contacts.conference.live.videoLivekitPcError')
+        : raw || t('contacts.conference.live.videoLivekitError')
+    );
+    error.roomError = true;
+    throw error;
   } finally {
     livekitConnecting.value = false;
+  }
+  ElMessage.success(t('contacts.conference.live.videoRoomReady'));
+  try {
+    if (canUseAgentRealtime.value && agentEnabled.value) {
+      await getRealtimeController().preparePlayback();
+    }
+    if (canUseInterpretation.value) {
+      await getInterpretationController().preparePlayback();
+    }
+    if (interpretationRunning.value) {
+      await syncInterpretationRuntime();
+    }
+  } catch {
+    /* звук агента и перевода включается и их собственными кнопками */
   }
 }
 
@@ -1117,7 +1360,7 @@ async function enableCameraFromGesture() {
       await livekit.setScreenEnabled(false);
       screenOn.value = false;
     }
-    await ensureLivekit();
+    await ensureRoom();
     const media = captured?.mediaStreamTrack;
     if (!media || media.readyState !== 'live') {
       throw new Error(t('contacts.conference.live.videoCameraError'));
@@ -1134,95 +1377,30 @@ async function enableCameraFromGesture() {
   }
 }
 
-/** Клик по «Подключить» — с user gesture включаем камеру и сразу публикуем. */
-async function onConnectRoomClick() {
-  if (livekit?.connected) {
-    if (!cameraOn.value) await toggleCamera();
-    return;
-  }
-  mediaBusy.value = true;
-  let captured = null;
-  try {
-    const media = await captureConferenceMedia({ withAudio: true });
-    captured = media.videoTrack || null;
-    sharedMicStream?.getTracks?.().forEach((track) => track.stop());
-    sharedMicStream = media.audioStream || null;
-
-    if (captured) {
-      attachCapturedPreview(captured, localVideoMount.value);
-      cameraOn.value = true;
-    } else {
-      ElMessage.error(t('contacts.conference.live.videoCameraError'));
-    }
-
-    // Сначала комната + публикация камеры/мика — до Realtime/перевода.
-    // Иначе на Android трек успевает умереть за лишними await.
-    const roomConnected = await connectLivekit({ silent: false });
-    if (!roomConnected) {
-      cameraOn.value = false;
-      return;
-    }
-    if (captured && livekit?.connected) {
-      const mediaTrack = captured.mediaStreamTrack;
-      if (!mediaTrack || mediaTrack.readyState !== 'live') {
-        throw new Error(t('contacts.conference.live.videoCameraError'));
-      }
-      await livekit.setCameraEnabled(true, captured);
-      captured = null;
-    }
-
-    if (sharedMicStream && livekit?.connected) {
-      const micTrack = sharedMicStream.getAudioTracks()[0];
-      if (micTrack && micTrack.readyState === 'live') {
-        try {
-          await livekit.publishMicrophoneTrack(micTrack.clone());
-          micOn.value = true;
-        } catch {
-          /* мик отдельно — камера важнее */
-        }
-      }
-    }
-
-    if (canUseAgentRealtime.value && agentEnabled.value) {
-      await getRealtimeController().preparePlayback();
-    }
-    if (canUseInterpretation.value) {
-      await getInterpretationController().preparePlayback();
-    }
-    if (interpretationRunning.value) {
-      await syncInterpretationRuntime();
-    }
-  } catch (e) {
-    cameraOn.value = false;
-    ElMessage.error(cameraErrorMessage(e));
-  } finally {
-    if (captured) {
-      try {
-        captured.stop();
-      } catch {
-        /* ignore */
-      }
-    }
-    mediaBusy.value = false;
-  }
-}
-
+/** Микрофон берём в этом же клике, до подключения к комнате, — иначе телефон блокирует доступ. */
 async function toggleMic() {
   mediaBusy.value = true;
+  let track = null;
   try {
-    await ensureLivekit();
-    const next = !micOn.value;
-    if (next) {
-      const stream = await ensureSharedMic({ allowCapture: true });
-      const track = stream.getAudioTracks()[0]?.clone();
-      if (!track) throw new Error(t('contacts.conference.live.videoMicError'));
-      await livekit.publishMicrophoneTrack(track);
-    } else {
-      await livekit.setMicrophoneEnabled(false);
+    if (micOn.value) {
+      if (livekit?.connected) await livekit.setMicrophoneEnabled(false);
+      micOn.value = false;
+      return;
     }
-    micOn.value = next;
+    const stream = await ensureSharedMic({ allowCapture: true });
+    track = stream?.getAudioTracks()[0]?.clone() || null;
+    if (!track) throw new Error(t('contacts.conference.live.videoMicError'));
+    await ensureRoom();
+    await livekit.publishMicrophoneTrack(track);
+    track = null;
+    micOn.value = true;
   } catch (e) {
-    ElMessage.error(e?.response?.data?.error || t('contacts.conference.live.videoMicError'));
+    track?.stop();
+    ElMessage.error(
+      e?.roomError
+        ? e.message
+        : e?.response?.data?.error || t('contacts.conference.live.videoMicError')
+    );
   } finally {
     mediaBusy.value = false;
   }
@@ -1231,13 +1409,11 @@ async function toggleMic() {
 async function toggleCamera() {
   mediaBusy.value = true;
   try {
-    const next = !cameraOn.value;
-    if (next) {
+    if (!cameraOn.value) {
       await enableCameraFromGesture();
       return;
     }
-    await ensureLivekit();
-    await livekit.setCameraEnabled(false);
+    if (livekit?.connected) await livekit.setCameraEnabled(false);
     cameraOn.value = false;
   } catch (e) {
     ElMessage.error(cameraErrorMessage(e));
@@ -1249,17 +1425,25 @@ async function toggleCamera() {
 async function toggleScreen() {
   mediaBusy.value = true;
   try {
-    await ensureLivekit();
-    const next = !screenOn.value;
-    if (next && cameraOn.value) {
+    if (screenOn.value) {
+      if (livekit?.connected) await livekit.setScreenEnabled(false);
+      screenOn.value = false;
+      return;
+    }
+    await ensureRoom();
+    if (cameraOn.value) {
       await livekit.setCameraEnabled(false);
       cameraOn.value = false;
     }
-    await livekit.setScreenEnabled(next);
-    screenOn.value = next;
+    await livekit.setScreenEnabled(true);
+    screenOn.value = true;
   } catch (e) {
     if (e?.name !== 'NotAllowedError') {
-      ElMessage.error(e?.response?.data?.error || t('contacts.conference.live.videoScreenError'));
+      ElMessage.error(
+        e?.roomError
+          ? e.message
+          : e?.response?.data?.error || t('contacts.conference.live.videoScreenError')
+      );
     }
   } finally {
     mediaBusy.value = false;
@@ -1282,18 +1466,7 @@ async function exitVideoFullscreen() {
   videoFullscreen.value = false;
 }
 
-/** Чат снаружи video-panel: в native fullscreen его не видно — сначала свернуть. */
-async function toggleChatPanel() {
-  if (chatVisible.value) {
-    chatVisible.value = false;
-    return;
-  }
-  if (document.fullscreenElement || videoFullscreen.value) {
-    await exitVideoFullscreen();
-  }
-  chatVisible.value = true;
-}
-
+/** Чат — боковая панель поверх stage, fullscreen не сворачиваем. */
 async function toggleVideoFullscreen() {
   const el = videoPanelRef.value;
   if (!el) return;
@@ -1497,7 +1670,7 @@ function goBack(nav = {}) {
     if (sid) {
       router.push({ name: 'hub-conference', params: { sessionId: String(sid) } });
     } else {
-      router.push({ name: 'hub-conferences' });
+      router.push({ name: 'personal-calls' });
     }
     return;
   }
@@ -1538,6 +1711,25 @@ async function leaveRoom() {
   goBack(nav);
 }
 
+async function forceLeaveRoom() {
+  await exitVideoFullscreen();
+  stopLocalMedia();
+  livekit?.disconnect();
+  realtime?.disconnect();
+  interpretation?.disconnect();
+}
+
+async function handleAuthRevoked(payload = {}) {
+  if (payload?.userId && userId.value && Number(payload.userId) !== Number(userId.value)) return;
+  if (!liveViewActive) return;
+  liveViewActive = false;
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = null;
+  await forceLeaveRoom();
+  ElMessage.warning(t('contacts.conference.live.authRevoked'));
+  router.replace({ name: 'home' });
+}
+
 async function handleRemoteEnded() {
   if (remoteEndedHandled || ending.value || !liveViewActive) return;
   remoteEndedHandled = true;
@@ -1547,18 +1739,29 @@ async function handleRemoteEnded() {
 
 function goAgent() {
   exitVideoFullscreen().finally(() => {
-    if (route.name === 'hub-conference-live') {
-      router.push({ name: 'hub-conference-agent', params: { sessionId: String(sessionId.value) } });
-      return;
-    }
-    router.push({ name: 'contact-conference-agent', params: { id: route.params.id } });
+    const sid = String(sessionId.value || resolveConferenceId() || '').trim();
+    router.push({
+      name: 'ai-conference-agent-settings',
+      query: sid ? { from: sid } : {},
+    });
   });
 }
 
 onMounted(async () => {
   liveViewActive = true;
   registerPageCloseHandler?.(leaveRoom);
+  if (userId.value) websocketService.connect(userId.value);
+  websocketService.on('auth-revoked', handleAuthRevoked);
   document.addEventListener('fullscreenchange', syncFullscreenState);
+  if (typeof window !== 'undefined' && window.matchMedia) {
+    narrowMediaQuery = window.matchMedia('(max-width: 768px)');
+    syncNarrowLive();
+    if (narrowMediaQuery.addEventListener) {
+      narrowMediaQuery.addEventListener('change', syncNarrowLive);
+    } else if (narrowMediaQuery.addListener) {
+      narrowMediaQuery.addListener(syncNarrowLive);
+    }
+  }
   await load();
   if (!liveViewActive) return;
   pollTimer = setInterval(pollLive, 3000);
@@ -1567,6 +1770,16 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   liveViewActive = false;
+  websocketService.off('auth-revoked', handleAuthRevoked);
+  if (dockResizeCleanup) dockResizeCleanup();
+  if (narrowMediaQuery) {
+    if (narrowMediaQuery.removeEventListener) {
+      narrowMediaQuery.removeEventListener('change', syncNarrowLive);
+    } else if (narrowMediaQuery.removeListener) {
+      narrowMediaQuery.removeListener(syncNarrowLive);
+    }
+    narrowMediaQuery = null;
+  }
   if (interpretReconnectTimer) {
     clearTimeout(interpretReconnectTimer);
     interpretReconnectTimer = null;
@@ -1606,7 +1819,7 @@ onBeforeUnmount(() => {
 .live-layout {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 0;
   width: 100%;
   flex: 1;
   min-height: 0;
@@ -1621,45 +1834,6 @@ onBeforeUnmount(() => {
   min-width: 0;
   width: 100%;
   box-sizing: border-box;
-}
-
-.chat-panel {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  flex: 0 0 auto;
-}
-
-.chat-panel .chat-compose {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  margin: 0 0 12px;
-  flex: 0 0 auto;
-}
-
-.chat-panel .chat-compose .el-input {
-  flex: 1 1 220px;
-  min-width: 160px;
-}
-
-.chat-panel .chat-log {
-  flex: 0 1 auto;
-  min-height: 100px;
-  max-height: 220px;
-  margin-bottom: 0;
-}
-
-.transcript-panel {
-  width: 100%;
-  flex: 0 0 auto;
-}
-
-.coach-panel {
-  width: 100%;
-  margin-top: 8px;
-  flex: 0 0 auto;
 }
 
 .live-panel h3 {
@@ -1680,33 +1854,156 @@ onBeforeUnmount(() => {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
-  min-height: 0;
+  min-height: min(70vh, 640px);
   position: relative;
   z-index: 1;
+  overflow: hidden;
 }
 
-/* Чат открыт — видео не растягивается на весь экран и не наезжает на кнопки */
-.video-panel.has-chat-open {
-  flex: 0 1 auto;
+.video-stage-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 280px;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 0;
 }
 
-.video-panel.has-chat-open .video-stage,
-.video-panel.has-chat-open .video-stage-split {
-  flex: 0 1 auto;
-  min-height: 200px;
-  height: auto;
+.video-stage-center {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
-.video-panel.has-chat-open .video-mount-wrap,
-.video-panel.has-chat-open .video-mount {
-  min-height: 180px;
-  height: 180px;
+.video-stage-main {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.live-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.live-splitter {
+  flex: 0 0 8px;
+  width: 8px;
+  margin: 0 2px;
+  border-radius: 999px;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+  position: relative;
+  align-self: stretch;
+}
+
+.live-splitter::after {
+  content: '';
+  position: absolute;
+  top: 12%;
+  bottom: 12%;
+  left: 50%;
+  width: 3px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.55);
+}
+
+.live-splitter:hover::after,
+.live-splitter:active::after {
+  background: var(--color-primary, #409eff);
+}
+
+.live-side-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border, #d1d5db);
+  background: var(--color-white, #fff);
+  overflow: hidden;
+}
+
+.live-side-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex: 0 0 auto;
+}
+
+.live-side-panel__head h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  color: var(--color-primary, #1f2a37);
+}
+
+.live-side-panel__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.06);
+  color: #374151;
+  cursor: pointer;
+}
+
+.live-side-panel__compose {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 0 0 8px;
+  flex: 0 0 auto;
+}
+
+.live-side-panel__compose .el-input {
+  flex: 1 1 140px;
+  min-width: 120px;
+}
+
+.live-side-panel__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.live-side-panel .coach-hint {
+  margin: 0 0 8px;
+}
+
+.live-side-panel .coach-actions {
+  margin-top: 8px;
+}
+
+.live-side-panel .coach-list {
+  margin: 8px 0 0;
+  overflow: auto;
 }
 
 .video-stage {
   position: relative;
   flex: 1 1 auto;
-  min-height: 42vh;
+  min-height: 0;
   border-radius: 6px;
   overflow: hidden;
   background: #1a1f2b;
@@ -1718,7 +2015,118 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 8px;
   height: 100%;
-  min-height: 42vh;
+  min-height: 0;
+}
+
+.video-controls-bar {
+  position: relative;
+  z-index: 5;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: 14px;
+  background: rgba(12, 14, 20, 0.88);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+  flex: 0 0 auto;
+}
+
+.video-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+
+.video-icon-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.video-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.video-icon-btn--chat {
+  position: relative;
+}
+
+.chat-unread-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.video-icon-btn.is-on {
+  background: var(--color-primary, #409eff);
+  color: #fff;
+}
+
+.video-icon-btn.is-muted {
+  background: rgba(255, 255, 255, 0.08);
+  color: #f3a6a6;
+}
+
+.video-icon-btn.is-warn {
+  background: #e6a23c;
+  color: #fff;
+}
+
+.video-icon-btn.is-danger {
+  background: #c0392b;
+  color: #fff;
+}
+
+.video-icon-btn.is-busy {
+  opacity: 0.7;
+}
+
+.video-lang-select--overlay {
+  width: 118px;
+  flex: 0 0 auto;
+}
+
+.video-lang-select--overlay :deep(.el-select__wrapper) {
+  min-height: 36px;
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: none;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+
+.video-lang-select--overlay :deep(.el-select__selected-item),
+.video-lang-select--overlay :deep(.el-select__placeholder),
+.video-lang-select--overlay :deep(.el-select__caret) {
+  color: #fff;
 }
 
 .video-tile {
@@ -1738,7 +2146,7 @@ onBeforeUnmount(() => {
 .video-mount-wrap {
   position: relative;
   flex: 1 1 auto;
-  min-height: 280px;
+  min-height: 160px;
   height: auto;
   border-radius: 6px;
   overflow: hidden;
@@ -1748,7 +2156,7 @@ onBeforeUnmount(() => {
 .video-mount {
   width: 100%;
   height: 100%;
-  min-height: 280px;
+  min-height: 160px;
   background: #111;
   position: relative;
   z-index: 1;
@@ -1770,14 +2178,6 @@ onBeforeUnmount(() => {
   object-fit: contain;
   display: block;
   background: #000;
-}
-
-.video-panel-head-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
 }
 
 /* Native Fullscreen: только :fullscreen. Класс .is-fullscreen — для UI-флагов,
@@ -1844,33 +2244,14 @@ onBeforeUnmount(() => {
   font-size: 0.85rem;
 }
 
-.video-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 10px;
-  flex: 0 0 auto;
-  position: relative;
-  z-index: 2;
-}
-
-.video-lang-label {
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-  margin-left: 4px;
-  white-space: nowrap;
-}
-
-.video-lang-select {
-  width: 180px;
-}
-
 .video-hint {
   margin: 8px 0 0;
   font-size: var(--font-size-xs);
   color: var(--color-warning);
   flex: 0 0 auto;
+  position: relative;
+  z-index: 2;
+  line-height: 1.35;
 }
 
 .interpret-caption {
@@ -1883,6 +2264,20 @@ onBeforeUnmount(() => {
   line-height: 1.35;
 }
 
+.interpret-caption--overlay {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 4;
+  margin: 0;
+  pointer-events: none;
+}
+
+.video-panel:fullscreen .video-controls-bar {
+  background: rgba(12, 14, 20, 0.92);
+}
+
 .interpret-caption-label {
   display: block;
   margin-bottom: 2px;
@@ -1891,17 +2286,99 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 768px) {
+  .conference-live.page-with-close {
+    min-height: calc(100dvh - 56px);
+  }
+
+  .live-meta {
+    display: none;
+  }
+
+  .live-layout {
+    margin-top: 0;
+  }
+
+  .video-panel {
+    min-height: calc(100dvh - 120px);
+    padding: 8px;
+    border-radius: 0;
+    border-left: none;
+    border-right: none;
+  }
+
+  .video-panel-head {
+    display: none;
+  }
+
+  .video-hint {
+    display: none;
+  }
+
+  .video-stage-wrap {
+    flex-direction: row;
+    min-height: 0;
+  }
+
   .video-stage-split {
     grid-template-columns: 1fr;
+    gap: 6px;
+    padding: 6px;
+  }
+
+  .video-stage-center,
+  .video-stage-main {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+  }
+
+  .video-controls-bar {
+    flex-wrap: wrap;
+    justify-content: center;
+    overflow-x: hidden;
+    gap: 8px;
+    padding: 10px 8px calc(10px + env(safe-area-inset-bottom, 0px));
+    border-radius: 16px;
+  }
+
+  .video-icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .video-lang-select--overlay {
+    width: min(160px, 42vw);
+  }
+
+  .live-splitter {
+    display: none;
+  }
+
+  .live-dock {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    flex: none !important;
+    padding: calc(12px + env(safe-area-inset-top, 0px)) 12px calc(12px + env(safe-area-inset-bottom, 0px));
+    background: var(--color-white, #fff);
+    box-sizing: border-box;
+  }
+
+  .live-dock .live-side-panel {
+    flex: 1 1 auto;
+    height: 100%;
+    border-radius: 12px;
   }
 }
 
-.chat-log,
-.transcript-log {
-  min-height: 140px;
-  max-height: 220px;
-  overflow: auto;
-  margin-bottom: 10px;
+.live-side-panel__body.chat-log,
+.live-side-panel__body.transcript-log {
+  min-height: 0;
+  max-height: none;
+  margin-bottom: 0;
 }
 
 .chat-line,
@@ -1937,25 +2414,6 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
-.live-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 18px;
-  flex: 0 0 auto;
-}
-
-.live-actions-interpretation,
-.live-actions-agent,
-.live-actions-room {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
 .coach-hint {
   margin: 0 0 8px;
   color: var(--color-text-light);
@@ -1967,12 +2425,16 @@ onBeforeUnmount(() => {
   padding-left: 18px;
 }
 
-@media (max-width: 768px) {
-  .live-actions {
-    flex-direction: column;
-    align-items: stretch;
-  }
-}
-
 /* TZ package C: bp normalized */
+</style>
+
+<style>
+body.conference-dock-resizing {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+body.conference-dock-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
 </style>

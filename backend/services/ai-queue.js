@@ -437,11 +437,31 @@ class AIQueue extends EventEmitter {
       }, 30000);
 
       let response;
+      let coalescedCacheHit = false;
       try {
-        response = await axios.post(`${ollamaUrl}/api/chat`, requestBody, {
-          timeout: requestTimeout,
-          signal: abortController.signal
-        });
+        if (cacheKey) {
+          const cachedComputation = await aiCache.getOrCompute(
+            cacheKey,
+            () => axios.post(`${ollamaUrl}/api/chat`, requestBody, {
+              timeout: requestTimeout,
+              signal: abortController.signal
+            }),
+            'llm',
+            {
+              cacheValue: (httpResponse) => httpResponse?.data?.message?.content || '',
+              shouldCache: (value) => Boolean(value),
+            }
+          );
+          coalescedCacheHit = cachedComputation.cacheHit;
+          response = coalescedCacheHit
+            ? { data: { message: { content: cachedComputation.value } } }
+            : cachedComputation.value;
+        } else {
+          response = await axios.post(`${ollamaUrl}/api/chat`, requestBody, {
+            timeout: requestTimeout,
+            signal: abortController.signal
+          });
+        }
       } finally {
         clearInterval(progressInterval);
       }
@@ -460,19 +480,8 @@ class AIQueue extends EventEmitter {
 
       const responseTime = Date.now() - startTime;
 
-      if (cacheKey) {
-        const cacheValue = typeof result === 'string' ? result : (result.response || '');
-        if (cacheValue) {
-          try {
-            aiCache.set(cacheKey, cacheValue);
-          } catch (cacheError) {
-            logger.warn(`[AIQueue] Не удалось сохранить в кэш: ${cacheError.message}`);
-          }
-        }
-      }
-
       this.updateRequestStatus(task.id, 'completed', result, null, responseTime);
-      this.emit(`task_${task.id}_completed`, { response: result, fromCache: false });
+      this.emit(`task_${task.id}_completed`, { response: result, fromCache: coalescedCacheHit });
       logger.info(`[AIQueue] ✅ Задача ${task.id} выполнена за ${responseTime}ms`);
     } catch (error) {
       const aborted = error?.code === 'ERR_CANCELED'

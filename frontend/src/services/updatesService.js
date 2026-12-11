@@ -6,13 +6,13 @@
 import api from '../api/axios';
 
 export async function fetchUpdatesStatus() {
-  const response = await api.get('/updates/status');
+  const response = await api.get('/updates/admin/status');
   return response.data?.data || {};
 }
 
 export async function fetchLatestUpdate() {
   try {
-    const response = await api.get('/updates/latest');
+    const response = await api.get('/updates/admin/latest');
     return response.data?.data || null;
   } catch (error) {
     if (error.response?.status === 404) {
@@ -20,6 +20,11 @@ export async function fetchLatestUpdate() {
     }
     throw error;
   }
+}
+
+export async function fetchPublicUpdateInfo() {
+  const response = await api.get('/updates/public');
+  return response.data?.data || {};
 }
 
 /** Скачать pack в папку приложения и запустить update.sh на этом инстансе. */

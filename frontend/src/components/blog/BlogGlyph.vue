@@ -34,6 +34,18 @@
       stroke-linejoin="round"
       d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"
     />
+    <!-- Чат с автором/редактором: два пузыря -->
+    <g
+      v-else-if="name === 'messages'"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M16 3H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1v4l4-4h6a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2Z" />
+      <path d="M18 8h1a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-1v3l-3-3H9" />
+    </g>
     <!-- Шара: бумажный самолётик -->
     <g
       v-else-if="name === 'share'"
@@ -184,6 +196,32 @@
       <circle cx="12" cy="12" r="1.85" />
       <circle cx="12" cy="18.5" r="1.85" />
     </g>
+    <!-- Развернуть на весь экран -->
+    <g
+      v-else-if="name === 'expand'"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M14 4h6v6" />
+      <path d="M20 4 13 11" />
+      <path d="M10 20H4v-6" />
+      <path d="M4 20 11 13" />
+    </g>
+    <!-- Закрыть -->
+    <g
+      v-else-if="name === 'close'"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M18 6 6 18" />
+      <path d="m6 6 12 12" />
+    </g>
   </svg>
 </template>
 
@@ -192,7 +230,7 @@ defineProps({
   name: {
     type: String,
     required: true,
-    validator: (v) => ['heart', 'comment', 'share', 'views', 'phone', 'bookmark', 'bell', 'ask', 'check', 'settings', 'filter', 'pin', 'play', 'image', 'book', 'more'].includes(v),
+    validator: (v) => ['heart', 'comment', 'messages', 'share', 'views', 'phone', 'bookmark', 'bell', 'ask', 'check', 'settings', 'filter', 'pin', 'play', 'image', 'book', 'more', 'expand', 'close'].includes(v),
   },
   filled: { type: Boolean, default: false },
   /** Пиксельный размер SVG (атрибуты width/height); CSS родителя может переопределить. */

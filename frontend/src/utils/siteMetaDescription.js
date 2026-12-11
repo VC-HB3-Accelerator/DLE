@@ -59,6 +59,13 @@ function resolveOgImage(state) {
   return { url: custom || DEFAULT_OG_IMAGE, hidden: false };
 }
 
+function hasPageSpecificMeta(pathname) {
+  const path = String(pathname || '').replace(/\/+$/, '');
+  return path.startsWith('/obyavleniya/')
+    || path.startsWith('/content/published/')
+    || /^\/store\/[^/]+$/.test(path);
+}
+
 function applySiteMeta(state) {
   const custom = String(state?.description || '').trim();
   const headerTitle = String(state?.headerTitle || '').trim();
@@ -66,27 +73,29 @@ function applySiteMeta(state) {
   const title = buildPageTitle(headerTitle, headerDescription, custom);
   const siteName = siteNameFromHeaderTitle(headerTitle, custom);
   const og = resolveOgImage(state);
+  const preservePageMeta = hasPageSpecificMeta(window.location.pathname);
 
-  updateOrCreateMeta('description', custom);
-  updateOrCreateMeta('og:description', custom, 'property');
-  updateOrCreateMeta('twitter:description', custom);
-  updateOrCreateMeta('og:title', title, 'property');
-  updateOrCreateMeta('twitter:title', title);
+  if (!preservePageMeta) {
+    updateOrCreateMeta('description', custom);
+    updateOrCreateMeta('og:description', custom, 'property');
+    updateOrCreateMeta('twitter:description', custom);
+    updateOrCreateMeta('og:title', title, 'property');
+    updateOrCreateMeta('twitter:title', title);
+  }
   updateOrCreateMeta('og:site_name', siteName, 'property');
 
-  if (og.hidden) {
+  // Фавикон ставит useSiteBrand — с ?v=, тем же адресом, что у логотипа шапки (иначе файл качается дважды)
+  if (!preservePageMeta && og.hidden) {
     removeMeta('og:image', 'property');
     removeMeta('twitter:image');
     updateOrCreateMeta('twitter:card', 'summary');
-    applyFavicon('/favicon.ico');
-  } else {
+  } else if (!preservePageMeta) {
     updateOrCreateMeta('og:image', og.url, 'property');
     updateOrCreateMeta('twitter:image', og.url);
     updateOrCreateMeta(
       'twitter:card',
       og.url && og.url !== DEFAULT_OG_IMAGE ? 'summary_large_image' : 'summary'
     );
-    applyFavicon(og.url);
   }
 
   if (window.location.pathname === '/' || window.location.pathname === '') {
@@ -162,4 +171,4 @@ export function setCachedSiteMetaDescription(text, extras = {}) {
   return applySiteMetaDescription(text, extras);
 }
 
-export { applyFavicon, DEFAULT_OG_IMAGE };
+export { applyFavicon, hasPageSpecificMeta, DEFAULT_OG_IMAGE };

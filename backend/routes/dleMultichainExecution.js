@@ -110,7 +110,7 @@ router.post('/get-proposal-multichain-info', async (req, res) => {
     console.error('[DLE Multichain] Ошибка при получении информации о предложении:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении информации о предложении: ' + error.message
+      error: 'Ошибка при получении информации о предложении'
     });
   }
 });

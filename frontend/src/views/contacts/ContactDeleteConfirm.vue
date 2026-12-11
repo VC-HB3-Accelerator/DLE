@@ -32,7 +32,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue';
+import { ref, onMounted, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { errorMessageMatches } from '../../utils/i18nErrorMatch';
 import { useRoute, useRouter } from 'vue-router';
@@ -45,16 +45,16 @@ const router = useRouter();
 const contact = ref(null);
 const isLoading = ref(true);
 
+const clearContactData = () => { contact.value = null; };
+const refreshContactData = () => { loadContact(); };
+
 onMounted(() => {
-  window.addEventListener('clear-application-data', () => {
-    console.log('[ContactDeleteConfirm] Clearing contact data');
-    contact.value = null;
-  });
-  
-  window.addEventListener('refresh-application-data', () => {
-    console.log('[ContactDeleteConfirm] Refreshing contact data');
-    loadContact();
-  });
+  window.addEventListener('clear-application-data', clearContactData);
+  window.addEventListener('refresh-application-data', refreshContactData);
+});
+onUnmounted(() => {
+  window.removeEventListener('clear-application-data', clearContactData);
+  window.removeEventListener('refresh-application-data', refreshContactData);
 });
 const isDeleting = ref(false);
 const error = ref('');

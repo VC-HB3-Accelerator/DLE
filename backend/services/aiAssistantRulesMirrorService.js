@@ -43,7 +43,9 @@ async function upsertCell(rowId, columnId, value, key) {
 async function findTableByNames(names) {
   const tables = await encryptedDb.getData('user_tables', {});
   const set = new Set(names);
-  return (tables || []).find((t) => set.has(String(t.name || '').trim())) || null;
+  return [...(tables || [])]
+    .sort((a, b) => Number(a.id) - Number(b.id))
+    .find((t) => set.has(String(t.name || '').trim())) || null;
 }
 
 async function findTagsTable() {

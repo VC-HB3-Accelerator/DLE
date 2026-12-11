@@ -102,10 +102,19 @@ function runInWorker(html) {
 
 function isLocalCmsMediaUrl(url) {
   if (!url || typeof url !== 'string') return false;
-  if (/\/api\/uploads\/media\/\d+\/file/i.test(url)) return true;
-  if (/\/api\/v\/[A-Za-z0-9_-]+/.test(url)) return true;
-  if (/(?:^|[^a-zA-Z0-9])\/v\/[A-Za-z0-9_-]+/.test(url)) return true;
-  return false;
+  try {
+    const configuredBase = process.env.BASE_URL || process.env.FRONTEND_URL || 'https://local.invalid';
+    const base = new URL(configuredBase);
+    const parsed = new URL(url, base);
+    if (parsed.origin !== base.origin) return false;
+    return (
+      /^\/api\/uploads\/media\/\d+\/file\/?$/i.test(parsed.pathname)
+      || /^\/api\/v\/[A-Za-z0-9_-]+\/?$/.test(parsed.pathname)
+      || /^\/v\/[A-Za-z0-9_-]+\/?$/.test(parsed.pathname)
+    );
+  } catch (_) {
+    return false;
+  }
 }
 
 function rewriteLocalVideoIframes(html) {
@@ -134,4 +143,4 @@ function jsonLdString(value) {
   return JSON.stringify(value).replace(/</g, '\\u003c');
 }
 
-module.exports = { sanitizeCmsHtml, jsonLdString, CMS_HTML_SANITIZE };
+module.exports = { sanitizeCmsHtml, jsonLdString, isLocalCmsMediaUrl, CMS_HTML_SANITIZE };

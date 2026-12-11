@@ -227,16 +227,8 @@ async function ragAnswer({ tableId, userQuestion, product = null, threshold = nu
     }
   }
   
-  // Проверяем кэш (используем ai-cache вместо ragCache)
-  // Включаем tagIds в ключ кэша для учета фильтрации по тегам
-  if (isAiCacheEnabled()) {
-    const cacheKey = aiCache.generateKeyForRAG(tableId, userQuestion, product, userId, userTagIds);
-    const cached = aiCache.getWithTTL(cacheKey, 'rag');
-    if (cached) {
-      console.log(`[RAG] Возврат RAG результата из кэша (userId=${userId}, tagIds=${userTagIds ? userTagIds.join(',') : 'null'})`);
-      return cached;
-    }
-  }
+  const cacheKey = aiCache.generateKeyForRAG(tableId, userQuestion, product, userId, userTagIds);
+  const computeRagResult = async () => {
   
   // Фильтрация по тегам пользователя ДО получения данных
   const filteredRowIds = await getFilteredRowIdsByTags(tableId, userId);
@@ -336,15 +328,16 @@ async function ragAnswer({ tableId, userQuestion, product = null, threshold = nu
   
   console.log(`[RAG] Final result:`, result);
   
-  // Кэшируем результат (используем ai-cache вместо ragCache)
-  // Используем те же tagIds, что и для проверки кэша
-  if (isAiCacheEnabled()) {
-    const cacheKey = aiCache.generateKeyForRAG(tableId, userQuestion, product, userId, userTagIds);
-    aiCache.setWithType(cacheKey, result, 'rag');
-    console.log(`[RAG] Результат сохранен в кэш (userId=${userId}, tagIds=${userTagIds ? userTagIds.join(',') : 'null'})`);
-  }
-  
-  return result;
+    return result;
+  };
+
+  if (!isAiCacheEnabled()) return computeRagResult();
+  const cachedResult = await aiCache.getOrCompute(cacheKey, computeRagResult, 'rag');
+  console.log(
+    `[RAG] ${cachedResult.cacheHit ? 'Возврат результата из кэша' : 'Результат рассчитан и сохранен'} `
+    + `(userId=${userId}, tagIds=${userTagIds ? userTagIds.join(',') : 'null'})`
+  );
+  return cachedResult.value;
 }
 
 /**
@@ -570,6 +563,7 @@ async function executeToolCall(toolCall, userId, toolCtx = {}) {
           return { error: 'Теги CRM только у пользователя с карточкой. Гостю тег не ставится.' };
         }
         const { applyAudienceTagUpdate, matchWelcomeHint, hasExplicitRoleConfirm } = require('./assistantTurnContext');
+        const { history = [], userQuestion = '' } = toolCtx;
         if (matchWelcomeHint(userQuestion) && !hasExplicitRoleConfirm({ history, userQuestion })) {
           return { error: 'Кнопка welcome / «хочу узнать о…» — тема, не тег ЦА. Тег только после явного самоопределения.' };
         }

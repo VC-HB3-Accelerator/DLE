@@ -11,11 +11,10 @@
 -->
 
 <template>
-  <BaseLayout>
-    <AdminPageShell
+  <AdminPageShell
       :title="$t('settings.ai.email.pageTitle')"
       :show-close="true"
-      fallback="/settings/ai"
+      fallback="/settings/security/integrations"
       variant="panel"
     >
               <form v-if="editMode" @submit.prevent="saveEmailSettings" class="settings-form">
@@ -74,16 +73,14 @@
             <button type="button" class="btn btn-danger" @click="clearEmailSettings">{{ $t('settings.ai.email.clear') }}</button>
           </div>
         </div>
-    </AdminPageShell>
-  </BaseLayout>
+  </AdminPageShell>
 </template>
 
 <script setup>
 import { useI18n } from 'vue-i18n';
 const { t } = useI18n();
-import BaseLayout from '@/components/BaseLayout.vue';
 import AdminPageShell from '@/components/admin/AdminPageShell.vue';
-import { reactive, ref, onMounted, watch } from 'vue';
+import { reactive, ref, onMounted, onUnmounted, watch } from 'vue';
 import api from '@/api/axios';
 import { useAuthContext } from '@/composables/useAuth';
 
@@ -103,18 +100,31 @@ const editMode = ref(false);
 
 const auth = useAuthContext();
 
-// Подписываемся на централизованные события очистки и обновления данных
+const clearApplicationData = () => {
+  Object.assign(form, {
+    smtpHost: '',
+    smtpPort: 465,
+    smtpUser: '',
+    smtpPassword: '',
+    imapHost: '',
+    imapPort: 993,
+    imapUser: '',
+    imapPassword: '',
+    fromEmail: ''
+  });
+  Object.assign(original, JSON.parse(JSON.stringify(form)));
+  editMode.value = false;
+};
+const refreshApplicationData = () => { loadEmailSettings(); };
+
 onMounted(() => {
-  window.addEventListener('clear-application-data', () => {
-    console.log('[EmailSettingsView] Clearing Email settings data');
-    // Очищаем данные при выходе из системы
-    settings.value = { smtpHost: '', smtpPort: '', smtpUser: '', smtpPass: '', enabled: false };
-  });
-  
-  window.addEventListener('refresh-application-data', () => {
-    console.log('[EmailSettingsView] Refreshing Email settings data');
-    loadEmailSettings(); // Обновляем данные при входе в систему
-  });
+  window.addEventListener('clear-application-data', clearApplicationData);
+  window.addEventListener('refresh-application-data', refreshApplicationData);
+});
+
+onUnmounted(() => {
+  window.removeEventListener('clear-application-data', clearApplicationData);
+  window.removeEventListener('refresh-application-data', refreshApplicationData);
 });
 
 const loadEmailSettings = async () => {

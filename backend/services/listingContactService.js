@@ -2,29 +2,19 @@
  * Copyright (c) 2024-2026 Тарабанов Александр Викторович
  * All rights reserved.
  *
- * Связь с объявлением через редактора book-call (без раскрытия контактов автора).
+ * Связь с объявлением: звонок через book-call editor;
+ * чат — гость → public редактора, вошедший → public автора.
  */
 
 const db = require('../db');
-const logger = require('../utils/logger');
+const { listingPath } = require('../utils/listingsPath');
 const settingsService = require('./voiceCallSettingsService');
-const unifiedMessageProcessor = require('./unifiedMessageProcessor');
-const { resolveSenderIdentifier } = require('../utils/senderIdentifier');
+const conversationService = require('./conversationService');
+const identityService = require('./identity-service');
+const encryptionUtils = require('../utils/encryptionUtils');
+const logger = require('../utils/logger');
 
 const FRONTEND_URL = (process.env.FRONTEND_URL || 'https://b2-b4.com').replace(/\/$/, '');
-
-function normalizeContact(raw) {
-  const value = String(raw || '').trim();
-  if (!value) return null;
-  if (value.includes('@')) {
-    const email = value.toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
-    return { type: 'email', value: email };
-  }
-  const digits = value.replace(/[^\d+]/g, '');
-  if (digits.replace(/\D/g, '').length < 10) return null;
-  return { type: 'phone', value: digits };
-}
 
 async function getBookingEditorId() {
   const settings = await settingsService.getSettings();
@@ -35,16 +25,12 @@ async function getBookingEditorId() {
 async function resolvePageMeta(pageId) {
   const id = Number(pageId);
   if (!Number.isInteger(id) || id <= 0) return null;
-  const encryptionUtils = require('../utils/encryptionUtils');
-  const encryptionKey = encryptionUtils.getEncryptionKey();
   const { rows } = await db.getQuery()(
-    `SELECT id, slug, owner_user_id,
-            CASE WHEN title_encrypted IS NULL OR title_encrypted = '' THEN NULL
-                 ELSE decrypt_text(title_encrypted, $2) END AS title
+    `SELECT id, slug, owner_user_id, title
      FROM admin_pages_simple
      WHERE id = $1 AND status = 'published' AND show_in_blog = TRUE
      LIMIT 1`,
-    [id, encryptionKey]
+    [id]
   );
   const row = rows[0];
   if (!row) return null;
@@ -54,244 +40,7 @@ async function resolvePageMeta(pageId) {
     slug,
     title: row.title || slug,
     owner_user_id: row.owner_user_id ? Number(row.owner_user_id) : null,
-    url: `${FRONTEND_URL}/blog/${encodeURIComponent(slug)}`,
-  };
-}
-
-async function ensureLeadTable() {
-  await db.getQuery()(`
-    CREATE TABLE IF NOT EXISTS listing_contact_leads (
-      id BIGSERIAL PRIMARY KEY,
-      page_id INTEGER NOT NULL,
-      action TEXT NOT NULL DEFAULT 'write',
-      contact_type TEXT NOT NULL,
-      contact_value_encrypted TEXT NOT NULL,
-      privacy_consent BOOLEAN NOT NULL DEFAULT FALSE,
-      guest_session TEXT,
-      user_id INTEGER,
-      editor_user_id INTEGER,
-      notified BOOLEAN NOT NULL DEFAULT FALSE,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
-  `);
-  await db.getQuery()(`
-    CREATE INDEX IF NOT EXISTS listing_contact_leads_page_idx
-      ON listing_contact_leads (page_id, created_at DESC)
-  `);
-}
-
-function buildEditorMessage({ pageMeta, action, contact, fromUserId }) {
-  const lines = [
-    action === 'call' ? 'Запрос звонка по объявлению' : 'Сообщение по объявлению',
-    `Объявление: ${pageMeta.title}`,
-    `Ссылка: ${pageMeta.url}`,
-  ];
-  if (pageMeta.owner_user_id) {
-    lines.push(`ID автора: ${pageMeta.owner_user_id}`);
-  }
-  if (fromUserId) {
-    lines.push(`ID отправителя: ${fromUserId}`);
-  }
-  if (contact?.value) {
-    lines.push(`Контакт гостя (${contact.type}): ${contact.value}`);
-  }
-  return lines.join('\n');
-}
-
-async function notifyEditor({ editorId, pageMeta, action, contact = null, fromUserId = null }) {
-  if (!editorId) {
-    const err = new Error('Редактор book-call не настроен');
-    err.status = 503;
-    err.code = 'EDITOR_NOT_SET';
-    throw err;
-  }
-
-  const content = buildEditorMessage({ pageMeta, action, contact, fromUserId });
-  let identifier = null;
-  if (fromUserId) {
-    identifier = await resolveSenderIdentifier(fromUserId);
-    if (!identifier) {
-      const err = new Error('Не найден способ связи аккаунта (email, telegram или кошелёк)');
-      err.status = 403;
-      err.code = 'NO_IDENTIFIER';
-      throw err;
-    }
-  }
-  if (!identifier && contact?.type === 'email') {
-    identifier = `email:${contact.value}`;
-  } else if (!identifier && contact?.type === 'phone') {
-    identifier = `web:listing_lead_${pageMeta.id}_${Date.now()}`;
-  } else if (!identifier) {
-    identifier = `web:listing_${pageMeta.id}_${Date.now()}`;
-  }
-
-  await unifiedMessageProcessor.processMessage({
-    identifier,
-    content,
-    channel: 'web',
-    attachments: [],
-    conversationId: null,
-    recipientId: editorId,
-    forcePrivate: false,
-    userId: fromUserId || undefined,
-    metadata: {
-      messageType: 'public',
-      listing_page_id: pageMeta.id,
-      listing_slug: pageMeta.slug,
-      listing_owner_user_id: pageMeta.owner_user_id,
-      listing_action: action,
-      listing_url: pageMeta.url,
-    },
-  });
-}
-
-/**
- * Автосохранение / финальная отправка лида гостя.
- * @param {{ finalize?: boolean }} opts — finalize=true требует consent и шлёт редактору
- */
-async function upsertGuestLead({
-  pageId,
-  action = 'write',
-  contactRaw,
-  privacyConsent = false,
-  guestSession = null,
-  finalize = false,
-} = {}) {
-  const pageMeta = await resolvePageMeta(pageId);
-  if (!pageMeta) {
-    const err = new Error('Объявление не найдено');
-    err.status = 404;
-    throw err;
-  }
-  const contact = normalizeContact(contactRaw);
-  if (!contact) {
-    const err = new Error('Укажите корректный email или телефон');
-    err.status = 400;
-    throw err;
-  }
-  if (finalize && !privacyConsent) {
-    const err = new Error('Нужно согласие с политикой и соглашениями');
-    err.status = 400;
-    throw err;
-  }
-
-  const editorId = await getBookingEditorId();
-  await ensureLeadTable();
-  const encryptionUtils = require('../utils/encryptionUtils');
-  const encryptionKey = encryptionUtils.getEncryptionKey();
-  const actionNorm = action === 'call' ? 'call' : 'write';
-  const sessionKey = guestSession ? String(guestSession).slice(0, 200) : null;
-
-  let leadId = null;
-  if (sessionKey) {
-    const existing = await db.getQuery()(
-      `SELECT id, notified FROM listing_contact_leads
-       WHERE page_id = $1 AND guest_session = $2 AND action = $3
-       ORDER BY id DESC LIMIT 1`,
-      [pageMeta.id, sessionKey, actionNorm]
-    );
-    if (existing.rows[0]) {
-      leadId = existing.rows[0].id;
-      await db.getQuery()(
-        `UPDATE listing_contact_leads SET
-           contact_type = $2,
-           contact_value_encrypted = encrypt_text($3, $4),
-           privacy_consent = $5,
-           editor_user_id = $6,
-           updated_at = NOW()
-         WHERE id = $1`,
-        [
-          leadId,
-          contact.type,
-          contact.value,
-          encryptionKey,
-          Boolean(privacyConsent),
-          editorId,
-        ]
-      );
-      if (existing.rows[0].notified && finalize) {
-        return {
-          success: true,
-          lead_id: leadId,
-          notified: true,
-          editor_configured: Boolean(editorId),
-          page: pageMeta,
-        };
-      }
-    }
-  }
-
-  if (!leadId) {
-    const { rows } = await db.getQuery()(
-      `INSERT INTO listing_contact_leads (
-         page_id, action, contact_type, contact_value_encrypted,
-         privacy_consent, guest_session, editor_user_id, notified
-       ) VALUES (
-         $1, $2, $3, encrypt_text($4, $5),
-         $6, $7, $8, FALSE
-       )
-       RETURNING id`,
-      [
-        pageMeta.id,
-        actionNorm,
-        contact.type,
-        contact.value,
-        encryptionKey,
-        Boolean(privacyConsent),
-        sessionKey,
-        editorId,
-      ]
-    );
-    leadId = rows[0]?.id;
-  }
-
-  if (finalize && privacyConsent) {
-    await notifyEditor({
-      editorId,
-      pageMeta,
-      action: actionNorm,
-      contact,
-    });
-    await db.getQuery()(
-      `UPDATE listing_contact_leads SET notified = TRUE, updated_at = NOW() WHERE id = $1`,
-      [leadId]
-    );
-  }
-
-  return {
-    success: true,
-    lead_id: leadId,
-    notified: Boolean(finalize && privacyConsent),
-    editor_configured: Boolean(editorId),
-    page: pageMeta,
-  };
-}
-
-async function writeAsUser({ pageId, action = 'write', userId }) {
-  const pageMeta = await resolvePageMeta(pageId);
-  if (!pageMeta) {
-    const err = new Error('Объявление не найдено');
-    err.status = 404;
-    throw err;
-  }
-  if (pageMeta.owner_user_id && Number(pageMeta.owner_user_id) === Number(userId)) {
-    const err = new Error('Нельзя писать по своему объявлению');
-    err.status = 400;
-    throw err;
-  }
-  const editorId = await getBookingEditorId();
-  await notifyEditor({
-    editorId,
-    pageMeta,
-    action: action === 'call' ? 'call' : 'write',
-    fromUserId: userId,
-  });
-  return {
-    success: true,
-    editor_user_id: editorId,
-    page: pageMeta,
-    book_call_url: `/book-call?page=${pageMeta.id}`,
+    url: `${FRONTEND_URL}${listingPath(slug)}`,
   };
 }
 
@@ -303,11 +52,171 @@ async function getPublicStatus() {
   };
 }
 
+/**
+ * Тень пользователя для web-гостя, чтобы записать public-сообщение редактору.
+ * Identity: web + guest_… (как session guestId).
+ */
+async function ensureWebGuestUserId(guestIdRaw) {
+  const { normalizeWebGuestId } = require('./voiceCallOwner');
+  const guestId = normalizeWebGuestId(guestIdRaw);
+  if (!guestId) {
+    const err = new Error('guestId обязателен');
+    err.status = 400;
+    err.code = 'GUEST_ID_REQUIRED';
+    throw err;
+  }
+  const existing = await identityService.findUserByIdentity('web', guestId);
+  if (existing?.id) return Number(existing.id);
+
+  const { ROLES } = require('/app/shared/permissions');
+  const { rows } = await db.getQuery()(
+    'INSERT INTO users (role) VALUES ($1) RETURNING id',
+    [ROLES.USER]
+  );
+  const userId = Number(rows[0].id);
+  await identityService.saveIdentity(userId, 'web', guestId, true);
+  logger.info(`[listingContact] Создан user ${userId} для web:${guestId}`);
+  return userId;
+}
+
+/** Первое сообщение консультации: префикс и ссылка на карточку */
+function buildConsultMessage(pageMeta, prefix) {
+  const head = String(prefix || 'Консультация:').trim() || 'Консультация:';
+  return `${head} ${pageMeta.url}`;
+}
+
+/**
+ * Гость → public чат редактора; вошедший → public чат автора.
+ * @returns {{ success: true, targetUserId: number, pageId: number, message: string }}
+ */
+async function sendListingConsult({ pageId, sessionUserId, guestId, messagePrefix }) {
+  const page = await resolvePageMeta(pageId);
+  if (!page) {
+    const err = new Error('Объявление не найдено');
+    err.status = 404;
+    err.code = 'PAGE_NOT_FOUND';
+    throw err;
+  }
+
+  const authId = Number(sessionUserId);
+  const isAuth = Number.isInteger(authId) && authId > 0;
+  let senderId;
+  let targetUserId;
+
+  if (isAuth) {
+    senderId = authId;
+    targetUserId = page.owner_user_id;
+    if (!targetUserId) {
+      const err = new Error('У объявления нет автора');
+      err.status = 400;
+      err.code = 'NO_OWNER';
+      throw err;
+    }
+    if (senderId === targetUserId) {
+      const err = new Error('Нельзя писать себе по своему объявлению');
+      err.status = 400;
+      err.code = 'OWN_LISTING';
+      throw err;
+    }
+  } else {
+    const editorId = await getBookingEditorId();
+    if (!editorId) {
+      const err = new Error('Редактор для консультаций не настроен');
+      err.status = 503;
+      err.code = 'EDITOR_NOT_CONFIGURED';
+      throw err;
+    }
+    targetUserId = editorId;
+    senderId = await ensureWebGuestUserId(guestId);
+    if (senderId === targetUserId) {
+      const err = new Error('Некорректный получатель');
+      err.status = 400;
+      err.code = 'INVALID_TARGET';
+      throw err;
+    }
+  }
+
+  const content = buildConsultMessage(page, messagePrefix);
+  const conversation = await conversationService.getOrCreatePublicConversation(senderId, targetUserId);
+  const encryptionKey = encryptionUtils.getEncryptionKey();
+
+  const { rows: inserted } = await db.getQuery()(
+    `INSERT INTO messages (
+      conversation_id, sender_id,
+      sender_type_encrypted, content_encrypted, channel_encrypted,
+      role_encrypted, direction_encrypted,
+      message_type, user_id, role, direction, metadata, created_at
+    ) VALUES (
+      $1, $2,
+      encrypt_text($3, $9), encrypt_text($4, $9), encrypt_text($5, $9),
+      encrypt_text($6, $9), encrypt_text($7, $9),
+      'public', $8, 'user', 'incoming', $10::jsonb, NOW()
+    )
+    RETURNING id`,
+    [
+      conversation.id,
+      senderId,
+      'user',
+      content,
+      'web',
+      'user',
+      'incoming',
+      targetUserId,
+      encryptionKey,
+      JSON.stringify({
+        listing_consult: true,
+        page_id: page.id,
+        page_slug: page.slug,
+        guest: !isAuth,
+      }),
+    ]
+  );
+
+  if (isAuth) {
+    await require('./contactInboundLinkService').record({
+      ownerId: targetUserId,
+      senderId,
+      cardType: 'page',
+      cardId: page.id,
+    });
+    require('./messageEmailNotifyService').notifyNewMessage({
+      conversationId: conversation.id,
+      recipientId: targetUserId,
+      senderId,
+    });
+  }
+
+  // Всплывающее окно, звук и счётчик у получателя (как у сообщений через unifiedMessageProcessor)
+  require('./inboxNoticeService').notifyNewMessageInBackground({
+    recipientId: targetUserId,
+    senderId,
+    conversationId: conversation.id,
+    messageId: inserted[0]?.id,
+    messageType: 'public',
+    content,
+  });
+
+  try {
+    const { broadcastMessagesUpdate } = require('../wsHub');
+    broadcastMessagesUpdate({ userId: targetUserId });
+    broadcastMessagesUpdate({ userId: senderId });
+  } catch (e) {
+    logger.warn(`[listingContact] ws notify: ${e.message}`);
+  }
+
+  return {
+    success: true,
+    targetUserId,
+    pageId: page.id,
+    slug: page.slug,
+    message: content,
+  };
+}
+
 module.exports = {
   getBookingEditorId,
   resolvePageMeta,
-  upsertGuestLead,
-  writeAsUser,
   getPublicStatus,
-  normalizeContact,
+  ensureWebGuestUserId,
+  sendListingConsult,
 };

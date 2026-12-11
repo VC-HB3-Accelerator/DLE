@@ -23,6 +23,15 @@ function setPoolChangeCallback(cb) {
 
 let sessionMiddleware = createSessionMiddleware();
 
+function resolveSessionSecret(isProduction) {
+  const configured = String(process.env.SESSION_SECRET || '').trim();
+  if (configured.length >= 32) return configured;
+  if (isProduction) {
+    throw new Error('SESSION_SECRET должен быть задан и содержать не менее 32 символов');
+  }
+  return configured || crypto.randomBytes(32).toString('hex');
+}
+
 function createSessionMiddleware() {
   const isProduction = process.env.NODE_ENV === 'production';
 
@@ -41,7 +50,7 @@ function createSessionMiddleware() {
         }
       },
     }),
-    secret: process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex'),
+    secret: resolveSessionSecret(isProduction),
     name: 'sessionId',
     // false: иначе параллельный GET /auth/check (гость) перезаписывает сессию после magic login
     resave: false,

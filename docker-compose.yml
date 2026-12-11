@@ -116,6 +116,9 @@ services:
     environment:
       - NODE_ENV=${NODE_ENV:-production}
       - PORT=${PORT:-8000}
+      # Адрес сайта для входа кошельком (SIWE), без пути. На VDS берётся из vds_settings.domain.
+      - BASE_URL=${BASE_URL:-}
+      - SESSION_SECRET=${SESSION_SECRET:?SESSION_SECRET is required}
       - GITEA_CONTAINER_NAME=${GITEA_CONTAINER_NAME:-dapp-gitea}
       - UPDATES_PACK_DIR=/app/update-packs
       # UPDATES_STUB_MODE — наследие; бекенд НЕ читает. Источник истины: updates_hub_settings.stub_mode (БД/UI).

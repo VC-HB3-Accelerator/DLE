@@ -9,7 +9,7 @@ const db = require('../db');
 const { enrichListingDescription } = require('./listing-b-mass/build-listing-description');
 
 const CATEGORY = '2026';
-const SLUG_PREFIX = '2026-';
+const SLUG_PREFIX = '';
 
 function generateSlug(text, maxLength = 80) {
   if (!text) return '';
@@ -98,8 +98,8 @@ async function main() {
   if (!items.length) throw new Error('CSV пуст');
 
   const { rows: existing } = await db.getQuery()(
-    `SELECT id, slug FROM admin_pages_simple WHERE slug LIKE $1`,
-    [`${SLUG_PREFIX}%`]
+    `SELECT id, slug FROM admin_pages_simple WHERE category = $1`,
+    [CATEGORY]
   );
   const existingIds = new Map(existing.map((row) => [row.slug, row.id]));
   const used = new Set(existingIds.keys());

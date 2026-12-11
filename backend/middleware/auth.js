@@ -17,11 +17,6 @@ const authService = require('../services/auth-service');
 const logger = require('../utils/logger');
 // НОВАЯ СИСТЕМА РОЛЕЙ: используем shared/permissions.js
 const { hasPermission, ROLES, PERMISSIONS } = require('/app/shared/permissions');
-const db = require('../db');
-
-// Получаем ключ шифрования
-const encryptionUtils = require('../utils/encryptionUtils');
-const encryptionKey = encryptionUtils.getEncryptionKey();
 
 /**
  * Middleware для проверки аутентификации
@@ -68,28 +63,25 @@ async function requireAdmin(req, res, next) {
       return next(createError('Требуется аутентификация', 401));
     }
 
-    if (req.session.userAccessLevel?.level === ROLES.EDITOR) {
-      return next();
-    }
-
     if (req.session.address) {
       // Секреты/admin — всегда свежий баланс
       const userAccessLevel = await authService.getUserAccessLevel(req.session.address, { fresh: true });
+      req.session.userAccessLevel = userAccessLevel;
       if (userAccessLevel.level === ROLES.EDITOR) {
-        req.session.userAccessLevel = userAccessLevel;
         return next();
       }
     }
 
     if (req.session.userId) {
-      const userResult = await db.getQuery()('SELECT role FROM users WHERE id = $1', [
-        req.session.userId,
-      ]);
-      if (userResult.rows.length > 0 && userResult.rows[0].role === ROLES.EDITOR) {
+      const accessResolver = require('../services/accessResolverService');
+      // Editor только tokenRole (linked wallet + баланс), не email-правила
+      const access = await accessResolver.resolveAccess(req.session.userId, { fresh: true });
+      if (access.tokenRole === ROLES.EDITOR) {
         req.session.userAccessLevel = {
           ...(req.session.userAccessLevel || {}),
           level: ROLES.EDITOR,
           hasAccess: true,
+          dataScope: access.dataScope,
         };
         return next();
       }
@@ -114,16 +106,18 @@ function requireRole(role) {
         return next(createError('Требуется аутентификация', 401));
       }
 
-      // Editor проходит любую requireRole (полный доступ)
-      if (req.session.userAccessLevel?.level === ROLES.EDITOR) {
-        return next();
+      if (req.session.address) {
+        const userAccessLevel = await authService.getUserAccessLevel(req.session.address, { fresh: true });
+        req.session.userAccessLevel = userAccessLevel;
+        if (userAccessLevel.level === ROLES.EDITOR || userAccessLevel.level === role) {
+          return next();
+        }
       }
 
       if (req.session.userId) {
-        const userResult = await db.getQuery()('SELECT role FROM users WHERE id = $1', [
-          req.session.userId,
-        ]);
-        if (userResult.rows.length > 0 && userResult.rows[0].role === role) {
+        const accessResolver = require('../services/accessResolverService');
+        const access = await accessResolver.resolveAccess(req.session.userId, { fresh: true });
+        if (access.tokenRole === ROLES.EDITOR || access.role === role) {
           return next();
         }
       }
@@ -146,7 +140,7 @@ async function checkRole(req, res, next) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
 
-    // Если есть адрес кошелька - проверяем токены
+    // Если есть адрес кошелька - свежий баланс (checkRole на чувствительных путях)
     if (req.session.address) {
       req.session.userAccessLevel = await authService.getUserAccessLevel(req.session.address, { fresh: true });
       await req.session.save();

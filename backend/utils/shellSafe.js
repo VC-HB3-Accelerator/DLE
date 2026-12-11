@@ -12,6 +12,7 @@ class ShellSafeError extends Error {
     super(message);
     this.name = 'ShellSafeError';
     this.status = status;
+    this.expose = status < 500;
   }
 }
 

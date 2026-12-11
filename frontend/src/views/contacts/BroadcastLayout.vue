@@ -13,7 +13,7 @@
 <template>
   <BaseLayout>
     <div class="broadcast-page page-with-close">
-      <PageCloseButton :on-navigate="goBack" />
+      <PageCloseButton :before-close="clearOnLeave" />
       <div class="broadcast-topbar">
         <BroadcastNav />
       </div>
@@ -26,15 +26,15 @@
 <script setup>
 import { watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRoute, useRouter } from 'vue-router';
+import { useRoute } from 'vue-router';
 import BaseLayout from '@/components/BaseLayout.vue';
 import PageCloseButton from '@/components/PageCloseButton.vue';
 import BroadcastNav from './BroadcastNav.vue';
 
 const BROADCAST_IDS_STORAGE_KEY = 'broadcastRecipientIds';
+const BROADCAST_SECTION_PATH = '/contacts-list/broadcast';
 
 const { t } = useI18n();
-const router = useRouter();
 const route = useRoute();
 
 watch(
@@ -47,10 +47,10 @@ watch(
   { immediate: true }
 );
 
-function goBack() {
+function clearOnLeave({ backPath }) {
+  if (backPath?.startsWith(BROADCAST_SECTION_PATH)) return;
   sessionStorage.removeItem(BROADCAST_IDS_STORAGE_KEY);
   sessionStorage.removeItem('broadcastActiveCampaignId');
-  router.push({ name: 'contacts-list' });
 }
 </script>
 

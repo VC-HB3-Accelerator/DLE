@@ -280,6 +280,7 @@ async function setPageFilterIds(pageId, filterIds = []) {
   if (!id || Number.isNaN(id)) {
     const err = new Error('Некорректный page_id');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
   if (!(await tableExists('blog_feed_filter_pages')) || !(await tableExists('blog_feed_filters'))) {
@@ -305,6 +306,7 @@ async function setPageFilterIds(pageId, filterIds = []) {
     if (invalid.length) {
       const err = new Error(`Неизвестные фильтры: ${invalid.join(', ')}`);
       err.status = 400;
+      err.expose = true;
       throw err;
     }
   }
@@ -426,6 +428,7 @@ async function saveFeedSettings({ filters = [], pins = [], guest_limit: guestLim
     if (!hasLabel) {
       const err = new Error('У каждого фильтра должно быть название (RU или EN)');
       err.status = 400;
+      err.expose = true;
       throw err;
     }
   }
@@ -437,6 +440,7 @@ async function saveFeedSettings({ filters = [], pins = [], guest_limit: guestLim
   if (!normalizedFilters.length) {
     const err = new Error('Нужен хотя бы один фильтр');
     err.status = 400;
+    err.expose = true;
     throw err;
   }
 
@@ -484,6 +488,7 @@ async function saveFeedSettings({ filters = [], pins = [], guest_limit: guestLim
         `В подборку/закреп можно брать только опубликованные статьи блога. Нельзя: ${invalid.join(', ')}`
       );
       err.status = 400;
+      err.expose = true;
       throw err;
     }
   }

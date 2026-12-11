@@ -60,11 +60,28 @@ function qwenCloudFallbackModels() {
   return QWENCLOUD_FALLBACK_MODELS.map((id) => ({ id }));
 }
 
+const MAX_FREE_MODELS = 20;
+const MODEL_ID_RE = /^[\w.:/-]{1,80}$/;
+
+/** Строка или массив id → массив без пустых, дублей и мусора, по порядку. */
+function parseModelList(value) {
+  const raw = Array.isArray(value) ? value : String(value || '').split(/[\s,;]+/);
+  const out = [];
+  for (const item of raw) {
+    const id = String(item || '').trim();
+    if (!id || !MODEL_ID_RE.test(id) || out.includes(id)) continue;
+    out.push(id);
+    if (out.length >= MAX_FREE_MODELS) break;
+  }
+  return out;
+}
+
 /** DeepSeek — OpenAI-compatible API, без openai proxy/Blanc. */
 function createDeepseekClient(settings) {
   if (!settings?.api_key) {
     const err = new Error('DeepSeek API key не настроен');
     err.status = 400;
+    err.expose = true;
     err.code = 'DEEPSEEK_KEY_MISSING';
     throw err;
   }
@@ -79,6 +96,7 @@ function createQwenCloudClient(settings) {
   if (!settings?.api_key) {
     const err = new Error('Qwen Cloud API key не настроен');
     err.status = 400;
+    err.expose = true;
     err.code = 'QWENCLOUD_KEY_MISSING';
     throw err;
   }
@@ -109,7 +127,8 @@ async function upsertProviderSettings({
   proxy_enabled,
   blanc_subscription_url,
   proxy_openai,
-  proxy_telegram
+  proxy_telegram,
+  free_models
 }) {
   const data = {
     provider: provider,
@@ -119,6 +138,11 @@ async function upsertProviderSettings({
     embedding_model: embedding_model,
     updated_at: new Date()
   };
+
+  const freeModelsList = provider === 'qwencloud' && free_models !== undefined
+    ? parseModelList(free_models)
+    : null;
+  if (freeModelsList?.length) data.free_models = freeModelsList.join(', ');
 
   if (provider === 'openai') {
     if (proxy_url !== undefined) {
@@ -157,6 +181,15 @@ async function upsertProviderSettings({
     saved = await encryptedDb.saveData(TABLE, data);
   }
 
+  // saveData пропускает пустые значения — очистку списка делаем явно.
+  if (freeModelsList && !freeModelsList.length) {
+    const rowId = existing[0]?.id || saved?.id;
+    if (rowId) {
+      await require('../db').getQuery()(`UPDATE ${TABLE} SET free_models = NULL WHERE id = $1`, [rowId]);
+      saved = null;
+    }
+  }
+
   // После сохранения — обновить Xray config из Blanc subscription
   if (provider === 'openai') {
     const merged = {
@@ -174,7 +207,8 @@ async function upsertProviderSettings({
         await blancVpnService.applySubscription(merged.blanc_subscription_url);
       } catch (e) {
         const err = new Error(`BlancVPN: ${e.message}`);
-        err.status = e.status || 502;
+        err.expose = e.expose === true;
+        err.status = err.expose ? e.status : 502;
         throw err;
       }
     }
@@ -504,4 +538,5 @@ module.exports = {
   verifyProviderKey,
   getAllLLMModels,
   getAllEmbeddingModels,
+  parseModelList,
 }; 

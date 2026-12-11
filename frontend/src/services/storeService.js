@@ -303,7 +303,6 @@ export async function fetchContactStoreOrders(userId) {
   return data?.orders || data || [];
 }
 
-// --- внешние витрины (TZ_STORE_EXTERNAL_SOURCES, этап 1) ---
 export async function fetchStoreExternalSources() {
   const { data } = await api.get('/store/external-sources');
   return data?.sources || [];

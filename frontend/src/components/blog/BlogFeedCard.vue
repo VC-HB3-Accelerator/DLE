@@ -4,8 +4,12 @@
 -->
 
 <template>
-  <article ref="cardEl" class="blog-feed-card">
-    <!-- Медиа + id автора поверх -->
+  <article
+    ref="cardEl"
+    class="blog-feed-card"
+    :class="{ 'blog-feed-card--portrait': portrait }"
+  >
+    <!-- Медиа; поверх — название и цена слева внизу, действия справа -->
     <div
       class="blog-feed-card__media-wrap"
       :class="{ 'blog-feed-card__media-wrap--subscribe': showSubscribeForm }"
@@ -14,7 +18,19 @@
         v-if="listingMedia && (listingMedia.photos?.length || listingMedia.video)"
         class="blog-feed-card__media blog-feed-card__media--carousel"
       >
-        <ListingMediaCarousel :media="listingMedia" :alt="page.title" />
+        <ListingMediaCarousel
+          ref="carouselRef"
+          :media="listingMedia"
+          :alt="page.title"
+          :tail-slides="listingTailSlides"
+          inset-tail-for-rail
+          :portrait="portrait"
+          open-on-center
+          :eager="priorityMedia"
+          :lcp-max-width="priorityMedia ? 480 : 0"
+          sizes="(max-width: 768px) 100vw, 400px"
+          @open="openArticle"
+        />
       </div>
       <div v-else-if="page.cover_url" class="blog-feed-card__media" @click.stop="openArticle">
         <img
@@ -38,10 +54,30 @@
       <div v-else class="blog-feed-card__media blog-feed-card__media--placeholder" @click.stop="openArticle">
         <BlogGlyph name="image" aria-hidden="true" />
       </div>
+      <!-- Над точками карусели: заголовок, теги, цена -->
+      <div class="blog-feed-card__overlay blog-feed-card__overlay--rail">
+        <h2 class="blog-feed-card__title">
+          <span v-if="page.is_pinned" class="blog-feed-card__pin" :title="t('blog.feedSettings.pinnedBadge')">
+            <BlogGlyph name="pin" aria-hidden="true" />
+          </span>
+          <a
+            class="blog-feed-card__title-link"
+            :href="articleUrl"
+            :title="page.display_title || page.title || ''"
+            @click.prevent.stop="openArticle"
+          >{{ cardTitle }}</a>
+        </h2>
+        <div v-if="catalogTags.length" class="blog-feed-card__tags" @click.stop>
+          <span v-for="(tag, idx) in catalogTags" :key="`${idx}-${tag}`" class="blog-feed-card__tag">{{ tag }}</span>
+        </div>
+        <p v-if="listingPriceText" class="blog-feed-card__price">{{ listingPriceText }}</p>
+      </div>
       <BlogMediaRail
         :compact="!listingMedia"
         collapse-overflow
+        :overlay="portrait || railOverlay || mobileRailOverlay"
         show-subscribe
+        :show-expand="Boolean(listingMedia && (listingMedia.photos?.length || listingMedia.video))"
         :subscribe-active="showSubscribeForm"
         :counts="reactionCounts"
         :my-reaction="myReaction"
@@ -56,10 +92,11 @@
         @select="handleReaction"
         @comments="openComments"
         @subscribe="showSubscribeForm = true"
+        @expand="carouselRef?.openFullscreen?.()"
       />
     </div>
 
-    <!-- Форма подписки под медиа, над заголовком -->
+    <!-- Форма подписки под медиа и ценой -->
     <div v-if="showSubscribeForm" class="blog-feed-card__subscribe-panel" @click.stop>
       <BlogSubscribeForm
         :filters="subscribeFilters"
@@ -75,25 +112,6 @@
       >
         {{ t('common.cancel') }}
       </button>
-    </div>
-
-    <!-- Текст: клик по названию открывает объявление -->
-    <div class="blog-feed-card__body">
-      <h2 class="blog-feed-card__title">
-        <span v-if="page.is_pinned" class="blog-feed-card__pin" :title="t('blog.feedSettings.pinnedBadge')">
-          <BlogGlyph name="pin" aria-hidden="true" />
-        </span>
-        <a
-          class="blog-feed-card__title-link"
-          :href="articleUrl"
-          @click.prevent.stop="openArticle"
-        >{{ page.title }}</a>
-      </h2>
-      <div v-if="catalogTags.length" class="blog-feed-card__tags" @click.stop>
-        <span v-for="(tag, idx) in catalogTags" :key="`${idx}-${tag}`" class="blog-feed-card__tag">{{ tag }}</span>
-      </div>
-      <p v-if="truncatedSummary" class="blog-feed-card__summary">{{ truncatedSummary }}</p>
-      <time v-if="formattedDate" class="blog-feed-card__date">{{ formattedDate }}</time>
     </div>
 
     <!-- Превью комментариев -->
@@ -137,6 +155,8 @@ import { useNotifications } from '../../composables/useNotifications';
 import BlogGlyph from './BlogGlyph.vue';
 import BlogAuthorAvatar from './BlogAuthorAvatar.vue';
 import ListingMediaCarousel from './ListingMediaCarousel.vue';
+import { useListingCarouselTail } from '../../composables/useListingCarouselTail';
+import { listingPriceFromPage, formatListingPrice } from '@/utils/listingPrice';
 import BlogSubscribeForm from './BlogSubscribeForm.vue';
 import BlogMediaRail from './BlogMediaRail.vue';
 
@@ -145,6 +165,12 @@ const props = defineProps({
   isAuthenticated: { type: Boolean, default: false },
   articleUrl: { type: String, required: true },
   subscribeFilters: { type: Object, default: () => ({ section: null, attrs: {} }) },
+  /** Первая карточка ленты: LCP-кадр (480 WebP). */
+  priorityMedia: { type: Boolean, default: false },
+  /** Плитка ленты на десктопе: медиа 9:16, фото целиком на размытом фоне. */
+  portrait: { type: Boolean, default: false },
+  /** Вид «телефон» в переключателе ленты: действия поверх фото, даже на широком viewport. */
+  railOverlay: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(['open-article', 'open-comments', 'auth-changed']);
@@ -161,11 +187,16 @@ const commentsCount = ref(props.page.comments_count || 0);
 const showSubscribeForm = ref(false);
 const localPreviewComments = ref([...(props.page.preview_comments || [])]);
 const cardEl = ref(null);
+const carouselRef = ref(null);
+const mobileRailOverlay = ref(false);
 let viewObserver = null;
+let railOverlayMq = null;
 
 const isAuthed = computed(() => Boolean(authIsAuthenticated.value));
 
 const isDirectVideo = computed(() => props.page.cover_type === 'video');
+
+const listingPriceText = computed(() => formatListingPrice(listingPriceFromPage(props.page)));
 
 const listingMedia = computed(() => {
   const lm = props.page?.listing_media;
@@ -176,26 +207,18 @@ const listingMedia = computed(() => {
   return { photos, video };
 });
 
+const { listingTailSlides, ensureTail } = useListingCarouselTail();
+
+/** «XCMG XH365 — Уплотнители ТБО · Новые · Москва» → «XCMG XH365» */
+const cardTitle = computed(() => {
+  const full = props.page.display_title || props.page.title || '';
+  return full.split(' — ')[0].trim() || full;
+});
+
 const catalogTags = computed(() => {
   const tags = props.page?.catalog_tags;
   if (!Array.isArray(tags)) return [];
   return tags.map((t) => String(t || '').trim()).filter(Boolean);
-});
-
-const truncatedSummary = computed(() => {
-  const text = (props.page.summary || '').trim();
-  if (!text) return '';
-  if (text.length <= 160) return text;
-  return `${text.slice(0, 157)}…`;
-});
-
-const formattedDate = computed(() => {
-  if (!props.page.created_at) return '';
-  return new Date(props.page.created_at).toLocaleDateString('ru-RU', {
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  });
 });
 
 watch(
@@ -220,7 +243,7 @@ async function syncEngagement() {
   const pageId = props.page?.id;
   if (!pageId) return;
   try {
-    applyEngagement(await blogEngagementService.getEngagement(pageId));
+    applyEngagement(await blogEngagementService.getEngagementSummary(pageId));
   } catch {
     /* ignore */
   }
@@ -255,7 +278,17 @@ watch(
   { immediate: true }
 );
 
+function syncMobileRailOverlay() {
+  mobileRailOverlay.value = Boolean(railOverlayMq?.matches);
+}
+
 onMounted(() => {
+  if (typeof window !== 'undefined') {
+    railOverlayMq = window.matchMedia('(max-width: 768px)');
+    syncMobileRailOverlay();
+    railOverlayMq.addEventListener('change', syncMobileRailOverlay);
+  }
+  if (listingMedia.value) ensureTail();
   const el = cardEl.value;
   if (!el || typeof IntersectionObserver === 'undefined') {
     recordCardView();
@@ -271,6 +304,10 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  if (railOverlayMq) {
+    railOverlayMq.removeEventListener('change', syncMobileRailOverlay);
+    railOverlayMq = null;
+  }
   viewObserver?.disconnect();
   viewObserver = null;
 });
@@ -320,9 +357,11 @@ function onSubscribeAuth(result) {
 <style scoped>
 .blog-feed-card {
   --feed-text-pad: 0px;
-  background: transparent;
-  border: none;
-  border-radius: 0;
+  background: var(--color-white, #fff);
+  /* как у карточек типов в BlogFeedCarousels */
+  border: 1px solid var(--color-border, #e5e7eb);
+  border-radius: var(--radius-lg, 8px);
+  padding: 10px;
   overflow: visible;
   max-width: 560px;
   width: 100%;
@@ -406,6 +445,48 @@ function onSubscribeAuth(result) {
   color: var(--color-primary-dark);
 }
 
+/* Поверх фото: под точками карусели (z-index 2) и столбиком действий (z-index 4); клики сквозь — к карусели */
+.blog-feed-card__overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  padding: 48px 12px 34px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.62) 0%, rgba(0, 0, 0, 0.36) 55%, transparent 100%);
+  color: #fff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+  box-sizing: border-box;
+  transition: opacity 0.2s ease, visibility 0.2s ease;
+}
+
+/* Справа столбик BlogMediaRail: кнопка 44px + отступ 12px */
+.blog-feed-card__overlay--rail {
+  padding-right: 68px;
+}
+
+.blog-feed-card__overlay a,
+.blog-feed-card__overlay button {
+  pointer-events: auto;
+}
+
+/* Хвост карусели (о компании) — со своим текстом */
+.blog-feed-card__media-wrap:has(.listing-carousel--tail) .blog-feed-card__overlay {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.blog-feed-card__price {
+  min-width: 0;
+  margin: 0;
+  padding: 0 2px;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #fff;
+}
+
 .blog-feed-card__media-wrap {
   position: relative;
   width: 100%;
@@ -426,9 +507,9 @@ function onSubscribeAuth(result) {
   overflow: hidden;
 }
 
-/* Карусель объявления: кадр 4:3 как у ListingMediaCarousel — иначе 16:9 режет SE-водяной знак */
+/* Карусель объявления: 16:9, как плитки шагов. Знак вшит по центру — кадр тоже по центру. */
 .blog-feed-card__media--carousel {
-  aspect-ratio: 4 / 3;
+  aspect-ratio: 16 / 9;
 }
 
 .blog-feed-card__media--carousel :deep(.listing-carousel),
@@ -438,7 +519,16 @@ function onSubscribeAuth(result) {
 }
 
 .blog-feed-card__media--carousel :deep(.listing-carousel__media) {
-  object-position: center bottom;
+  object-position: center;
+}
+
+.blog-feed-card--portrait .blog-feed-card__media,
+.blog-feed-card--portrait .blog-feed-card__media--carousel {
+  aspect-ratio: 9 / 16;
+}
+
+.blog-feed-card--portrait .blog-feed-card__media:not(.blog-feed-card__media--carousel) img {
+  object-fit: contain;
 }
 
 .blog-feed-card__media img,
@@ -512,15 +602,11 @@ function onSubscribeAuth(result) {
   white-space: nowrap;
 }
 
-.blog-feed-card__body {
-  padding: 16px var(--feed-text-pad) 8px;
-}
-
 .blog-feed-card__pin {
   display: inline-flex;
   align-items: center;
   margin-right: 6px;
-  color: var(--color-primary);
+  color: #fff;
 }
 
 .blog-feed-card__pin :deep(.blog-glyph) {
@@ -528,8 +614,13 @@ function onSubscribeAuth(result) {
   height: 14px;
 }
 
+/* До 2 строк */
 .blog-feed-card__title {
-  margin: 0 0 6px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin: 0 0 4px;
   font-size: 16px;
   font-weight: 700;
   line-height: 1.35;
@@ -539,18 +630,20 @@ function onSubscribeAuth(result) {
 }
 
 .blog-feed-card__title-link {
-  color: var(--color-primary);
-  text-decoration: underline;
-  text-underline-offset: 0.15em;
+  color: #fff;
+  text-decoration: none;
   cursor: pointer;
 }
 
 .blog-feed-card__title-link:hover {
-  color: var(--color-primary-dark, var(--color-primary));
+  color: #fff;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
 }
 
+/* Плашки тегов в ленте скрыты визуально (разметка остаётся) */
 .blog-feed-card__tags {
-  display: flex;
+  display: none;
   flex-wrap: wrap;
   gap: 6px;
   margin: 0 0 10px;
@@ -570,26 +663,8 @@ function onSubscribeAuth(result) {
   word-break: break-word;
 }
 
-.blog-feed-card__summary {
-  margin: 0;
-  font-size: 14px;
-  line-height: 1.5;
-  color: var(--theme-text);
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
-
-.blog-feed-card__date {
-  display: block;
-  margin-top: 8px;
-  font-size: 11px;
-  color: var(--theme-text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
 .blog-feed-card__comments {
-  padding: 2px var(--feed-text-pad) 8px;
+  padding: 10px var(--feed-text-pad) 8px;
 }
 
 .blog-feed-card__comment {
@@ -656,7 +731,6 @@ function onSubscribeAuth(result) {
     aspect-ratio: 4 / 3;
   }
 
-  .blog-feed-card__body,
   .blog-feed-card__comments {
     padding-left: var(--feed-text-pad);
     padding-right: var(--feed-text-pad);

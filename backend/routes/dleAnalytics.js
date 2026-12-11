@@ -38,7 +38,7 @@ router.post('/get-dle-analytics', async (req, res) => {
     } catch (e) {
       return res.status(500).json({
         success: false,
-        error: e.message || 'Не удалось найти сеть, где по адресу есть контракт',
+        error: 'Не удалось найти сеть, где по адресу есть контракт',
         code: e.code,
       });
     }
@@ -150,7 +150,7 @@ router.post('/get-dle-analytics', async (req, res) => {
     console.error('[DLE Analytics] Ошибка при получении аналитики:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении аналитики: ' + error.message
+      error: 'Ошибка при получении аналитики'
     });
   }
 });
@@ -177,7 +177,7 @@ router.post('/get-dle-history', async (req, res) => {
     } catch (e) {
       return res.status(500).json({
         success: false,
-        error: e.message || 'Не удалось найти сеть, где по адресу есть контракт',
+        error: 'Не удалось найти сеть, где по адресу есть контракт',
         code: e.code,
       });
     }
@@ -307,7 +307,7 @@ router.post('/get-dle-history', async (req, res) => {
     console.error('[DLE Analytics] Ошибка при получении истории:', error);
     res.status(500).json({
       success: false,
-      error: 'Ошибка при получении истории: ' + error.message
+      error: 'Ошибка при получении истории'
     });
   }
 });
