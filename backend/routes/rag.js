@@ -11,9 +11,18 @@
  */
 
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const router = express.Router();
 const { ragAnswer, generateLLMResponse } = require('../services/ragService');
 const db = require('../db');
+
+const ragAnswerLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Слишком много запросов к ассистенту, попробуйте позже' },
+});
 
 /** Без сессии — только таблицы базы знаний; личная таблица — только владельцу. */
 async function canReadTable(tableId, sessionUserId) {
@@ -34,8 +43,9 @@ router.get('/health', (req, res) => {
   res.json({ status: 'ok', message: 'RAG service is running' });
 });
 
-router.post('/answer', async (req, res) => {
+router.post('/answer', ragAnswerLimiter, async (req, res) => {
   const { tableId, question, product, systemPrompt, priority, date, rules, history, model, language } = req.body;
+  const isAuthed = Boolean(req.session?.authenticated && req.session?.userId);
   try {
     if (!(await canReadTable(tableId, req.session?.userId))) {
       return res.status(404).json({ error: 'Таблица не найдена' });
@@ -47,13 +57,13 @@ router.post('/answer', async (req, res) => {
       clarifyingAnswer: ragResult.clarifyingAnswer,
       objectionAnswer: ragResult.objectionAnswer,
       answer: ragResult.answer,
-      systemPrompt,
+      systemPrompt: isAuthed ? systemPrompt : undefined,
       product,
       priority: priority || ragResult.priority,
       date: date || ragResult.date,
-      rules,
+      rules: isAuthed ? rules : undefined,
       history,
-      model,
+      model: isAuthed ? model : undefined,
       language
     });
     res.json({ ...ragResult, llmResponse });

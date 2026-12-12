@@ -50,9 +50,13 @@ async function requireAuthOrHubToken(req, res, next) {
       const token = auth.slice(7).trim();
       if (token) {
         const settings = await updatesHubSettingsService.getSettings();
-        if (settings.hub_service_token && token === settings.hub_service_token) {
-          req.hubServiceAuth = true;
-          return next();
+        if (settings.hub_service_token) {
+          const a = Buffer.from(token, 'utf8');
+          const b = Buffer.from(String(settings.hub_service_token), 'utf8');
+          if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+            req.hubServiceAuth = true;
+            return next();
+          }
         }
       }
     }

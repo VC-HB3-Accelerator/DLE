@@ -164,18 +164,51 @@ async function buildPublicDleList(deploymentRows) {
   const projections = [];
   for (const row of deploymentRows || []) {
     const candidates = rowIndexCandidates(row);
-    let projection = null;
-    for (const candidate of candidates) {
-      try {
-        projection = await readPublicProjection(candidate);
-        break;
-      } catch (error) {
+    const settled = await Promise.allSettled(
+      candidates.map((candidate) => readPublicProjection(candidate))
+    );
+
+    const rowProjections = [];
+    settled.forEach((result, index) => {
+      const candidate = candidates[index];
+      if (result.status === 'fulfilled' && result.value) {
+        rowProjections.push(result.value);
+      } else if (result.status === 'rejected') {
         logger.warn(
-          `[dlePublicProjection] ${candidate.chainId}:${candidate.address}: ${error.message}`
+          `[dlePublicProjection] ${candidate.chainId}:${candidate.address}: ${result.reason?.message || result.reason}`
         );
       }
+    });
+
+    if (rowProjections.length === 0) continue;
+
+    // Основная запись — первая ответившая сеть (как раньше: порядок из deploy_result)
+    const primary = rowProjections[0];
+
+    const chainsById = new Map();
+    for (const item of rowProjections) {
+      chainsById.set(item.chainId, {
+        chainId: item.chainId,
+        address: item.address,
+      });
+      for (const net of item.supportedChains || []) {
+        if (!chainsById.has(net.chainId)) {
+          chainsById.set(net.chainId, {
+            chainId: net.chainId,
+            address: net.address,
+          });
+        }
+      }
     }
-    if (projection) projections.push(projection);
+
+    const mergedChains = Array.from(chainsById.values()).sort(
+      (left, right) => left.chainId - right.chainId
+    );
+
+    projections.push({
+      ...primary,
+      supportedChains: mergedChains,
+    });
   }
 
   const seen = new Set();

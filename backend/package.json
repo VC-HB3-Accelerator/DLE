@@ -90,7 +90,7 @@
     "cron": "^4.1.0",
     "csurf": "^1.11.0",
     "csv-parser": "^3.0.0",
-    "dompurify": "^3.4.13",
+    "dompurify": "^3.5.0",
     "dotenv": "^16.0.3",
     "ethers": "^6.14.0",
     "express": "^4.21.2",
@@ -122,7 +122,7 @@
     "utf7": "^1.0.2",
     "viem": "^2.23.15",
     "winston": "^3.17.0",
-    "ws": "^8.21.0"
+    "ws": "^8.23.0"
   },
   "devDependencies": {
     "@nomicfoundation/ignition-core": "^0.15.10",
@@ -144,7 +144,8 @@
     "typescript": ">=4.5.0"
   },
   "resolutions": {
-    "ws": "^8.21.0",
+    "ws": "^8.23.0",
+    "cross-spawn": "^7.1.0",
     "cookie": "^1.0.2",
     "semver": "^7.7.1",
     "**/utf7/semver": "^7.7.1",
@@ -152,7 +153,7 @@
     "pbkdf2": "^3.1.7",
     "nanoid": "^5.1.16",
     "brace-expansion": "^2.1.6",
-    "basic-ftp": "^5.3.1",
+    "basic-ftp": "^6.2.1",
     "qs": "^6.16.0",
     "minimatch": "^10.2.1",
     "lodash": "^4.18.1",
@@ -173,7 +174,7 @@
     "linkify-it": "^5.0.2",
     "path-to-regexp": "^0.1.13",
     "@grpc/grpc-js": "^1.14.6",
-    "follow-redirects": "^1.16.1",
+    "follow-redirects": "^1.16.2",
     "ip-address": "^10.7.1",
     "js-yaml": "^4.3.2",
     "**/sc-istanbul/js-yaml": "^3.15.2",

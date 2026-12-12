@@ -133,6 +133,8 @@ services:
       - SYS_TIME   # Для управления временем системы
     environment:
       - NODE_ENV=production
+      # Обязателен в production (session.js): задаётся в .env сервера, не хардкодом
+      - SESSION_SECRET=${SESSION_SECRET}
       - PORT=8000
       - FRONTEND_URL=https://${DOMAIN}
       - UPDATES_PACK_DIR=/app/update-packs

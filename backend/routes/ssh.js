@@ -16,11 +16,14 @@ const { promisify } = require('util');
 const { domainToASCII } = require('url');
 const dns = require('dns');
 const resolve4 = promisify(dns.resolve4);
+const { requireAuth } = require('../middleware/auth');
+const { requirePermission } = require('../middleware/permissions');
+const { PERMISSIONS } = require('/app/shared/permissions');
 
 // Удалено: эндпоинты выдачи приватного/публичного SSH-ключа
 
 // GET /api/dns-check/:domain - Check DNS and get IP address
-router.get('/dns-check/:domain', async (req, res) => {
+router.get('/dns-check/:domain', requireAuth, requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
   try {
     const domain = req.params.domain;
     

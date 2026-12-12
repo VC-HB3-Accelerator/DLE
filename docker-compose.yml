@@ -340,7 +340,7 @@ services:
     security_opt:
       - no-new-privileges:true  # Запрет повышения привилегий
     ports:
-      - '3000:3000'  # Локальный доступ
+      - '127.0.0.1:3000:3000'  # Только локальный доступ
     environment:
       - NODE_ENV=${NODE_ENV:-development}
       - HOST_PROJECT_ROOT=/host-project

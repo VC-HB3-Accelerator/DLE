@@ -378,7 +378,7 @@ app.use('/uploads/content/media', (req, res) => {
   res.status(404).end();
 });
 // Личные файлы контактов доступны только через ACL-route /api/users/:id/files/:fileId.
-app.use('/uploads/contact-viewer-files', (req, res) => {
+app.use(['/uploads/contact-viewer-files', '/uploads/contact-files', '/uploads/broadcast'], (req, res) => {
   res.status(404).end();
 });
 // Файлы агента (образцы задач, пакеты, сценарии) — только через /api/media-agent с проверкой владельца.

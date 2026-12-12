@@ -79,10 +79,6 @@
               <h4 class="dle-identity__title">{{ t('smartcontracts.management.location') }}</h4>
               <p class="dle-identity__location">{{ dle.location }}</p>
               <div class="dle-identity__meta">
-                <div class="detail-item" v-if="dle.deployedMultichain">
-                  <strong>{{ t('smartcontracts.management.multichainDeploy') }}</strong>
-                  <span class="multichain-badge">{{ t('smartcontracts.management.networksCount', { deployed: dle.totalNetworks, total: dle.supportedChainIds?.length || dle.totalNetworks }) }}</span>
-                </div>
                 <div class="detail-item" v-if="!(dle.insightNetworks && dle.insightNetworks.length)">
                   <strong>{{ t('smartcontracts.management.contractAddresses') }}</strong>
                   <span class="address-missing">Адрес ещё не записан (деплой не завершён)</span>
@@ -618,16 +614,6 @@ onUnmounted(() => {
 .address-link i {
   font-size: 0.75rem;
   opacity: 0.7;
-}
-
-.multichain-badge {
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  color: white;
-  padding: 0.25rem 0.75rem;
-  border-radius: 12px;
-  font-size: 0.875rem;
-  font-weight: 600;
-  display: inline-block;
 }
 
 .networks-list {
