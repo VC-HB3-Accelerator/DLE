@@ -34,23 +34,14 @@ function isProxyEnabled(settings) {
   return hasBlanc(settings) || hasManualProxy(settings);
 }
 
-function targetEnabled(settings, target) {
-  if (target === 'openai') return Boolean(settings?.proxy_openai);
-  if (target === 'telegram') return Boolean(settings?.proxy_telegram);
-  return true;
+function resolveActiveProxyUrl(settings) {
+  if (hasBlanc(settings)) return blancVpnService.getSocksUrl();
+  if (hasManualProxy(settings)) return assertManualProxyUrl(settings.proxy_url);
+  return null;
 }
 
-function resolveOutboundProxyUrl(settings, target = null) {
-  if (target && !targetEnabled(settings, target)) {
-    return null;
-  }
-  if (hasBlanc(settings)) {
-    return blancVpnService.getSocksUrl();
-  }
-  if (hasManualProxy(settings)) {
-    return assertManualProxyUrl(settings.proxy_url);
-  }
-  return null;
+function resolveOutboundProxyUrl(settings) {
+  return resolveActiveProxyUrl(settings);
 }
 
 function assertManualProxyUrl(raw) {
@@ -103,7 +94,7 @@ function buildSocksAgent(proxyUrl) {
  * @returns {{ telegram?: { agent: object, attachmentAgent: object }, mode: 'blanc'|'manual'|'direct', proxyHost?: string }}
  */
 function resolveTelegrafOutbound(settings) {
-  const proxyUrl = resolveOutboundProxyUrl(settings, 'telegram');
+  const proxyUrl = resolveActiveProxyUrl(settings);
   if (!proxyUrl) {
     return { mode: 'direct' };
   }
@@ -132,7 +123,97 @@ function applyProxyToOpenAIOpts(opts, proxyUrl) {
 /**
  * OpenAI SDK-клиент с опциональным прокси из ai_providers_settings.
  */
-function createOpenAIClient(settings, extra = {}) {
+let proxyCache = { at: 0, url: null };
+
+function invalidateProxyCache() {
+  proxyCache = { at: 0, url: null };
+}
+
+async function loadActiveProxyUrl() {
+  const now = Date.now();
+  if (proxyCache.at && now - proxyCache.at < 15000) return proxyCache.url;
+  let url = null;
+  try {
+    const settings = await require('./aiProviderSettingsService').getProviderSettings('openai');
+    url = resolveActiveProxyUrl(settings);
+  } catch (error) {
+    logger.warn('[openaiProxy] vpn settings:', error.message);
+    url = null;
+  }
+  proxyCache = { at: now, url };
+  return url;
+}
+
+async function applyActiveProxy(opts) {
+  const proxyUrl = await loadActiveProxyUrl();
+  if (!proxyUrl) return opts;
+  applyProxyToOpenAIOpts(opts, proxyUrl);
+  logger.info('[openaiProxy] client via proxy', {
+    protocol: new URL(proxyUrl).protocol,
+    host: new URL(proxyUrl).host
+  });
+  return opts;
+}
+
+async function externalFetch(url, init = {}) {
+  const proxyUrl = await loadActiveProxyUrl();
+  if (!proxyUrl) return fetch(url, init);
+  if (isSocks(proxyUrl)) {
+    // eslint-disable-next-line global-require
+    const nodeFetch = require('node-fetch');
+    return nodeFetch(url, { ...init, agent: buildSocksAgent(proxyUrl) });
+  }
+  const dispatcher = new ProxyAgent(proxyUrl);
+  return undiciFetch(url, { ...init, dispatcher });
+}
+
+async function websocketAgent() {
+  const proxyUrl = await loadActiveProxyUrl();
+  if (!proxyUrl || !isSocks(proxyUrl)) return null;
+  return buildSocksAgent(proxyUrl);
+}
+
+async function createAnthropicClient(options = {}) {
+  // eslint-disable-next-line global-require
+  const Anthropic = require('@anthropic-ai/sdk');
+  const proxyUrl = await loadActiveProxyUrl();
+  const opts = { ...options };
+  if (proxyUrl) {
+    opts.fetch = (url, init) => externalFetch(url, init);
+  }
+  return new Anthropic(opts);
+}
+
+function wrapGoogleClient(ai) {
+  const client = ai?.apiClient;
+  if (!client || typeof client.apiCall !== 'function' || client.__b2ProxyWrapped) return ai;
+  const orig = client.apiCall.bind(client);
+  client.apiCall = async (url, requestInit) => {
+    const proxyUrl = await loadActiveProxyUrl();
+    if (!proxyUrl) return orig(url, requestInit);
+    return externalFetch(url, requestInit).catch((e) => {
+      throw new Error(`exception ${e} sending request`);
+    });
+  };
+  client.__b2ProxyWrapped = true;
+  return ai;
+}
+
+function installOrchestratorFetch() {
+  const fs = require('fs');
+  const path = require('path');
+  const candidates = [
+    '/host-project/orchestrator/runtime/outboundFetch.js',
+    path.join(__dirname, '../../orchestrator/runtime/outboundFetch.js'),
+  ];
+  const hit = candidates.find((p) => fs.existsSync(p));
+  if (!hit) return;
+  // eslint-disable-next-line global-require, import/no-dynamic-require
+  const mod = require(hit);
+  if (typeof mod.setOutboundFetch === 'function') mod.setOutboundFetch(externalFetch);
+}
+
+async function createOpenAIClient(settings, extra = {}) {
   if (!settings?.api_key) {
     const err = new Error('OpenAI API key не настроен');
     err.status = 400;
@@ -147,7 +228,7 @@ function createOpenAIClient(settings, extra = {}) {
     ...extra
   };
 
-  const proxyUrl = resolveOutboundProxyUrl(settings, 'openai');
+  const proxyUrl = resolveActiveProxyUrl(settings) || await loadActiveProxyUrl();
   if (proxyUrl) {
     applyProxyToOpenAIOpts(opts, proxyUrl);
     logger.info('[openaiProxy] OpenAI client via proxy', {
@@ -163,20 +244,8 @@ function createOpenAIClient(settings, extra = {}) {
 /**
  * fetch с тем же прокси (Realtime и прочие прямые HTTP-вызовы).
  */
-async function proxiedFetch(url, init, settings) {
-  const proxyUrl = resolveOutboundProxyUrl(settings, 'openai');
-  if (!proxyUrl) {
-    return fetch(url, init);
-  }
-
-  if (isSocks(proxyUrl)) {
-    // eslint-disable-next-line global-require
-    const nodeFetch = require('node-fetch');
-    return nodeFetch(url, { ...init, agent: buildSocksAgent(proxyUrl) });
-  }
-
-  const dispatcher = new ProxyAgent(proxyUrl);
-  return undiciFetch(url, { ...init, dispatcher });
+async function proxiedFetch(url, init) {
+  return externalFetch(url, init);
 }
 
 module.exports = {
@@ -185,7 +254,16 @@ module.exports = {
   assertProxyUrl: assertManualProxyUrl,
   assertManualProxyUrl,
   resolveOutboundProxyUrl,
+  resolveActiveProxyUrl,
   resolveTelegrafOutbound,
+  invalidateProxyCache,
+  loadActiveProxyUrl,
+  applyActiveProxy,
+  externalFetch,
+  websocketAgent,
+  createAnthropicClient,
+  wrapGoogleClient,
+  installOrchestratorFetch,
   createOpenAIClient,
   proxiedFetch
 };

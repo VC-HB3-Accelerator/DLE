@@ -51,7 +51,7 @@ async function translateChatText(text, sourceLang, targetLang) {
     (picked.name === 'qwencloud' ? 'qwen-plus' : 'gpt-4o-mini');
 
   try {
-    const client = openaiProxy.createOpenAIClient(settings, { timeout: 20000 });
+    const client = await openaiProxy.createOpenAIClient(settings, { timeout: 20000 });
     const response = await client.chat.completions.create({
       model,
       temperature: 0.2,

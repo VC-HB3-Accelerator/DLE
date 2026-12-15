@@ -9,6 +9,7 @@ const { getProviderSettings } = require('./aiProviderSettingsService');
 
 const DEEPSEEK_DEFAULT_BASE_URL = 'https://api.deepseek.com';
 const QWENCLOUD_DEFAULT_BASE_URL = 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1';
+const GROK_DEFAULT_BASE_URL = 'https://api.x.ai/v1';
 
 function isDeepseekModelName(modelName) {
   const name = String(modelName || '').trim().toLowerCase();
@@ -36,9 +37,14 @@ function isOpenAiModelName(modelName) {
   return name.startsWith('gpt-') || name.startsWith('o1') || name.startsWith('o3') || name.startsWith('o4');
 }
 
+function isGrokModelName(modelName) {
+  const name = String(modelName || '').trim().toLowerCase();
+  return name.startsWith('grok');
+}
+
 /**
  * @param {string|null|undefined} modelName
- * @returns {Promise<{ provider: 'deepseek'|'qwencloud'|'ollama', model: string|null, settings?: object }>}
+ * @returns {Promise<{ provider: 'deepseek'|'qwencloud'|'openai'|'grok'|'ollama', model: string|null, settings?: object }>}
  */
 async function resolveChatLlmRoute(modelName) {
   const model = String(modelName || '').trim() || null;
@@ -53,6 +59,10 @@ async function resolveChatLlmRoute(modelName) {
     const settings = await getProviderSettings('qwencloud');
     return { provider: 'qwencloud', model, settings };
   }
+  if (isGrokModelName(model)) {
+    const settings = await getProviderSettings('grok');
+    return { provider: 'grok', model, settings };
+  }
   if (isOpenAiModelName(model)) {
     const settings = await getProviderSettings('openai');
     return { provider: 'openai', model, settings };
@@ -60,7 +70,7 @@ async function resolveChatLlmRoute(modelName) {
   return { provider: 'ollama', model };
 }
 
-function createDeepseekClient(settings) {
+async function createDeepseekClient(settings) {
   if (!settings?.api_key) {
     const err = new Error('DeepSeek API key не настроен (Settings → AI → DeepSeek)');
     err.status = 400;
@@ -69,10 +79,12 @@ function createDeepseekClient(settings) {
     throw err;
   }
   const baseURL = String(settings.base_url || '').trim() || DEEPSEEK_DEFAULT_BASE_URL;
-  return new OpenAI({ apiKey: settings.api_key, baseURL, timeout: 180000 });
+  const opts = { apiKey: settings.api_key, baseURL, timeout: 180000 };
+  await require('./openaiProxy').applyActiveProxy(opts);
+  return new OpenAI(opts);
 }
 
-function createQwenCloudClient(settings) {
+async function createQwenCloudClient(settings) {
   if (!settings?.api_key) {
     const err = new Error('Qwen Cloud API key не настроен (Settings → AI → Qwen Cloud)');
     err.status = 400;
@@ -81,7 +93,23 @@ function createQwenCloudClient(settings) {
     throw err;
   }
   const baseURL = String(settings.base_url || '').trim() || QWENCLOUD_DEFAULT_BASE_URL;
-  return new OpenAI({ apiKey: settings.api_key, baseURL, timeout: 180000 });
+  const opts = { apiKey: settings.api_key, baseURL, timeout: 180000 };
+  await require('./openaiProxy').applyActiveProxy(opts);
+  return new OpenAI(opts);
+}
+
+async function createGrokClient(settings) {
+  if (!settings?.api_key) {
+    const err = new Error('Grok API key не настроен (Settings → AI → Grok)');
+    err.status = 400;
+    err.expose = true;
+    err.code = 'GROK_KEY_MISSING';
+    throw err;
+  }
+  const baseURL = String(settings.base_url || '').trim().replace(/\/+$/, '') || GROK_DEFAULT_BASE_URL;
+  const opts = { apiKey: settings.api_key, baseURL, timeout: 180000 };
+  await require('./openaiProxy').applyActiveProxy(opts);
+  return new OpenAI(opts);
 }
 
 function normalizeToolCallForExecute(toolCall) {
@@ -203,7 +231,7 @@ async function generateOpenAiCompatibleChatResponse({
  * DeepSeek: thinking выключен — иначе пустой content на V4.
  */
 async function generateDeepseekChatResponse(opts) {
-  const client = createDeepseekClient(opts.settings);
+  const client = await createDeepseekClient(opts.settings);
   return generateOpenAiCompatibleChatResponse({
     ...opts,
     providerLabel: 'DeepSeek',
@@ -244,12 +272,21 @@ async function generateQwenCloudChatResponse(opts) {
   if (String(opts.model || '').toLowerCase().startsWith('deepseek-v')) {
     extra.thinking = { type: 'disabled' };
   }
-  const client = createQwenCloudClient(opts.settings);
+  const client = await createQwenCloudClient(opts.settings);
   return generateOpenAiCompatibleChatResponse({
     ...opts,
     providerLabel: 'QwenCloud',
     client,
     extraPayload: { ...extra, ...(opts.extraPayload || {}) }
+  });
+}
+
+async function generateGrokChatResponse(opts) {
+  const client = await createGrokClient(opts.settings);
+  return generateOpenAiCompatibleChatResponse({
+    ...opts,
+    providerLabel: 'Grok',
+    client
   });
 }
 
@@ -262,7 +299,7 @@ async function generateOpenAiChatResponse(opts) {
     err.code = 'OPENAI_KEY_MISSING';
     throw err;
   }
-  const client = openaiProxy.createOpenAIClient(opts.settings, { timeout: 180000 });
+  const client = await openaiProxy.createOpenAIClient(opts.settings, { timeout: 180000 });
   return generateOpenAiCompatibleChatResponse({
     ...opts,
     providerLabel: 'OpenAI',
@@ -275,9 +312,11 @@ module.exports = {
   isQwenCloudModelName,
   isQwenRealtimeModelName,
   isOpenAiModelName,
+  isGrokModelName,
   resolveChatLlmRoute,
   cloudSafeLlmParameters,
   generateDeepseekChatResponse,
   generateQwenCloudChatResponse,
+  generateGrokChatResponse,
   generateOpenAiChatResponse
 };

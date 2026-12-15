@@ -11,7 +11,6 @@
  */
 
 const encryptedDb = require('./encryptedDatabaseService');
-const Anthropic = require('@anthropic-ai/sdk');
 const OpenAI = require('openai');
 const axios = require('axios');
 const ollamaConfig = require('./ollamaConfig');
@@ -22,6 +21,7 @@ const TABLE = 'ai_providers_settings';
 const TIMEOUTS = ollamaConfig.getTimeouts();
 const DEEPSEEK_DEFAULT_BASE_URL = 'https://api.deepseek.com';
 const QWENCLOUD_DEFAULT_BASE_URL = 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1';
+const GROK_DEFAULT_BASE_URL = 'https://api.x.ai/v1';
 
 /** DashScope / Model Studio часто не отдаёт полный /models — запасной список для UI. */
 const QWENCLOUD_FALLBACK_MODELS = [
@@ -52,6 +52,11 @@ function resolveQwenCloudBaseUrl(base_url) {
   return trimmed || QWENCLOUD_DEFAULT_BASE_URL;
 }
 
+function resolveGrokBaseUrl(base_url) {
+  const trimmed = String(base_url || '').trim().replace(/\/+$/, '');
+  return trimmed || GROK_DEFAULT_BASE_URL;
+}
+
 function mapOpenAiModelsList(res) {
   return res?.data ? res.data.map((m) => ({ id: m.id, ...m })) : [];
 }
@@ -77,7 +82,7 @@ function parseModelList(value) {
 }
 
 /** DeepSeek — OpenAI-compatible API, без openai proxy/Blanc. */
-function createDeepseekClient(settings) {
+async function createDeepseekClient(settings) {
   if (!settings?.api_key) {
     const err = new Error('DeepSeek API key не настроен');
     err.status = 400;
@@ -85,14 +90,16 @@ function createDeepseekClient(settings) {
     err.code = 'DEEPSEEK_KEY_MISSING';
     throw err;
   }
-  return new OpenAI({
+  const opts = {
     apiKey: settings.api_key,
     baseURL: resolveDeepseekBaseUrl(settings.base_url)
-  });
+  };
+  await openaiProxy.applyActiveProxy(opts);
+  return new OpenAI(opts);
 }
 
 /** Qwen Cloud / DashScope — OpenAI-compatible API, без openai proxy/Blanc. */
-function createQwenCloudClient(settings) {
+async function createQwenCloudClient(settings) {
   if (!settings?.api_key) {
     const err = new Error('Qwen Cloud API key не настроен');
     err.status = 400;
@@ -100,16 +107,77 @@ function createQwenCloudClient(settings) {
     err.code = 'QWENCLOUD_KEY_MISSING';
     throw err;
   }
-  return new OpenAI({
+  const opts = {
     apiKey: settings.api_key,
     baseURL: resolveQwenCloudBaseUrl(settings.base_url)
-  });
+  };
+  await openaiProxy.applyActiveProxy(opts);
+  return new OpenAI(opts);
 }
 
-function createOpenAiCompatibleProviderClient(provider, settings) {
+/** xAI Grok — OpenAI-compatible API, без openai proxy/Blanc. */
+async function createGrokClient(settings) {
+  if (!settings?.api_key) {
+    const err = new Error('Grok API key не настроен');
+    err.status = 400;
+    err.expose = true;
+    err.code = 'GROK_KEY_MISSING';
+    throw err;
+  }
+  const opts = {
+    apiKey: settings.api_key,
+    baseURL: resolveGrokBaseUrl(settings.base_url)
+  };
+  await openaiProxy.applyActiveProxy(opts);
+  return new OpenAI(opts);
+}
+
+async function createOpenAiCompatibleProviderClient(provider, settings) {
   if (provider === 'deepseek') return createDeepseekClient(settings);
   if (provider === 'qwencloud') return createQwenCloudClient(settings);
+  if (provider === 'grok') return createGrokClient(settings);
   throw new Error(`Неизвестный OpenAI-compatible провайдер: ${provider}`);
+}
+
+async function inspectGrokApiKey(settings = {}) {
+  const apiKey = String(settings.api_key || '').trim();
+  if (!apiKey) {
+    return { ok: false, error: 'Grok API key не настроен' };
+  }
+  const base = resolveGrokBaseUrl(settings.base_url);
+  try {
+    const res = await openaiProxy.externalFetch(`${base}/api-key`, {
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+      signal: AbortSignal.timeout(15000),
+    });
+    const text = await res.text();
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = {};
+    }
+    if (res.status === 401) {
+      return { ok: false, error: 'Ключ Grok отклонён' };
+    }
+    if (res.status !== 200) {
+      const msg = (typeof data.error === 'string' && data.error)
+        || (typeof data.message === 'string' && data.message)
+        || (/not available in your region/i.test(text)
+          ? 'xAI недоступен из региона сервера'
+          : `Grok /api-key HTTP ${res.status}`);
+      return { ok: false, error: String(msg) };
+    }
+    if (data.api_key_blocked) {
+      return { ok: false, error: 'Ключ Grok заблокирован' };
+    }
+    if (data.api_key_disabled) {
+      return { ok: false, error: 'Ключ Grok отключён' };
+    }
+    return { ok: true, data };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
 }
 
 async function getProviderSettings(provider) {
@@ -202,6 +270,7 @@ async function upsertProviderSettings({
         ? data.blanc_subscription_url
         : (existing[0]?.blanc_subscription_url || '')
     };
+    openaiProxy.invalidateProxyCache();
     if (merged.proxy_enabled && merged.blanc_subscription_url) {
       try {
         await blancVpnService.applySubscription(merged.blanc_subscription_url);
@@ -225,7 +294,7 @@ async function getProviderModels(provider, settings = {}, options = {}) {
   const liveOnly = Boolean(options.liveOnly);
   try {
     if (provider === 'openai') {
-      const client = openaiProxy.createOpenAIClient({
+      const client = await openaiProxy.createOpenAIClient({
         api_key: settings.api_key,
         base_url: settings.base_url,
         proxy_url: settings.proxy_url,
@@ -238,9 +307,26 @@ async function getProviderModels(provider, settings = {}, options = {}) {
       return res.data ? res.data.map(m => ({ id: m.id, ...m })) : [];
     }
     if (provider === 'deepseek') {
-      const client = createDeepseekClient(settings);
+      const client = await createDeepseekClient(settings);
       const res = await client.models.list();
       return mapOpenAiModelsList(res);
+    }
+    if (provider === 'grok') {
+      const client = await createGrokClient(settings);
+      let listed = [];
+      try {
+        const res = await client.models.list();
+        listed = mapOpenAiModelsList(res);
+      } catch (listErr) {
+        if (liveOnly && options.throwOnError) throw listErr;
+        const logger = require('../utils/logger');
+        logger.warn(`[aiProviderSettings] grok models.list: ${listErr.message}`);
+      }
+      const selected = String(settings.selected_model || '').trim();
+      if (selected && !listed.some((m) => String(m.id) === selected)) {
+        listed.unshift({ id: selected });
+      }
+      return listed;
     }
     if (provider === 'qwencloud') {
       const registry = require('./orchProviderRegistry');
@@ -261,7 +347,7 @@ async function getProviderModels(provider, settings = {}, options = {}) {
           logger.warn(`[aiProviderSettings] qwencloud token plan catalog: ${planErr.message}`);
         }
       }
-      const client = createQwenCloudClient(settings);
+      const client = await createQwenCloudClient(settings);
       let listed = [];
       try {
         const res = await client.models.list();
@@ -281,13 +367,13 @@ async function getProviderModels(provider, settings = {}, options = {}) {
       return merged;
     }
     if (provider === 'anthropic') {
-      const client = new Anthropic({ apiKey: settings.api_key, baseURL: settings.base_url });
+      const client = await openaiProxy.createAnthropicClient({ apiKey: settings.api_key, baseURL: settings.base_url });
       const res = await client.models.list();
       return res.data ? res.data.map(m => ({ id: m.id, ...m })) : [];
     }
     if (provider === 'google') {
       const { GoogleGenAI } = await import('@google/genai');
-      const ai = new GoogleGenAI({ apiKey: settings.api_key, baseUrl: settings.base_url });
+      const ai = openaiProxy.wrapGoogleClient(new GoogleGenAI({ apiKey: settings.api_key, baseUrl: settings.base_url }));
       const pager = await ai.models.list();
       const models = [];
       for await (const model of pager) {
@@ -343,7 +429,7 @@ async function verifyProviderKey(provider, settings = {}) {
       ) {
         return { success: true };
       }
-      const client = openaiProxy.createOpenAIClient({
+      const client = await openaiProxy.createOpenAIClient({
         api_key: settings.api_key,
         base_url: settings.base_url,
         proxy_url: settings.proxy_url,
@@ -356,12 +442,12 @@ async function verifyProviderKey(provider, settings = {}) {
       return { success: true };
     }
     if (provider === 'deepseek') {
-      const client = createDeepseekClient(settings);
+      const client = await createDeepseekClient(settings);
       await client.models.list();
       return { success: true };
     }
     if (provider === 'qwencloud') {
-      const client = createQwenCloudClient(settings);
+      const client = await createQwenCloudClient(settings);
       try {
         await client.models.list();
         return { success: true };
@@ -376,14 +462,21 @@ async function verifyProviderKey(provider, settings = {}) {
         return { success: true };
       }
     }
+    if (provider === 'grok') {
+      const inspected = await inspectGrokApiKey(settings);
+      if (!inspected.ok) {
+        return { success: false, error: inspected.error };
+      }
+      return { success: true };
+    }
     if (provider === 'anthropic') {
-      const client = new Anthropic({ apiKey: settings.api_key, baseURL: settings.base_url });
+      const client = await openaiProxy.createAnthropicClient({ apiKey: settings.api_key, baseURL: settings.base_url });
       await client.models.list();
       return { success: true };
     }
     if (provider === 'google') {
       const { GoogleGenAI } = await import('@google/genai');
-      const ai = new GoogleGenAI({ apiKey: settings.api_key, baseUrl: settings.base_url });
+      const ai = openaiProxy.wrapGoogleClient(new GoogleGenAI({ apiKey: settings.api_key, baseUrl: settings.base_url }));
       const pager = await ai.models.list();
       for await (const _ of pager) {
         break;
@@ -496,6 +589,22 @@ async function getAllLLMModels() {
       const logger = require('../utils/logger');
       logger.warn('[aiProviderSettings] getAllLLMModels qwencloud:', qwenError.message);
     }
+
+    // xAI Grok: список моделей из API (OpenAI-compatible)
+    try {
+      const grokSettings = await getProviderSettings('grok');
+      if (grokSettings?.api_key) {
+        const grokModels = await getProviderModels('grok', grokSettings);
+        for (const model of grokModels) {
+          const id = model.id || model.name;
+          if (!id) continue;
+          allModels.push({ id: String(id), provider: 'grok' });
+        }
+      }
+    } catch (grokError) {
+      const logger = require('../utils/logger');
+      logger.warn('[aiProviderSettings] getAllLLMModels grok:', grokError.message);
+    }
     
     // Убираем дубликаты
     const uniqueModels = [];
@@ -529,6 +638,8 @@ async function getAllEmbeddingModels() {
 module.exports = {
   createDeepseekClient,
   createQwenCloudClient,
+  createGrokClient,
+  resolveGrokBaseUrl,
   createOpenAiCompatibleProviderClient,
   getProviderSettings,
   upsertProviderSettings,

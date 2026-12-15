@@ -39,7 +39,7 @@ async function transcribePcm16Buffer(pcmBuffer, { languageHint = 'ru' } = {}) {
   }
 
   const wav = pcm16ToWav(pcmBuffer);
-  const client = aiProviderSettingsService.createQwenCloudClient(settings);
+  const client = await aiProviderSettingsService.createQwenCloudClient(settings);
   const dataUrl = `data:audio/wav;base64,${wav.toString('base64')}`;
   const lang = String(languageHint || '').slice(0, 2);
 

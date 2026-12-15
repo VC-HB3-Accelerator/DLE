@@ -151,7 +151,7 @@ services:
       - LIVEKIT_API_KEY=${LIVEKIT_API_KEY:-devkey}
       - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:-secret}
       - LIVEKIT_URL=${LIVEKIT_URL:-ws://localhost:7880}
-      # BlancVPN → Xray SOCKS (только для OpenAI)
+      # BlancVPN → Xray SOCKS (внешние AI API и Telegram, не Ollama)
       - BLANC_XRAY_CONFIG_DIR=/app/blanc-xray-data
       - BLANC_XRAY_SOCKS_URL=socks5://dapp-blanc-xray:1080
       # Factory адреса теперь хранятся в базе данных

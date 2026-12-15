@@ -9,6 +9,7 @@
 
 const WebSocket = require('ws');
 const logger = require('../utils/logger');
+const openaiProxy = require('./openaiProxy');
 
 /** Fallback env only — UI/save берут модели из каталога ключа. */
 const QWEN_AUDIO_REALTIME_MODEL = process.env.QWEN_AUDIO_REALTIME_MODEL || 'qwen3.5-omni-flash-realtime';
@@ -18,6 +19,15 @@ const QWEN_INTERPRET_REALTIME_MODELS = Object.freeze([
 ]);
 const QWEN_INTERPRET_REALTIME_MODEL = QWEN_INTERPRET_REALTIME_MODELS[0];
 const DEFAULT_TIMEOUT_MS = 90000;
+
+async function realtimeSocketOptions(apiKey) {
+  const headers = {
+    Authorization: `Bearer ${apiKey}`,
+    'x-dashscope-dataInspection': 'disable'
+  };
+  const agent = await openaiProxy.websocketAgent();
+  return agent ? { headers, agent } : { headers };
+}
 
 function isQwenRealtimeModelName(modelName) {
   const n = String(modelName || '').trim().toLowerCase();
@@ -58,12 +68,10 @@ function isRealtimeProbeFailure(event) {
   return Boolean(code) && !event.type;
 }
 
-function checkVoiceCallRealtimeModel(settings, model, timeoutMs = 10000) {
+async function checkVoiceCallRealtimeModel(settings, model, timeoutMs = 10000) {
+  if (!settings?.api_key || !isVoiceCallRealtimeModel(model)) return false;
+  const wsOptions = await realtimeSocketOptions(settings.api_key);
   return new Promise((resolve) => {
-    if (!settings?.api_key || !isVoiceCallRealtimeModel(model)) {
-      resolve(false);
-      return;
-    }
 
     let settled = false;
     let ws;
@@ -81,12 +89,7 @@ function checkVoiceCallRealtimeModel(settings, model, timeoutMs = 10000) {
     const timer = setTimeout(() => finish(false), timeoutMs);
 
     try {
-      ws = new WebSocket(realtimeWsUrlFromCompatibleBase(settings.base_url, model), {
-        headers: {
-          Authorization: `Bearer ${settings.api_key}`,
-          'x-dashscope-dataInspection': 'disable'
-        }
-      });
+      ws = new WebSocket(realtimeWsUrlFromCompatibleBase(settings.base_url, model), wsOptions);
       ws.on('open', () => {
         /* session.created часто приходит сам; session.update не обязателен для probe */
       });
@@ -149,12 +152,10 @@ function realtimeWsUrlFromCompatibleBase(baseUrl, model) {
   return `wss://${u.host}/api-ws/v1/realtime?model=${modelQ}`;
 }
 
-function checkInterpretationRealtimeModel(settings, model, timeoutMs = 10000) {
+async function checkInterpretationRealtimeModel(settings, model, timeoutMs = 10000) {
+  if (!settings?.api_key || !isInterpretationRealtimeModel(model)) return false;
+  const wsOptions = await realtimeSocketOptions(settings.api_key);
   return new Promise((resolve) => {
-    if (!settings?.api_key || !isInterpretationRealtimeModel(model)) {
-      resolve(false);
-      return;
-    }
 
     let settled = false;
     let ws;
@@ -172,12 +173,7 @@ function checkInterpretationRealtimeModel(settings, model, timeoutMs = 10000) {
     const timer = setTimeout(() => finish(false), timeoutMs);
 
     try {
-      ws = new WebSocket(realtimeWsUrlFromCompatibleBase(settings.base_url, model), {
-        headers: {
-          Authorization: `Bearer ${settings.api_key}`,
-          'x-dashscope-dataInspection': 'disable'
-        }
-      });
+      ws = new WebSocket(realtimeWsUrlFromCompatibleBase(settings.base_url, model), wsOptions);
       ws.on('open', () => {
         ws.send(JSON.stringify({
           type: 'session.update',
@@ -253,7 +249,7 @@ function extractEventText(event) {
  * Один ход Realtime: session.update (push-to-talk) → опционально PCM → input_text → response.create.
  * Ответ только текстом (без audio.delta), чтобы smoke не качал PCM.
  */
-function askQwenRealtime({
+async function askQwenRealtime({
   settings,
   model = QWEN_AUDIO_REALTIME_MODEL,
   instructions,
@@ -275,18 +271,14 @@ function askQwenRealtime({
     throw err;
   }
 
+  const socketOptions = await realtimeSocketOptions(settings.api_key);
   return new Promise((resolve, reject) => {
     let settled = false;
     let readySent = false;
     let acc = '';
     const events = [];
 
-    const ws = new WebSocketImpl(url, {
-      headers: {
-        Authorization: `Bearer ${settings.api_key}`,
-        'x-dashscope-dataInspection': 'disable'
-      }
-    });
+    const ws = new WebSocketImpl(url, socketOptions);
 
     const finish = (err, text) => {
       if (settled) return;

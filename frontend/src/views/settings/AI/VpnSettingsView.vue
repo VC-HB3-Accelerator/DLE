@@ -29,19 +29,6 @@
         </div>
 
         <div class="form-group">
-          <label class="form-label">{{ t('settings.ai.vpn.targetsLabel') }}</label>
-          <p class="form-hint">{{ t('settings.ai.vpn.targetsHint') }}</p>
-          <label class="proxy-toggle target-toggle">
-            <input v-model="proxyOpenai" type="checkbox" :disabled="!proxyEnabled" />
-            <span>{{ t('settings.ai.vpn.targetOpenai') }}</span>
-          </label>
-          <label class="proxy-toggle target-toggle">
-            <input v-model="proxyTelegram" type="checkbox" :disabled="!proxyEnabled" />
-            <span>{{ t('settings.ai.vpn.targetTelegram') }}</span>
-          </label>
-        </div>
-
-        <div class="form-group">
           <label class="form-label">{{ t('settings.ai.providerSettings.blancUrl') }}</label>
           <input
             v-model="blancSubscriptionUrl"
@@ -97,8 +84,6 @@ const { t } = useI18n();
 const PROVIDER = 'openai';
 
 const proxyEnabled = ref(false);
-const proxyOpenai = ref(false);
-const proxyTelegram = ref(false);
 const blancSubscriptionUrl = ref('');
 const proxyUrl = ref('');
 const blancMeta = ref(null);
@@ -133,8 +118,6 @@ async function loadSettings() {
       proxyUrl.value = data.settings.proxy_url || '';
       blancSubscriptionUrl.value = data.settings.blanc_subscription_url || '';
       proxyEnabled.value = Boolean(data.settings.proxy_enabled);
-      proxyOpenai.value = Boolean(data.settings.proxy_openai);
-      proxyTelegram.value = Boolean(data.settings.proxy_telegram);
       blancMeta.value = data.blanc || null;
     }
   } catch (e) {
@@ -151,8 +134,8 @@ function payload() {
     proxy_url: proxyUrl.value,
     proxy_enabled: proxyEnabled.value,
     blanc_subscription_url: blancSubscriptionUrl.value,
-    proxy_openai: proxyOpenai.value,
-    proxy_telegram: proxyTelegram.value,
+    proxy_openai: proxyEnabled.value,
+    proxy_telegram: proxyEnabled.value,
   };
 }
 
@@ -193,7 +176,7 @@ async function onVerify() {
 }
 
 onMounted(loadSettings);
-watch([proxyEnabled, proxyOpenai, proxyTelegram, blancSubscriptionUrl, proxyUrl], () => {
+watch([proxyEnabled, blancSubscriptionUrl, proxyUrl], () => {
   saveStatus.value = null;
   verifyStatus.value = null;
 });
@@ -241,11 +224,6 @@ h2 {
 .proxy-toggle input[type='checkbox'] {
   width: auto;
   margin: 0;
-}
-
-.target-toggle {
-  margin-top: var(--spacing-xs);
-  font-weight: 400;
 }
 
 .proxy-meta {

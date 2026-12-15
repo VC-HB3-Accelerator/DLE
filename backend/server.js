@@ -77,6 +77,11 @@ initWSS(server);
 async function startServer() {
   await initDbPool();
   try {
+    require('./services/openaiProxy').installOrchestratorFetch();
+  } catch (error) {
+    console.warn('[Server] outbound proxy for orchestrator:', error.message);
+  }
+  try {
     const { ensureVoiceCallSchemaSafe } = require('./services/voiceCallSchema');
     await ensureVoiceCallSchemaSafe();
     require('./services/voiceCallSessionService').startWatchdog();

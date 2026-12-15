@@ -455,7 +455,7 @@ class TelegramBot {
           }
           const file = await ctx.telegram.getFile(fileId);
           const fileUrl = `https://api.telegram.org/file/bot${this.settings.token}/${file.file_path}`;
-          const response = await fetch(fileUrl);
+          const response = await openaiProxy.externalFetch(fileUrl);
           fileData = Buffer.from(await response.arrayBuffer());
           if (isMediaTooLarge(fileData.length)) {
             await ctx.reply(`Файл слишком большой (лимит ${Math.round(MEDIA_MAX_BYTES / (1024 * 1024))} МБ).`);
@@ -510,8 +510,9 @@ class TelegramBot {
   async downloadAttachment(attachment) {
     try {
       const fileLink = await attachment.ctx.telegram.getFileLink(attachment.fileId);
-      const res = await fetch(fileLink.href);
-      return await res.buffer();
+      const res = await openaiProxy.externalFetch(fileLink.href);
+      if (typeof res.buffer === 'function') return res.buffer();
+      return Buffer.from(await res.arrayBuffer());
     } catch (error) {
       logger.error('[TelegramBot] Ошибка загрузки файла:', error);
       return null;

@@ -99,7 +99,7 @@ async function transcribeMedia(media, deps = {}) {
   }
 
   const makeClient = deps.createClient || ((s) => createQwenCloudClient(s));
-  const client = makeClient(settings);
+  const client = await makeClient(settings);
 
   try {
     const text = await transcribeViaWhisper1(client, media);

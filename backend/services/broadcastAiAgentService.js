@@ -606,9 +606,9 @@ async function callOpenAICompatible({ provider, providerSettings, model, systemP
   const timeout = clampNumber(timeoutMs, LIMITS.timeoutMsMin, LIMITS.timeoutMsMax, DEFAULTS.timeout_ms);
   let client;
   if (provider === 'deepseek' || provider === 'qwencloud') {
-    client = aiProviderSettingsService.createOpenAiCompatibleProviderClient(provider, providerSettings);
+    client = await aiProviderSettingsService.createOpenAiCompatibleProviderClient(provider, providerSettings);
   } else {
-    client = require('./openaiProxy').createOpenAIClient(providerSettings, { timeout });
+    client = await require('./openaiProxy').createOpenAIClient(providerSettings, { timeout });
   }
   const response = await client.chat.completions.create({
     model,
@@ -624,8 +624,7 @@ async function callOpenAICompatible({ provider, providerSettings, model, systemP
 }
 
 async function callAnthropic({ providerSettings, model, systemPrompt, userPrompt, temperature, maxTokens, timeoutMs }) {
-  const Anthropic = require('@anthropic-ai/sdk');
-  const client = new Anthropic({
+  const client = await require('./openaiProxy').createAnthropicClient({
     apiKey: providerSettings.api_key,
     baseURL: providerSettings.base_url || undefined,
     timeout: clampNumber(timeoutMs, LIMITS.timeoutMsMin, LIMITS.timeoutMsMax, DEFAULTS.timeout_ms)
