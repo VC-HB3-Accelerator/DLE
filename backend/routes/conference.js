@@ -102,7 +102,7 @@ async function assertContactInScope(req, res, contactUserId) {
   const cid = Number(contactUserId);
   const ok = await accessResolver.canViewContact(ctx.access, cid, ctx.userId);
   if (!ok) {
-    res.status(403).json({ success: false, error: 'Контакт вне вашего скоупа' });
+    res.status(403).json({ success: false, error: 'Клиент вне вашего скоупа' });
     return null;
   }
   return ctx;
@@ -114,7 +114,7 @@ async function assertContactEditable(req, res, contactUserId) {
   if (isSelfContactParam(req, contactUserId)) return ctx;
   const ok = await accessResolver.canEditContact(ctx.access, Number(contactUserId), ctx.userId);
   if (!ok) {
-    res.status(403).json({ success: false, error: 'Недостаточно прав для редактирования контакта' });
+    res.status(403).json({ success: false, error: 'Недостаточно прав для редактирования клиента' });
     return null;
   }
   return ctx;
@@ -158,7 +158,7 @@ function requireConferenceContactRead(req, res, next) {
       actorId(req)
     );
     if (!ok) {
-      return res.status(403).json({ success: false, error: 'Контакт вне вашего скоупа' });
+      return res.status(403).json({ success: false, error: 'Клиент вне вашего скоупа' });
     }
     next();
   });
@@ -501,7 +501,7 @@ router.get('/schedule/slots', requireAuth, requirePermission(PERMISSIONS.SCHEDUL
         success: false,
         error: selfSelected
           ? 'Нельзя забронировать звонок самому себе'
-          : 'Выберите участника в списке контактов',
+          : 'Выберите участника в списке клиентов',
         code: selfSelected ? 'SELF_PEER' : 'NO_PEERS'
       });
     }
@@ -513,7 +513,7 @@ router.get('/schedule/slots', requireAuth, requirePermission(PERMISSIONS.SCHEDUL
     if (!scoped.length) {
       return res.status(403).json({
         success: false,
-        error: 'Нет доступа к выбранным контактам',
+        error: 'Нет доступа к выбранным клиентам',
         code: 'OUT_OF_SCOPE'
       });
     }
@@ -540,7 +540,7 @@ router.post('/schedule', requireAuth, requirePermission(PERMISSIONS.SCHEDULE_CAL
         success: false,
         error: selfSelected
           ? 'Нельзя забронировать звонок самому себе'
-          : 'Выберите участника в списке контактов',
+          : 'Выберите участника в списке клиентов',
         code: selfSelected ? 'SELF_PEER' : 'NO_PEERS'
       });
     }
@@ -552,7 +552,7 @@ router.post('/schedule', requireAuth, requirePermission(PERMISSIONS.SCHEDULE_CAL
     if (!scoped.length) {
       return res.status(403).json({
         success: false,
-        error: 'Нет доступа к выбранным контактам',
+        error: 'Нет доступа к выбранным клиентам',
         code: 'OUT_OF_SCOPE'
       });
     }

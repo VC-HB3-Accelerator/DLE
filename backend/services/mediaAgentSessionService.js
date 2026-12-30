@@ -70,7 +70,7 @@ async function assertContactExists(contactUserId) {
     'SELECT id FROM users WHERE id = $1 LIMIT 1',
     [contactUserId]
   );
-  if (!rows[0]) throw err(404, 'Контакт не найден', 'CONTACT_NOT_FOUND');
+  if (!rows[0]) throw err(404, 'Клиент не найден', 'CONTACT_NOT_FOUND');
 }
 
 async function listSessions({ ownerUserId, contactUserId }) {
@@ -190,10 +190,10 @@ async function upsertSession({
   }
   if (existing && contact != null && existing.contact_user_id != null
     && Number(existing.contact_user_id) !== contact) {
-    throw err(409, 'Сессия принадлежит другому контакту', 'CONTACT_MISMATCH');
+    throw err(409, 'Сессия принадлежит другому клиенту', 'CONTACT_MISMATCH');
   }
   if (existing && contact == null && existing.contact_user_id != null) {
-    throw err(409, 'Сессия привязана к контакту', 'CONTACT_MISMATCH');
+    throw err(409, 'Сессия привязана к клиенту', 'CONTACT_MISMATCH');
   }
 
   const msgs = slimMessages(mergeServerMessages(existing?.messages, messages));

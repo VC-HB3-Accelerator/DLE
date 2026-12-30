@@ -1097,28 +1097,25 @@ async function getAdminTaxonomy() {
 }
 
 const BRAND_KEY = 'Бренд';
+const DEAL_KEY = 'Сделка';
 const OTHER_BRAND = 'Другой бренд';
 
 /**
  * Объявление ленты: какие обязательные поля каталога не заполнены.
- * Раздел и все поля раздела обязательны.
- * При «Другой бренд» нужно название бренда (settings.listing_brand_custom).
+ * Раздел и все поля раздела обязательны (только значения из справочника).
  */
 function listingCatalogMissingForSection({
   section = null,
   catalog_attrs = [],
-  brandCustom = '',
-  checkBrandCustom = true,
 } = {}) {
   if (!section || !section.active) return ['Раздел'];
   const sel = {};
   for (const row of normalizeAttrs(catalog_attrs)) sel[row.attr_key] = row.attr_value;
   const missing = [];
   for (const key of section.filter_keys || []) {
-    if (!sel[key]) missing.push(key);
-  }
-  if (checkBrandCustom && sel[BRAND_KEY] === OTHER_BRAND && !normalizeValue(brandCustom)) {
-    missing.push('Название бренда');
+    if (key === DEAL_KEY) continue;
+    const val = sel[key];
+    if (!val || val === OTHER_BRAND) missing.push(key);
   }
   return missing;
 }
@@ -1126,104 +1123,12 @@ function listingCatalogMissingForSection({
 async function listingCatalogMissing({
   catalog_section_id = null,
   catalog_attrs = [],
-  brandCustom = '',
-  checkBrandCustom = true,
 } = {}) {
   const section = catalog_section_id ? await getSectionByIdOrSlug(catalog_section_id) : null;
   return listingCatalogMissingForSection({
     section,
     catalog_attrs,
-    brandCustom,
-    checkBrandCustom,
   });
-}
-
-const BRAND_CUSTOM_SQL = `lower(btrim(p.settings->>'listing_brand_custom'))`;
-
-/** Бренды, которые авторы указали вручную при «Другой бренд» и которых ещё нет в справочнике. */
-async function listBrandRequests() {
-  const { rows } = await db.getQuery()(
-    `SELECT p.catalog_section_id AS section_id,
-            s.label_ru AS section_label,
-            min(btrim(p.settings->>'listing_brand_custom')) AS brand,
-            count(*)::int AS pages,
-            max(p.updated_at) AS last_at
-     FROM admin_pages_simple p
-     JOIN page_catalog_attrs a ON a.page_id = p.id AND a.attr_key = $1 AND a.attr_value = $2
-     JOIN catalog_sections s ON s.id = p.catalog_section_id
-     WHERE btrim(coalesce(p.settings->>'listing_brand_custom', '')) <> ''
-       AND coalesce(p.settings->>'listing_brand_custom_status', '') <> 'rejected'
-     GROUP BY p.catalog_section_id, s.label_ru, ${BRAND_CUSTOM_SQL}
-     ORDER BY last_at DESC`,
-    [BRAND_KEY, OTHER_BRAND]
-  );
-  return rows;
-}
-
-async function brandRequestSection(sectionId, brand) {
-  const name = normalizeValue(brand).slice(0, 120);
-  if (!name) {
-    const err = new Error('Не указан бренд');
-    err.status = 400;
-    err.expose = true;
-    throw err;
-  }
-  const section = await getSectionByIdOrSlug(sectionId);
-  if (!section) {
-    const err = new Error('Раздел не найден');
-    err.status = 404;
-    err.expose = true;
-    throw err;
-  }
-  return { section, name };
-}
-
-/** Добавить бренд в справочник раздела и перевести на него объявления с «Другой бренд». */
-async function approveBrandRequest({ section_id, brand } = {}) {
-  const { section, name } = await brandRequestSection(section_id, brand);
-  if (!(section.filter_keys || []).includes(BRAND_KEY)) {
-    const err = new Error('В разделе нет поля «Бренд»');
-    err.status = 400;
-    err.expose = true;
-    throw err;
-  }
-  const list = Array.isArray(section.filter_values?.[BRAND_KEY])
-    ? section.filter_values[BRAND_KEY]
-    : [];
-  const existing = list.find((v) => v.toLowerCase() === name.toLowerCase());
-  const finalName = existing || name;
-  if (!existing) {
-    const next = [...list];
-    const otherIdx = next.indexOf(OTHER_BRAND);
-    next.splice(otherIdx >= 0 ? otherIdx : next.length, 0, name);
-    await updateSection(section.id, {
-      filter_values: { ...section.filter_values, [BRAND_KEY]: next },
-    });
-  }
-  const { rowCount } = await db.getQuery()(
-    `UPDATE page_catalog_attrs a SET attr_value = $3
-     FROM admin_pages_simple p
-     WHERE a.page_id = p.id AND a.attr_key = $1 AND a.attr_value = $2
-       AND p.catalog_section_id = $4::uuid
-       AND ${BRAND_CUSTOM_SQL} = lower($5)`,
-    [BRAND_KEY, OTHER_BRAND, finalName, section.id, name]
-  );
-  return { brand: finalName, added: !existing, pages: rowCount };
-}
-
-/** Отклонить: объявления остаются с «Другой бренд», заявка скрывается из списка. */
-async function rejectBrandRequest({ section_id, brand } = {}) {
-  const { section, name } = await brandRequestSection(section_id, brand);
-  const { rowCount } = await db.getQuery()(
-    `UPDATE admin_pages_simple p
-     SET settings = jsonb_set(coalesce(p.settings, '{}'::jsonb), '{listing_brand_custom_status}', '"rejected"')
-     FROM page_catalog_attrs a
-     WHERE a.page_id = p.id AND a.attr_key = $1 AND a.attr_value = $2
-       AND p.catalog_section_id = $3::uuid
-       AND ${BRAND_CUSTOM_SQL} = lower($4)`,
-    [BRAND_KEY, OTHER_BRAND, section.id, name]
-  );
-  return { brand: name, pages: rowCount };
 }
 
 module.exports = {
@@ -1252,9 +1157,6 @@ module.exports = {
   getAdminTaxonomy,
   listingCatalogMissing,
   listingCatalogMissingForSection,
-  listBrandRequests,
-  approveBrandRequest,
-  rejectBrandRequest,
   async setEntityTermsFromPayload(linkTable, idColumn, entityId, payload) {
     const kind = linkTable === 'store_product_terms' ? 'product' : 'page';
     const result = await applyEntityCatalogPayload(kind, entityId, {

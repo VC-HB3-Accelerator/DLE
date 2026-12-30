@@ -126,7 +126,7 @@ async function applyPersonalNames(owner, contacts, editor, hooks) {
 
 async function searchContacts({ ownerUserId, query: text = '', systemTagIds = [], limit } = {}, hooks = {}) {
   const ctx = await viewer(ownerUserId, hooks);
-  requireThat(ctx.resolver.hasActionPermission(ctx.access, PERMISSIONS.VIEW_CONTACTS), 'Нет права смотреть контакты');
+  requireThat(ctx.resolver.hasActionPermission(ctx.access, PERMISSIONS.VIEW_CONTACTS), 'Нет права смотреть клиентов');
   const editor = ctx.resolver.isPlatformEditor(ctx.access);
   const where = [];
   const params = [];
@@ -195,16 +195,16 @@ async function loadSystemTags(hooks) {
 
 async function getContact({ ownerUserId, contactId } = {}, hooks = {}) {
   const ctx = await viewer(ownerUserId, hooks);
-  requireThat(ctx.resolver.hasActionPermission(ctx.access, PERMISSIONS.VIEW_CONTACTS), 'Нет права смотреть контакты');
+  requireThat(ctx.resolver.hasActionPermission(ctx.access, PERMISSIONS.VIEW_CONTACTS), 'Нет права смотреть клиентов');
   const id = Number(contactId);
   if (!Number.isInteger(id) || id <= 0 || !(await ctx.resolver.canViewContact(ctx.access, id, ctx.owner))) {
-    throw fail('NOT_FOUND', 'Контакт не найден', 404);
+    throw fail('NOT_FOUND', 'Клиент не найден', 404);
   }
   const editor = ctx.resolver.isPlatformEditor(ctx.access);
   const [contact] = await selectContacts({
     where: ['u.id = $1'], params: [id], idx: 2, editor, limit: 1,
   }, hooks);
-  if (!contact) throw fail('NOT_FOUND', 'Контакт не найден', 404);
+  if (!contact) throw fail('NOT_FOUND', 'Клиент не найден', 404);
 
   const files = hooks.userContactFiles || require('./userContactFilesService');
   const extras = (await files.getContactExtrasMapForUserIds([id], encryptionKey(hooks)))[id] || {};
@@ -239,7 +239,7 @@ async function assignSystemTags({ ownerUserId, contactIds = [], tagIds = [] } = 
   if (unknown.length) throw fail('CRM_TAG_UNKNOWN', `Нет таких системных тегов: ${unknown.join(', ')}`);
 
   const contacts = await scopedContactIds(ctx, wantedContacts, hooks);
-  if (!contacts.length) throw fail('NOT_FOUND', 'Нет доступных контактов', 404);
+  if (!contacts.length) throw fail('NOT_FOUND', 'Нет доступных клиентов', 404);
   const inserted = [];
   for (const userId of contacts) {
     for (const tagId of wantedTags) {
@@ -256,13 +256,13 @@ async function assignSystemTags({ ownerUserId, contactIds = [], tagIds = [] } = 
     contacts_updated: contacts.length,
     tag_ids: wantedTags,
     skipped_contact_ids: wantedContacts.filter((id) => !contacts.includes(id)),
-    ...(inserted.length ? { undo: { kind: 'tag_links', label: `Теги у контактов (${contacts.length})`, pairs: inserted } } : {}),
+    ...(inserted.length ? { undo: { kind: 'tag_links', label: `Теги у клиентов (${contacts.length})`, pairs: inserted } } : {}),
   };
 }
 
 async function createContact({ ownerUserId, name, email, phone, telegram } = {}, hooks = {}) {
   const ctx = await viewer(ownerUserId, hooks);
-  requireThat(ctx.resolver.canEditContacts(ctx.access), 'Нет права создавать контакты');
+  requireThat(ctx.resolver.canEditContacts(ctx.access), 'Нет права создавать клиентов');
   const service = hooks.contactCreate || require('./contactCreateService');
   const result = await service.createContact(
     { name, email, phone, telegram },
@@ -278,7 +278,7 @@ async function startParser({ ownerUserId, contactIds = [], force = true } = {}, 
 
 async function parserJobs({ ownerUserId, jobId = null } = {}, hooks = {}) {
   const ctx = await viewer(ownerUserId, hooks);
-  requireThat(ctx.resolver.canEditContacts(ctx.access), 'Недостаточно прав для парсера контактов');
+  requireThat(ctx.resolver.canEditContacts(ctx.access), 'Недостаточно прав для парсера клиентов');
   const propose = hooks.contactParsePropose || require('./contactParseProposeService');
   const legacy = hooks.siteParser || require('./contactSiteParserService');
 
@@ -322,7 +322,7 @@ async function startPropose({ ownerUserId, contactIds = [] } = {}, hooks = {}) {
   const wanted = idList(contactIds);
   if (!wanted.length) throw fail('CRM_ARGS', 'Нужны contact_ids');
   const contacts = await scopedContactIds(ctx, wanted, hooks);
-  if (!contacts.length) throw fail('ACCESS_DENIED', 'Нет контактов в вашем скоупе', 403);
+  if (!contacts.length) throw fail('ACCESS_DENIED', 'Нет клиентов в вашем скоупе', 403);
   const propose = hooks.contactParsePropose || require('./contactParseProposeService');
   const run = await propose.startRunForUserIds(contacts, {
     requestedBy: ctx.owner,
@@ -336,7 +336,7 @@ async function startPropose({ ownerUserId, contactIds = [] } = {}, hooks = {}) {
     skipped_contact_ids: wanted.filter((id) => !contacts.includes(id)),
     crm_written: false,
     report_path: `/contacts-list/parser/report?run_id=${runId}`,
-    summary: `Propose #${runId}: ${contacts.length} контакт(ов). CRM не меняли — Accept в отчёте.`,
+    summary: `Propose #${runId}: ${contacts.length} клиент(ов). CRM не меняли — Accept в отчёте.`,
   };
 }
 
@@ -439,7 +439,7 @@ async function createBroadcastDraft({
   if (!wanted.length) throw fail('CRM_ARGS', 'Нужны contact_ids');
 
   const recipients = await scopedContactIds(ctx, wanted, hooks, { skipBlocked: true });
-  if (!recipients.length) throw fail('ACCESS_DENIED', 'Нет получателей в вашем scope контактов', 403);
+  if (!recipients.length) throw fail('ACCESS_DENIED', 'Нет получателей в вашем scope клиентов', 403);
 
   const useAi = aiPersonalize === true;
   if (useAi) {

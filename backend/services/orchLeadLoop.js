@@ -151,16 +151,16 @@ function summarize(toolId, result) {
   if (toolId === 'tables.add_rows') return `строк: ${result?.row_count ?? 0}`;
   if (toolId === 'rag.answer') return result?.answer ? 'ответ найден' : 'ответа нет';
   if (toolId === 'file.parse') return `строк: ${(result?.rows || []).length}, колонок: ${(result?.columns || []).length}`;
-  if (toolId === 'crm.contacts.search') return `контактов: ${(result?.contacts || []).length} из ${result?.total ?? 0}`;
-  if (toolId === 'crm.contacts.get') return `контакт #${result?.contact?.id}`;
+  if (toolId === 'crm.contacts.search') return `клиентов: ${(result?.contacts || []).length} из ${result?.total ?? 0}`;
+  if (toolId === 'crm.contacts.get') return `клиент #${result?.contact?.id}`;
   if (toolId === 'crm.contacts.create') {
-    return `${result?.attached ? 'привязан' : 'создан'} контакт #${result?.contact?.id}`;
+    return `${result?.attached ? 'привязан' : 'создан'} клиент #${result?.contact?.id}`;
   }
   if (toolId === 'crm.tags.list') return `тегов: ${(result?.tags || []).length}`;
-  if (toolId === 'crm.tags.assign') return `контактов: ${result?.contacts_updated ?? 0}`;
+  if (toolId === 'crm.tags.assign') return `клиентов: ${result?.contacts_updated ?? 0}`;
   if (toolId === 'site_parser.start_job') return `задача парсера #${result?.job_id}`;
   if (toolId === 'propose.start') {
-    return `propose #${result?.run_id}: ${result?.total ?? '?'} контактов, CRM не писали`;
+    return `propose #${result?.run_id}: ${result?.total ?? '?'} клиентов, CRM не писали`;
   }
   if (toolId === 'propose.status') {
     const run = result?.run;
@@ -180,7 +180,7 @@ function summarize(toolId, result) {
   if (toolId === 'page.update') return `страница #${result?.page_id} исправлена (${(result?.changed || []).join(', ')})`;
   if (toolId === 'tables.update_cells') return `ячеек исправлено: ${result?.updated ?? 0}`;
   if (toolId === 'tables.delete_rows') return `строк удалено: ${result?.deleted ?? 0}`;
-  if (toolId === 'crm.contacts.update') return `контакт #${result?.contact_id} исправлен`;
+  if (toolId === 'crm.contacts.update') return `клиент #${result?.contact_id} исправлен`;
   if (toolId === 'memory.save') return 'заметка сохранена';
   if (toolId === 'schedule.create') return `задача по расписанию #${result?.schedule_id}: ${result?.when || ''}`;
   if (toolId === 'chats.search') return `чатов: ${(result?.chats || []).length}`;
@@ -327,11 +327,11 @@ const APPROVAL_TEXT = {
   'tables.create': (a) => `Создать таблицу «${a.name || 'без названия'}»?`,
   'card.generate_slot': (a) => `Нарисовать кадр «${a.slot_id || ''}»${a.model ? ` моделью ${a.model}` : ''}?`,
   'card.publish': () => 'Выложить карточку на сайт?',
-  'crm.contacts.create': (a) => `Добавить контакт «${a.name || a.email || ''}»?`,
+  'crm.contacts.create': (a) => `Добавить клиента «${a.name || a.email || ''}»?`,
   'page.update': (a, p) => `Исправить: ${p?.target || `страница #${a.page_id}`}?${p?.published ? ' Она опубликована — правка сразу видна на сайте.' : ''}${p?.note ? ` ${p.note}.` : ''}`,
   'tables.update_cells': (a, p) => `Исправить ячейки (${p?.changes?.length || (a.cells || []).length}) в таблице #${a.table_id}?`,
   'tables.delete_rows': (a) => `Удалить строки (${(a.row_ids || []).length}) из таблицы #${a.table_id}?`,
-  'crm.contacts.update': (a) => `Исправить контакт #${a.contact_id}?`,
+  'crm.contacts.update': (a) => `Исправить клиента #${a.contact_id}?`,
   'media.generate': (a) => {
     const ref = a.reference_file || a.use_reference ? ' по найденному образцу' : '';
     return `Сгенерировать ${a.kind === 'video' ? 'видео' : 'картинку'}${ref}${a.model ? ` моделью ${a.model}` : ''}? Это платно.`;
@@ -349,7 +349,7 @@ const APPROVAL_TEXT = {
   },
   'propose.start': (a) => {
     const n = Array.isArray(a?.contact_ids) ? a.contact_ids.length : '?';
-    return `Запустить enrich_contact → propose для ${n} контакт(ов)? CRM не изменится — Accept в отчёте.`;
+    return `Запустить enrich_contact → propose для ${n} клиент(ов)? CRM не изменится — Accept в отчёте.`;
   },
 };
 

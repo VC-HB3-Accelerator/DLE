@@ -20,6 +20,8 @@ const {
 } = require('../services/dleReaderResolveService');
 const {
   getTokenHoldersSnapshot,
+  isPrunedHistoryError,
+  configuredConfirmations,
 } = require('../services/dleTokenHoldersService');
 
 // Получить баланс токенов
@@ -113,7 +115,39 @@ router.post('/get-token-holders', async (req, res) => {
     console.log(`[DLE Tokens] Получение держателей токенов для DLE: ${dleAddress}`);
 
     const { provider, chainId } = await resolveDleProvider(dleAddress, { preferChainId });
-    const snapshot = await getTokenHoldersSnapshot({ dleAddress, provider, chainId });
+    let snapshot;
+    try {
+      snapshot = await getTokenHoldersSnapshot({ dleAddress, provider, chainId });
+    } catch (holdersError) {
+      if (!isPrunedHistoryError(holdersError)) throw holdersError;
+      console.error(
+        '[DLE Tokens] История держателей недоступна на этом RPC, отдаём пустой список:',
+        holdersError.message
+      );
+      let totalSupply = '0';
+      try {
+        const supply = await new ethers.Contract(
+          dleAddress,
+          ['function totalSupply() view returns (uint256)'],
+          provider
+        ).totalSupply();
+        totalSupply = ethers.formatUnits(supply, 18);
+      } catch (_) {}
+      let blockNumber = null;
+      try {
+        blockNumber = await provider.getBlockNumber();
+      } catch (_) {}
+      snapshot = {
+        chainId,
+        dleAddress,
+        blockNumber,
+        confirmations: configuredConfirmations(chainId),
+        totalSupply,
+        holders: [],
+        holdersCount: 0,
+        source: 'blockchain',
+      };
+    }
 
     const start = Math.max(0, Number(offset) || 0);
     const lim = Math.min(200, Math.max(1, Number(limit) || 10));

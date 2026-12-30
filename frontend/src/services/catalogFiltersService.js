@@ -98,23 +98,6 @@ export async function deleteCatalogSection(id, { hard = false } = {}) {
 }
 
 export const CATALOG_BRAND_KEY = 'Бренд';
-export const CATALOG_OTHER_BRAND = 'Другой бренд';
-
-export async function fetchBrandRequests() {
-  const { data } = await api.get('/catalog/admin/brand-requests');
-  return data;
-}
-
-export async function approveBrandRequest(payload) {
-  const { data } = await api.post('/catalog/admin/brand-requests/approve', payload);
-  clearCatalogFiltersCache();
-  return data;
-}
-
-export async function rejectBrandRequest(payload) {
-  const { data } = await api.post('/catalog/admin/brand-requests/reject', payload);
-  return data;
-}
 
 /** Выбор фильтров на ленте/витрине: section + динамические ключи */
 export function emptyCatalogSelection() {

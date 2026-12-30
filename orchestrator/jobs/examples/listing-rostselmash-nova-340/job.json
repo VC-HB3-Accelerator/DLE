@@ -1,0 +1,39 @@
+{
+  "id": "lab-listing-rostselmash-nova-340",
+  "kind": "listing_media_package",
+  "status": "queued",
+  "run_mode": "plan",
+  "skill_id": "listing-package-8plus1",
+  "owner_user_id": null,
+  "target_owner_user_id": null,
+  "note": "Заполнить owner ids перед прогоном. CSV: data/crm-import-oborudovanie-5mln-2026.csv строка Ростсельмаш.",
+  "inputs": {
+    "csv_path": "data/crm-import-oborudovanie-5mln-2026.csv",
+    "targets": [
+      {
+        "brand": "Ростсельмаш",
+        "model": "NOVA 340",
+        "websites": [
+          "https://rostselmash.com/",
+          "https://rostselmash.com/products/combine/"
+        ],
+        "hints": ["комбайн", "зерноуборочный"]
+      }
+    ],
+    "package": { "photos": 8, "video": 1 },
+    "album_slug": "rostselmash-nova-340"
+  },
+  "plan": {
+    "steps": [
+      { "id": "s1", "agent_id": "research", "status": "queued" },
+      { "id": "s2", "agent_id": "fetcher", "status": "queued" },
+      { "id": "s3", "agent_id": "critic", "status": "queued", "note": "loop per slot" },
+      { "id": "s4", "agent_id": "image", "status": "queued", "optional": true },
+      { "id": "s5", "agent_id": "video", "status": "queued" },
+      { "id": "s6", "agent_id": "acceptor", "status": "queued" },
+      { "id": "s7", "tool_id": "media.ingest_to_album", "status": "queued" }
+    ]
+  },
+  "created_at": "2026-09-21T00:00:00Z",
+  "updated_at": "2026-09-21T00:00:00Z"
+}

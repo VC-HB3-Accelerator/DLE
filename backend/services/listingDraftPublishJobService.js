@@ -261,7 +261,6 @@ async function processPublishBatch(job, sections) {
     const missing = catalogFilters.listingCatalogMissingForSection({
       section,
       catalog_attrs: loaded.attrs.get(id) || [],
-      brandCustom: page.settings?.listing_brand_custom,
     });
     if (missing.length) {
       skipped.catalog.push(id);

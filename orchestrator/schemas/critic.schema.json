@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orchestrator/schemas/critic.schema.json",
+  "title": "CriticVerdict",
+  "type": "object",
+  "required": ["pass", "score", "reasons"],
+  "properties": {
+    "pass": { "type": "boolean" },
+    "score": { "type": "number", "minimum": 0, "maximum": 1 },
+    "reasons": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "same_as_ref": { "type": ["boolean", "null"] }
+  },
+  "additionalProperties": true
+}

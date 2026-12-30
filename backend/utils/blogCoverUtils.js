@@ -239,22 +239,24 @@ function parsePageSeo(seo) {
   return {};
 }
 
-/** Копия LISTING_META_TITLE_SUFFIX из frontend/src/constants/listingSeo.js (менять обе). */
+/** Раньше добавлялось к Meta Title; снимаем при чтении старых записей. */
 const LISTING_META_TITLE_SUFFIX = ' | Маркетплейс для бизнеса — B2-B4.COM';
 
-/** <title> объявления: полное название + окончание сайта (seo.title из БД не используется). */
-function listingMetaTitle(title) {
-  const text = String(title || '').trim();
-  return text ? `${text}${LISTING_META_TITLE_SUFFIX}` : '';
+function stripListingMetaTitleSuffix(text) {
+  const s = String(text || '').trim();
+  if (s.endsWith(LISTING_META_TITLE_SUFFIX)) {
+    return s.slice(0, -LISTING_META_TITLE_SUFFIX.length).trim();
+  }
+  return s;
 }
 
-/** Видимый заголовок объявления (лента, H1): Meta Title без окончания; иначе полный title. */
+function listingMetaTitle(title) {
+  return stripListingMetaTitleSuffix(title);
+}
+
 function listingDisplayTitle(title, seo) {
-  const meta = String(parsePageSeo(seo).title || '').trim();
-  if (meta.endsWith(LISTING_META_TITLE_SUFFIX)) {
-    const short = meta.slice(0, -LISTING_META_TITLE_SUFFIX.length).trim();
-    if (short) return short;
-  }
+  const meta = stripListingMetaTitleSuffix(parsePageSeo(seo).title || '');
+  if (meta) return meta;
   return String(title || '').trim();
 }
 
@@ -280,7 +282,7 @@ function resolveSocialPreviewImage({
   settings = null,
   listingMedia = null,
   baseUrl = '',
-  fallbackPath = '/og-default.png'
+  fallbackPath = ''
 } = {}) {
   const lm = listingMedia || parseListingMedia(settings);
   const share = resolveSharePreview(settings, lm);

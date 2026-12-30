@@ -45,7 +45,7 @@ const CREATED = {
   'broadcast.create_draft': (a, r) => r.campaign_id && { kind: 'created_broadcast', id: r.campaign_id, label: `Черновик рассылки «${a.subject || r.campaign_id}»` },
   'memory.save': (a, r) => r.note_id && { kind: 'created_note', id: r.note_id, label: 'Заметка в памяти' },
   'schedule.create': (a, r) => r.schedule_id && { kind: 'created_schedule', id: r.schedule_id, label: `Задача по расписанию «${r.title || a.title || r.schedule_id}»` },
-  'crm.contacts.create': (a, r) => r.contact?.id && !r.attached && { kind: KEEP, label: `Контакт #${r.contact.id} остаётся` },
+  'crm.contacts.create': (a, r) => r.contact?.id && !r.attached && { kind: KEEP, label: `Клиент #${r.contact.id} остаётся` },
   'store.create_draft': (a, r) => r.product_id && { kind: KEEP, label: `Черновик товара #${r.product_id} остаётся` },
   'media.generate': (a, r) => r.media_id && { kind: KEEP, label: `${r.kind === 'video' ? 'Видео' : 'Картинка'} #${r.media_id} остаётся в медиатеке` },
   'card.generate_slot': () => ({ kind: KEEP, label: 'Сгенерированные кадры остаются в медиатеке' }),
@@ -53,7 +53,7 @@ const CREATED = {
   'store.attach_media': (a) => ({ kind: KEEP, label: `Фото в товаре #${a.product_id || ''} остаются` }),
   'card.publish': () => ({ kind: IRREVERSIBLE, label: 'Карточка выложена на сайт — снять можно только в редакторе' }),
   'listing.batch_start': () => ({ kind: IRREVERSIBLE, label: 'Пакет фото запущен и оплачен' }),
-  'site_parser.start_job': () => ({ kind: IRREVERSIBLE, label: 'Парсер сайтов записывает сведения в комментарии контактов' }),
+  'site_parser.start_job': () => ({ kind: IRREVERSIBLE, label: 'Парсер сайтов записывает сведения в комментарии клиентов' }),
   'propose.start': () => ({ kind: KEEP, label: 'Propose-run уже идёт; CRM не меняли — Accept в отчёте' }),
 };
 
@@ -147,7 +147,7 @@ async function restoreRows(entry, ctx, hooks) {
 
 async function revertContact(entry, ctx, hooks) {
   if (!ctx.resolver.isPlatformEditor(ctx.access) || !(await ctx.resolver.canEditContact(ctx.access, entry.id, ctx.owner))) {
-    return skipped(entry, 'нет доступа к контакту');
+    return skipped(entry, 'нет доступа к клиенту');
   }
   const { rows } = await query(hooks)(
     `SELECT
@@ -158,10 +158,10 @@ async function revertContact(entry, ctx, hooks) {
     [entry.id, encryptionKey(hooks)]
   );
   const now = rows[0];
-  if (!now) return skipped(entry, 'контакта больше нет');
+  if (!now) return skipped(entry, 'клиента больше нет');
   const after = entry.after || {};
   const same = ['first_name', 'last_name', 'comment'].every((key) => String(now[key] ?? '') === String(after[key] ?? ''));
-  if (!same) return skipped(entry, 'контакт изменили после хода — не трогаю');
+  if (!same) return skipped(entry, 'клиент изменили после хода — не трогаю');
   await edit.writeContact(entry.id, entry.before || {}, hooks);
   return done(entry);
 }

@@ -386,9 +386,9 @@ async function deleteRows(args = {}, hooks = {}) {
 
 async function planContact({ ownerUserId, contactId, name, comment } = {}, hooks = {}) {
   const ctx = await viewer(ownerUserId, hooks);
-  if (!ctx.resolver.isPlatformEditor(ctx.access)) throw fail('ACCESS_DENIED', 'Правка контактов ведущим — только редактору', 403);
+  if (!ctx.resolver.isPlatformEditor(ctx.access)) throw fail('ACCESS_DENIED', 'Правка клиентов ведущим — только редактору', 403);
   const id = positiveId(contactId, 'CONTACT_REQUIRED', 'Нужен contact_id');
-  if (!(await ctx.resolver.canEditContact(ctx.access, id, ctx.owner))) throw fail('NOT_FOUND', 'Контакт не найден', 404);
+  if (!(await ctx.resolver.canEditContact(ctx.access, id, ctx.owner))) throw fail('NOT_FOUND', 'Клиент не найден', 404);
   const key = encryptionKey(hooks);
   const { rows } = await query(hooks)(
     `SELECT id,
@@ -399,7 +399,7 @@ async function planContact({ ownerUserId, contactId, name, comment } = {}, hooks
     [id, key]
   );
   const row = rows[0];
-  if (!row) throw fail('NOT_FOUND', 'Контакт не найден', 404);
+  if (!row) throw fail('NOT_FOUND', 'Клиент не найден', 404);
   const before = { first_name: row.first_name || '', last_name: row.last_name || '', comment: row.comment ?? null };
   const next = { ...before };
   const changes = [];
@@ -421,7 +421,7 @@ async function planContact({ ownerUserId, contactId, name, comment } = {}, hooks
     id,
     before,
     next,
-    preview: { kind: 'contact', target: `Контакт #${id}`, published: false, note: '', changes },
+    preview: { kind: 'contact', target: `Клиент #${id}`, published: false, note: '', changes },
   };
 }
 

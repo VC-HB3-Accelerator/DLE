@@ -2,7 +2,7 @@
 
 /**
  * Live AI credentials for orchestrator / listing batch.
- * Source of truth: Settings UI → ai_providers_settings (qwencloud, deepseek).
+ * Source of truth: Settings UI → ai_providers_settings (qwencloud, deepseek, grok).
  * Env (.env) is LAB/CLI fallback only.
  */
 const {
@@ -22,6 +22,11 @@ function resolveDeepseekBase(baseUrl) {
   return t || 'https://api.deepseek.com';
 }
 
+function resolveGrokBase(baseUrl) {
+  const t = String(baseUrl || '').trim().replace(/\/+$/, '');
+  return t || 'https://api.x.ai/v1';
+}
+
 function maskKey(key) {
   const s = String(key || '');
   if (s.length < 8) return s ? '***' : null;
@@ -34,6 +39,7 @@ function maskKey(key) {
 async function getOrchCapabilitySnapshot() {
   const qwen = await getProviderSettings('qwencloud').catch(() => null);
   const deepseek = await getProviderSettings('deepseek').catch(() => null);
+  const grok = await getProviderSettings('grok').catch(() => null);
 
   let qwenModels = [];
   if (qwen?.api_key) {
@@ -45,10 +51,21 @@ async function getOrchCapabilitySnapshot() {
     }
   }
 
+  let grokModels = [];
+  if (grok?.api_key) {
+    try {
+      const list = await getProviderModels('grok', grok);
+      grokModels = (list || []).map((m) => String(m.id || m)).filter(Boolean).slice(0, 80);
+    } catch {
+      grokModels = [];
+    }
+  }
+
   const envFallback = {
     qwen_token: Boolean(process.env.QWEN_TOKEN_API_KEY && process.env.QWEN_TOKEN_BASE_URL),
     qwen_paygo: Boolean(process.env.QWEN_PAYGO_API_KEY && process.env.QWEN_PAYGO_BASE_URL),
     deepseek: Boolean(process.env.DEEPSEEK_API_KEY),
+    grok: Boolean(process.env.XAI_API_KEY),
   };
 
   return {
@@ -68,10 +85,18 @@ async function getOrchCapabilitySnapshot() {
         selected_model: deepseek?.selected_model || null,
         key_hint: deepseek?.api_key ? maskKey(deepseek.api_key) : null,
       },
+      grok: {
+        configured: Boolean(grok?.api_key),
+        base_url: grok?.api_key ? resolveGrokBase(grok.base_url) : null,
+        selected_model: grok?.selected_model || null,
+        key_hint: grok?.api_key ? maskKey(grok.api_key) : null,
+        models_sample: grokModels.slice(0, 12),
+        models_count: grokModels.length,
+      },
     },
     env_fallback: envFallback,
     image_model: process.env.QWEN_IMAGE_MODEL || null,
-    chat_ready: Boolean(qwen?.api_key || deepseek?.api_key || envFallback.qwen_token || envFallback.deepseek),
+    chat_ready: Boolean(qwen?.api_key || deepseek?.api_key || grok?.api_key || envFallback.qwen_token || envFallback.deepseek || envFallback.grok),
     image_ready: Boolean(qwen?.api_key || envFallback.qwen_token || envFallback.qwen_paygo),
     routing: null, // filled by getRoutingTable on demand (avoid nested models.list)
   };
@@ -84,6 +109,7 @@ async function getOrchCapabilitySnapshot() {
 async function applyLiveProvidersToEnv({ force = false } = {}) {
   const qwen = await getProviderSettings('qwencloud').catch(() => null);
   const deepseek = await getProviderSettings('deepseek').catch(() => null);
+  const grok = await getProviderSettings('grok').catch(() => null);
   const applied = [];
 
   function setIf(key, value) {
@@ -111,9 +137,15 @@ async function applyLiveProvidersToEnv({ force = false } = {}) {
     if (deepseek.selected_model) setIf('DEEPSEEK_MODEL', deepseek.selected_model);
   }
 
+  if (grok?.api_key) {
+    setIf('XAI_API_KEY', grok.api_key);
+    setIf('XAI_BASE_URL', resolveGrokBase(grok.base_url));
+    if (grok.selected_model) setIf('XAI_MODEL', grok.selected_model);
+  }
+
   return {
-    ok: Boolean(qwen?.api_key || deepseek?.api_key || process.env.QWEN_TOKEN_API_KEY),
-    source: qwen?.api_key ? 'settings:qwencloud' : deepseek?.api_key ? 'settings:deepseek' : 'env',
+    ok: Boolean(qwen?.api_key || deepseek?.api_key || grok?.api_key || process.env.QWEN_TOKEN_API_KEY || process.env.XAI_API_KEY),
+    source: qwen?.api_key ? 'settings:qwencloud' : deepseek?.api_key ? 'settings:deepseek' : grok?.api_key ? 'settings:grok' : 'env',
     applied,
     snapshot: await getOrchCapabilitySnapshot(),
   };
@@ -139,4 +171,5 @@ module.exports = {
   chatWithLive,
   resolveQwenBase,
   resolveDeepseekBase,
+  resolveGrokBase,
 };

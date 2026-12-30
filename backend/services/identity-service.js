@@ -22,7 +22,7 @@ const CONTACT_IDENTITY_PROVIDERS = ['email', 'phone', 'website', 'telegram', 'wa
 const MULTI_ROW_PROVIDERS = new Set(['email', 'phone', 'website']);
 /** Могут повторяться у разных профилей; email — только неосновная (миграция 260, TZ_CONTACTS_ACCESS_AND_MESSAGING §5.1) */
 const SHARED_IDENTITY_PROVIDERS = new Set(['phone', 'website']);
-const PRIMARY_EMAIL_TAKEN = 'Эта почта — основная у другого контакта';
+const PRIMARY_EMAIL_TAKEN = 'Эта почта — основная у другого клиента';
 const LABEL_MAX_LEN = 80;
 
 const IDENTITY_PROVIDER_LABELS = {
@@ -819,7 +819,7 @@ class IdentityService {
       userId: ownerId,
       error: normalizedProvider === 'email'
         ? PRIMARY_EMAIL_TAKEN
-        : `Идентификатор ${this.getIdentityProviderLabel(normalizedProvider)} уже используется другим контактом`,
+        : `Идентификатор ${this.getIdentityProviderLabel(normalizedProvider)} уже используется другим клиентом`,
     };
   }
 

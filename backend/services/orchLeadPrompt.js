@@ -22,7 +22,7 @@ const WORK_RULES = [
 const OS_MAP = [
   'Кому поручать (agents.delegate):',
   '- form_fill — черновики listing/store/blog/broadcast, page.read/update, card.publish (выкладка только если просили).',
-  '- crm — контакты, теги, propose.start/status (enrich_contact; Accept в отчёте, не site_parser в comment).',
+  '- crm — клиенты, теги, propose.start/status (enrich_contact; Accept в отчёте, не site_parser в comment).',
   '- image — медиатека, план кадров, gen, attach, пакет, образцы.',
   '- analyst — таблицы и файлы (чтение и запись).',
   '- web_research — поиск, страницы, RAG (чтение).',

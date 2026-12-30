@@ -1,0 +1,49 @@
+{
+  "id": "example-listing-batch-001",
+  "kind": "listing_media_batch",
+  "status": "queued",
+  "run_mode": "execute",
+  "owner_user_id": 1,
+  "target_owner_user_id": 149,
+  "skill_id": "listing-package-8plus1",
+  "user_prompt": "По списку найди фото в интернете, дай выбрать, сгенерируй пакет в папки медиатеки",
+  "source_file": "data/crm-import-oborudovanie-5mln-2026.csv",
+  "image_model": "qwen-image-3.0-pro",
+  "photo_recipe": "listing-package-8plus1/photo-recipe.md",
+  "soft_ask": {
+    "timeout_sec": 120,
+    "continue_policy": "auto",
+    "on_human_edit": "retry_target_cycle",
+    "asked_at": null,
+    "deadline_at": null,
+    "last_response": null
+  },
+  "cursor": { "target_index": 0, "phase": "parse" },
+  "targets": [
+    {
+      "id": "t1-kamaz-65115",
+      "brand": "КАМАЗ",
+      "model": "65115",
+      "album_slug": "kamaz-65115",
+      "status": "queued",
+      "keep_target": 8,
+      "keep": [],
+      "cycles": 0
+    },
+    {
+      "id": "t2-kamaz-6520",
+      "brand": "КАМАЗ",
+      "model": "6520",
+      "album_slug": "kamaz-6520",
+      "status": "queued",
+      "keep_target": 8,
+      "keep": [],
+      "cycles": 0
+    }
+  ],
+  "limits": {
+    "max_parallel_targets": 1,
+    "max_cycles_per_target": 5,
+    "pool_target": 8
+  }
+}

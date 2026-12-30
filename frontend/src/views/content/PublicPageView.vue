@@ -325,7 +325,8 @@ function updatePageMetaTags() {
       : `${window.location.origin}${page.value.cover_url.startsWith('/') ? '' : '/'}${page.value.cover_url}`;
     updateOrCreateMeta('og:image', coverUrl, 'property');
   } else {
-    updateOrCreateMeta('og:image', `${window.location.origin}/og-default.png`, 'property');
+    const meta = document.querySelector('meta[property="og:image"]');
+    if (meta) meta.remove();
   }
   
   // Robots meta

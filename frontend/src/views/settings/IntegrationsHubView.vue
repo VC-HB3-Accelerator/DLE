@@ -19,6 +19,20 @@
         @open="goTo('/settings/security/integrations/api')"
       />
       <HubCard
+        v-if="demoGuest || canAccessPath('/settings/security/integrations/scan')"
+        :disabled="demoGuest"
+        :title="t('settings.security.integrations.scanCardTitle')"
+        :description="t('settings.security.integrations.scanCardDescription')"
+        @open="goTo('/settings/security/integrations/scan')"
+      />
+      <HubCard
+        v-if="demoGuest || canAccessPath('/settings/security/integrations/publish')"
+        :disabled="demoGuest"
+        :title="t('settings.security.integrations.publishCardTitle')"
+        :description="t('settings.security.integrations.publishCardDescription')"
+        @open="goTo('/settings/security/integrations/publish')"
+      />
+      <HubCard
         v-if="demoGuest || canAccessPath('/settings/security/integrations/email')"
         :disabled="demoGuest"
         :title="t('settings.ai.email.title')"

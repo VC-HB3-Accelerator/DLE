@@ -30,7 +30,7 @@ function parseOwnerId(ownerId) {
 function parseContactId(raw) {
   const id = Number(raw);
   if (!Number.isInteger(id) || id <= 0) {
-    throw httpError('Некорректный контакт');
+    throw httpError('Некорректный клиент');
   }
   return id;
 }
@@ -74,7 +74,7 @@ async function assertContactExists(contactUserId) {
     [contactUserId]
   );
   if (!rows[0]) {
-    throw httpError('Контакт не найден', 404);
+    throw httpError('Клиент не найден', 404);
   }
 }
 
@@ -122,7 +122,7 @@ async function createEvent(ownerId, payload = {}) {
   const owner = parseOwnerId(ownerId);
   const contactUserId = parseContactId(payload.contact_user_id);
   if (contactUserId === owner) {
-    throw httpError('Событие нельзя создать на свой контакт');
+    throw httpError('Событие нельзя создать на свой клиент');
   }
   const title = String(payload.title || '').trim();
   if (!title) throw httpError('Нужно название');
@@ -133,7 +133,7 @@ async function createEvent(ownerId, payload = {}) {
   const access = await accessResolver.resolveAccess(owner);
   const allowed = await accessResolver.canViewContact(access, contactUserId, owner);
   if (!allowed) {
-    throw httpError('Нет доступа к контакту', 403);
+    throw httpError('Нет доступа к клиенту', 403);
   }
   const { rows } = await db.getQuery()(
     `INSERT INTO crm_calendar_events (owner_user_id, contact_user_id, title, description, starts_at)

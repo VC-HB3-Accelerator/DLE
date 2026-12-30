@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orchestrator/schemas/listing-batch-job.schema.json",
+  "title": "ListingBatchJob",
+  "description": "Multi-target listing media job: CSV/list → per-model internet pool → soft-ask keep → i2i (qwen-image-3.0-pro) → ingest album folders. Soft-ask: wait for human; on timeout continue if continue_policy=auto.",
+  "type": "object",
+  "required": [
+    "id",
+    "kind",
+    "status",
+    "run_mode",
+    "owner_user_id",
+    "target_owner_user_id",
+    "soft_ask",
+    "targets",
+    "image_model"
+  ],
+  "properties": {
+    "id": { "type": "string", "format": "uuid" },
+    "kind": {
+      "type": "string",
+      "const": "listing_media_batch"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "running",
+        "waiting_human",
+        "done",
+        "failed",
+        "cancelled",
+        "partial"
+      ]
+    },
+    "run_mode": {
+      "type": "string",
+      "enum": ["ask", "plan", "execute"]
+    },
+    "owner_user_id": { "type": "integer" },
+    "target_owner_user_id": { "type": "integer" },
+    "skill_id": {
+      "type": "string",
+      "default": "listing-package-8plus1"
+    },
+    "user_prompt": {
+      "type": "string",
+      "description": "Свободный промпт editor (что сделать со списком)"
+    },
+    "source_file": {
+      "type": ["string", "null"],
+      "description": "Путь/имя загруженного CSV или списка"
+    },
+    "image_model": {
+      "type": "string",
+      "default": "qwen-image-3.0-pro"
+    },
+    "photo_recipe": {
+      "type": "string",
+      "default": "listing-package-8plus1/photo-recipe.md"
+    },
+    "soft_ask": {
+      "type": "object",
+      "required": ["timeout_sec", "continue_policy"],
+      "properties": {
+        "timeout_sec": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 3600,
+          "default": 120,
+          "description": "Сколько ждать ответа человека в waiting_human"
+        },
+        "continue_policy": {
+          "type": "string",
+          "enum": ["auto", "pause", "fail"],
+          "default": "auto",
+          "description": "auto=по таймауту идём дальше (keep текущий пул / top-N); pause=остаёмся waiting_human; fail=job failed"
+        },
+        "on_human_edit": {
+          "type": "string",
+          "enum": ["retry_target_cycle", "apply_and_continue"],
+          "default": "retry_target_cycle",
+          "description": "✕/keep → снова pool refill / gen для текущего target"
+        },
+        "asked_at": { "type": ["string", "null"], "format": "date-time" },
+        "deadline_at": { "type": ["string", "null"], "format": "date-time" },
+        "last_response": {
+          "type": ["object", "null"],
+          "description": "{ type: keep|drop|continue|cancel, files?: string[], text?: string }"
+        }
+      },
+      "additionalProperties": false
+    },
+    "cursor": {
+      "type": "object",
+      "properties": {
+        "target_index": { "type": "integer", "minimum": 0 },
+        "phase": {
+          "type": "string",
+          "enum": [
+            "parse",
+            "soft_ask_brief",
+            "search_pool",
+            "soft_ask_keep",
+            "generate",
+            "critic",
+            "ingest",
+            "next",
+            "done"
+          ]
+        }
+      },
+      "required": ["target_index", "phase"]
+    },
+    "targets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "brand", "model", "status"],
+        "properties": {
+          "id": { "type": "string" },
+          "brand": { "type": "string" },
+          "model": { "type": "string" },
+          "album_slug": { "type": "string" },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "waiting_brief",
+              "searching",
+              "pool_ready",
+              "waiting_keep",
+              "generating",
+              "critiquing",
+              "ingesting",
+              "done",
+              "failed",
+              "skipped"
+            ]
+          },
+          "pool_id": { "type": ["string", "null"] },
+          "pool_dir": { "type": ["string", "null"] },
+          "keep": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Имена файлов в _pool, которые editor оставил"
+          },
+          "keep_target": {
+            "type": "integer",
+            "default": 8,
+            "minimum": 4,
+            "maximum": 16
+          },
+          "gen_dir": { "type": ["string", "null"] },
+          "album_dir": {
+            "type": ["string", "null"],
+            "description": "owners/{id}/listings/{album_slug}/"
+          },
+          "cycles": {
+            "type": "integer",
+            "default": 0,
+            "description": "Сколько раз повторяли pool/gen из‑за правок человека"
+          },
+          "error": { "type": ["string", "null"] },
+          "engines": { "type": "array" },
+          "critic_summary": { "type": "object" }
+        },
+        "additionalProperties": true
+      }
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "max_parallel_targets": { "type": "integer", "default": 1, "minimum": 1, "maximum": 3 },
+        "max_cycles_per_target": { "type": "integer", "default": 5, "minimum": 1, "maximum": 20 },
+        "pool_target": { "type": "integer", "default": 8 }
+      }
+    },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" }
+  },
+  "additionalProperties": true
+}

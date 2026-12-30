@@ -716,8 +716,8 @@ defineExpose({ focusActiveField });
   }
 
   .blog-catalog-filters__field option:checked {
-    background: #000;
-    color: var(--color-brand-yellow);
+    background: #fff;
+    color: #000;
   }
 }
 
@@ -760,11 +760,11 @@ defineExpose({ focusActiveField });
   box-sizing: border-box;
   height: 36px;
   padding: 0 14px;
-  /* как кнопки «Новое / Б/у» под карточками типов, рамка в цвет плашки */
-  border: 1px solid var(--color-brand-yellow);
+  /* рамка в цвет плашки */
+  border: 1px solid #000;
   border-radius: var(--radius-lg, 8px);
-  background: var(--color-brand-yellow);
-  color: #000;
+  background: #000;
+  color: #fff;
   cursor: pointer;
   font-family: inherit;
   font-size: 14px;

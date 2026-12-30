@@ -10,8 +10,9 @@ const logger = require('../utils/logger');
 
 const GITEA_CONTAINER = process.env.GITEA_CONTAINER_NAME || 'dapp-gitea';
 
-/** Известные опциональные кнопки (ядро chat/blog/management всегда видны). */
+/** Опциональные кнопки. Объявления по умолчанию включены, чтобы не прятать ленту на уже работающих сайтах. */
 const KNOWN_BUTTONS = {
+  listings: true,
   repositories: false,
   store: false,
 };

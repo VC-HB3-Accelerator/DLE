@@ -226,7 +226,7 @@ async function startServer() {
         console.log('[Server] ✅ Очередь импорта контактов инициализирована');
       } catch (error) {
         console.error('[Server] ❌ Ошибка инициализации очереди импорта контактов:', error.message);
-        logger.error('[App] Ошибка очереди импорта контактов:', error);
+        logger.error('[App] Ошибка очереди импорта клиентов:', error);
       }
 
       try {

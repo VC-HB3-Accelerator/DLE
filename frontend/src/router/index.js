@@ -157,6 +157,26 @@ const routes = [
         },
       },
       {
+        path: 'security/integrations/scan',
+        name: 'settings-security-integrations-scan',
+        component: () => import('../views/settings/ScanKeysSettingsView.vue'),
+        meta: {
+          permission: PERMISSIONS.MANAGE_SETTINGS,
+          closeFallback: 'settings-security-integrations',
+          permissionFallback: 'settings-security-integrations',
+        },
+      },
+      {
+        path: 'security/integrations/publish',
+        name: 'settings-security-integrations-publish',
+        component: () => import('../views/settings/SitePublishTokenSettingsView.vue'),
+        meta: {
+          permission: PERMISSIONS.MANAGE_SETTINGS,
+          closeFallback: 'settings-security-integrations',
+          permissionFallback: 'settings-security-integrations',
+        },
+      },
+      {
         path: 'security/integrations/email',
         name: 'email-settings',
         component: () => import('@/views/settings/AI/EmailSettingsView.vue'),
@@ -304,6 +324,16 @@ const routes = [
     path: '/settings/ai/qwencloud',
     name: 'qwencloud-settings',
     component: () => import('@/views/settings/AI/QwenCloudSettingsView.vue'),
+    meta: {
+      permission: PERMISSIONS.MANAGE_SETTINGS,
+      closeFallback: 'settings-ai',
+      permissionFallback: 'settings-ai',
+    },
+  },
+  {
+    path: '/settings/ai/grok',
+    name: 'grok-settings',
+    component: () => import('@/views/settings/AI/GrokSettingsView.vue'),
     meta: {
       permission: PERMISSIONS.MANAGE_SETTINGS,
       closeFallback: 'settings-ai',

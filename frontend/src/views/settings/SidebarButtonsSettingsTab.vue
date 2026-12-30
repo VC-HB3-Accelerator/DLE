@@ -9,6 +9,14 @@
 
     <form class="sidebar-buttons-tab__form" @submit.prevent="handleSave">
       <label class="sidebar-buttons-tab__check">
+        <input v-model="buttons.listings" type="checkbox" :disabled="demoMode || isSaving || !canManageSettings" />
+        <span>
+          <strong>{{ t('settings.sidebar.buttons.listings') }}</strong>
+          <small>{{ t('settings.sidebar.buttons.listingsHint') }}</small>
+        </span>
+      </label>
+
+      <label class="sidebar-buttons-tab__check">
         <input v-model="buttons.repositories" type="checkbox" :disabled="demoMode || isSaving || !canManageSettings" />
         <span>
           <strong>{{ t('settings.sidebar.buttons.repositories') }}</strong>
@@ -57,7 +65,7 @@ const props = defineProps({
 const { canManageSettings } = usePermissions();
 const { checkAuth, checkUserAccessLevel, address, isAuthenticated } = useAuthContext();
 
-const buttons = ref({ repositories: false, store: false });
+const buttons = ref({ listings: true, repositories: false, store: false });
 const gitea = ref(null);
 const isSaving = ref(false);
 const saveError = ref('');
@@ -81,6 +89,7 @@ async function loadSettings() {
   try {
     const data = await fetchSidebarNav();
     buttons.value = {
+      listings: data.buttons?.listings !== false,
       repositories: Boolean(data.buttons?.repositories),
       store: Boolean(data.buttons?.store),
     };
@@ -100,6 +109,7 @@ async function handleSave() {
   try {
     const data = await saveSidebarNav({ ...buttons.value });
     buttons.value = {
+      listings: data.buttons?.listings !== false,
       repositories: Boolean(data.buttons?.repositories),
       store: Boolean(data.buttons?.store),
     };

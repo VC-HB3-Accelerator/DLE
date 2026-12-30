@@ -11,7 +11,7 @@ An operating system for online registration of a digital legal entity profile in
 ## Automated install (recommended)
 
 Minimum requirements: 4 CPU cores, 16 GB RAM, 100 GB SSD.  
-This command installs the OS from **this** repository and its release (clone + artifacts from the same storage). The script downloads release artifacts and unpacks `docker-data`.
+This command installs the OS from **this** repository and its release: it clones the release tag and downloads artifacts of the same release. The script unpacks `docker-data`.
 
 ### Linux
 

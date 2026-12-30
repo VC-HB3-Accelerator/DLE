@@ -29,12 +29,11 @@
               {{ t('content.editor.catalogRequired', { fields: catalogMissing.join(', ') }) }}
             </p>
             <CatalogEntityAttrsEditor
-              v-model:brand-custom="listingBrandCustom"
               :section-id="catalogSectionId"
               :attrs="catalogAttrs"
               :disabled="isSubmitting"
               :hidden-section-slugs="hiddenSectionSlugs"
-              :hidden-attr-keys="listingCreateHiddenAttrKeys"
+              :hidden-attr-keys="listingHiddenAttrKeys"
               required
               :show-errors="catalogShowErrors"
               @update:section-id="onListingSectionChange"
@@ -208,18 +207,6 @@
                 <span>{{ t('blog.about.editor.listingTail') }}</span>
               </label>
               <p class="form-hint">{{ t('blog.about.editor.listingTailHint') }}</p>
-            </div>
-            <div v-if="isListingSimple && !isInfoPage" class="form-group">
-              <label for="listing-price">{{ t('content.listingGallery.priceLabel') }}</label>
-              <input
-                id="listing-price"
-                v-model="listingPrice"
-                type="text"
-                class="form-input"
-                maxlength="120"
-                :placeholder="t('content.listingGallery.pricePlaceholder')"
-                :disabled="isSubmitting"
-              />
             </div>
             <div v-if="!isListingSimple" class="form-group">
               <label for="category">{{ t('content.editor.category') }}</label>
@@ -487,8 +474,6 @@ import { useListingCarouselTail } from '../composables/useListingCarouselTail';
 import blogFeedService from '../services/blogFeedService';
 import CatalogEntityAttrsEditor from '../components/catalog/CatalogEntityAttrsEditor.vue';
 import {
-  CATALOG_BRAND_KEY,
-  CATALOG_OTHER_BRAND,
   catalogEntityPayloadFromEditor,
   catalogSelectionFromQuery,
   catalogSelectionFromRoute,
@@ -500,7 +485,11 @@ import { PERMISSIONS } from './permissions.js';
 import { usePermissions } from '../composables/usePermissions';
 import UiGlyph from '../components/UiGlyph.vue';
 import { sanitizeCmsHtml, CMS_HTML_SANITIZE } from '../utils/sanitizeCmsHtml';
-import { buildListingTitle, buildListingMetaTitle } from '../constants/listingSeo';
+import {
+  buildListingTitle,
+  buildListingMetaTitle,
+  stripListingMetaTitleSuffix,
+} from '../constants/listingSeo';
 import {
   DEFAULT_LISTING_TERM_DAYS,
   LISTING_TERM_PERMANENT,
@@ -634,9 +623,9 @@ const catalogSectionLabelRu = ref('');
 const isListingSimple = computed(() => (
   form.value.visibility === 'public' && form.value.showInBlog === true
 ));
-/** Только /content/create: скрыть «Сделка». Редактирование не трогаем. */
-const listingCreateHiddenAttrKeys = computed(() => (
-  !isEditMode.value && isListingSimple.value ? [LISTING_DEAL_KEY] : []
+/** Объявление ленты: «Сделка» (Купить/Продать) задаётся вне формы автора. */
+const listingHiddenAttrKeys = computed(() => (
+  isListingSimple.value ? [LISTING_DEAL_KEY] : []
 ));
 const listingMedia = ref({ photos: [], video: null });
 const sharePreview = ref(null);
@@ -674,7 +663,6 @@ const listingMediaDraft = computed(() => form.value.settings?.listing_media_draf
 const listingFilterKeys = ref([]);
 /** Название объявления без тегов (settings.listing_title_base); title = название — теги. */
 const listingTitleBase = ref('');
-const listingPrice = ref('');
 const catalogSectionSlug = ref('');
 /** Карточка «О компании»: вместо галереи, цены и срока — слайды и позиция в разделе (ведут только редакторы) */
 const isInfoPage = computed(() => isListingSimple.value && isInfoSection(catalogSectionSlug.value));
@@ -702,26 +690,18 @@ const listingPreviewTags = computed(() => catalogFacetParts());
 const listingCatalogSectionEl = ref(null);
 const catalogMissing = ref([]);
 const catalogShowErrors = ref(false);
-/** «Другой бренд»: название бренда от автора, админ добавляет его в справочник после проверки. */
-const listingBrandCustom = computed({
-  get: () => String(form.value.settings?.listing_brand_custom || ''),
-  set: (value) => {
-    const next = { ...(form.value.settings || {}), listing_brand_custom: value };
-    delete next.listing_brand_custom_status;
-    form.value.settings = next;
-  },
-});
-
-function syncListingBrandCustomSettings() {
-  const brand = (catalogAttrs.value || []).find((a) => a?.key === CATALOG_BRAND_KEY)?.value;
+function stripLegacyListingBrandCustomSettings() {
   const next = { ...(form.value.settings || {}) };
-  if (brand === CATALOG_OTHER_BRAND && String(next.listing_brand_custom || '').trim()) {
-    next.listing_brand_custom = String(next.listing_brand_custom).trim();
-  } else {
+  let changed = false;
+  if ('listing_brand_custom' in next) {
     delete next.listing_brand_custom;
-    delete next.listing_brand_custom_status;
+    changed = true;
   }
-  form.value.settings = next;
+  if ('listing_brand_custom_status' in next) {
+    delete next.listing_brand_custom_status;
+    changed = true;
+  }
+  if (changed) form.value.settings = next;
 }
 
 const listingMediaHasSlides = computed(() => {
@@ -782,9 +762,9 @@ function syncAutoFillFromCatalog({ forceMain = false } = {}) {
   }
 }
 
-/** На create поле «Сделка» скрыто и не записывается в attrs. */
+/** Поле «Сделка» в форме не показываем и не сохраняем из attrs. */
 function withForcedListingDeal(attrs) {
-  if (isEditMode.value || !isListingSimple.value) {
+  if (!isListingSimple.value) {
     return Array.isArray(attrs) ? attrs : [];
   }
   return (Array.isArray(attrs) ? attrs : [])
@@ -865,11 +845,6 @@ function resolveSharePreviewForSave(photos, video) {
   if (photos[0]) return { type: 'image', url: photos[0] };
   if (video) return { type: 'video', url: video, mime: guessVideoMime(video, raw?.mime) };
   return null;
-}
-
-function listingPriceForApi() {
-  const text = String(listingPrice.value || '').trim();
-  return text || null;
 }
 
 function applyListingMediaToForm() {
@@ -1186,7 +1161,7 @@ async function loadPageForEdit() {
       form.value.title = page.title || '';
       form.value.summary = page.summary || '';
       form.value.content = page.content || '';
-      form.value.seo.title = page.seo?.title || '';
+      form.value.seo.title = stripListingMetaTitleSuffix(page.seo?.title || '');
       form.value.seo.description = page.seo?.description || '';
       form.value.seo.keywords = page.seo?.keywords || '';
       form.value.seo.og_image = page.seo?.og_image || page.seo?.image || '';
@@ -1208,11 +1183,6 @@ async function loadPageForEdit() {
       listingTitleBase.value = typeof settings.listing_title_base === 'string'
         ? settings.listing_title_base
         : (page.title || '');
-      listingPrice.value = typeof page.listing_price === 'string'
-        ? page.listing_price
-        : (typeof settings.listing_price === 'string'
-          ? settings.listing_price
-          : (settings.listing_price != null ? String(settings.listing_price) : ''));
       const lm = settings.listing_media;
       if (lm && typeof lm === 'object') {
         listingMedia.value = {
@@ -1321,7 +1291,7 @@ async function persistPage({ asDraft = false, skipSubmittingGuard = false } = {}
     form.value.visibility = 'public';
     form.value.showInBlog = true;
     if (!isInfoPage.value) {
-      syncListingBrandCustomSettings();
+      stripLegacyListingBrandCustomSettings();
       applyListingTitle();
       applyListingMediaToForm();
     }
@@ -1368,7 +1338,7 @@ async function persistPage({ asDraft = false, skipSubmittingGuard = false } = {}
           catalog_section_id: catalogPayload.catalog_section_id,
           catalog_attrs: catalogPayload.catalog_attrs,
           ...(isListingSimple.value ? { listing_term_days: listingTermDays.value } : {}),
-          ...(isListingSimple.value ? { listing_price: listingPriceForApi() } : {}),
+          ...(isListingSimple.value ? { listing_price: null } : {}),
           ...(isInfoPage.value ? { order_index: Number(infoOrderIndex.value) || 0 } : {}),
         };
         // Черновик (в т.ч. из ленты «Продать») получает адрес по названию; у опубликованного адрес не меняем
@@ -1427,7 +1397,7 @@ async function persistPage({ asDraft = false, skipSubmittingGuard = false } = {}
         catalog_section_id: catalogPayload.catalog_section_id,
         catalog_attrs: catalogPayload.catalog_attrs,
         ...(isListingSimple.value ? { listing_term_days: listingTermDays.value } : {}),
-        ...(isListingSimple.value ? { listing_price: listingPriceForApi() } : {}),
+        ...(isListingSimple.value ? { listing_price: null } : {}),
         ...(isInfoPage.value ? { order_index: Number(infoOrderIndex.value) || 0 } : {}),
       };
       // Адрес объявления — по названию без тегов: теги длинные и могут меняться

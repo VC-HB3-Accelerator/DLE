@@ -108,6 +108,13 @@
           @open="goTo('/settings/ai/qwencloud')"
         />
         <HubCard
+          v-if="demoGuest || canAccessPath('/settings/ai/grok')"
+          :disabled="demoGuest"
+          :title="t('settings.ai.grok.title')"
+          :description="t('settings.ai.grok.description')"
+          @open="goTo('/settings/ai/grok')"
+        />
+        <HubCard
           v-if="demoGuest || canAccessPath('/settings/ai/ollama')"
           :disabled="demoGuest"
           :title="t('settings.ai.ollama.title')"

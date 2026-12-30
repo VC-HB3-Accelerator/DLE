@@ -61,6 +61,54 @@ function hasCode(code) {
   return typeof code === 'string' && code !== '0x' && code !== '0x0';
 }
 
+function errorText(error) {
+  return [
+    error?.error?.message,
+    error?.info?.error?.message,
+    error?.shortMessage,
+    error?.message,
+  ].filter(Boolean).join(' ');
+}
+
+function isPrunedHistoryError(error) {
+  return /pruned history unavailable|historical state .* is not available|missing trie node|header not found|archive requests require a personal token|history has been pruned|state histories have not been fully indexed/i.test(errorText(error));
+}
+
+function earliestFromPrunedError(error) {
+  const match = errorText(error).match(/earliest available (\d+)/i);
+  if (!match) return null;
+  const value = Number(match[1]);
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+async function readCodeAt(provider, address, blockTag) {
+  try {
+    return { pruned: false, code: await provider.getCode(address, blockTag) };
+  } catch (error) {
+    if (!isPrunedHistoryError(error)) throw error;
+    return { pruned: true, earliest: earliestFromPrunedError(error), code: null };
+  }
+}
+
+async function findEarliestAvailableBlock(provider, address, confirmedBlock) {
+  const atZero = await readCodeAt(provider, address, 0);
+  if (!atZero.pruned) return 0;
+  if (atZero.earliest != null && atZero.earliest <= confirmedBlock) {
+    const hinted = await readCodeAt(provider, address, atZero.earliest);
+    if (!hinted.pruned) return atZero.earliest;
+  }
+
+  let low = 0;
+  let high = confirmedBlock;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    const probe = await readCodeAt(provider, address, middle);
+    if (probe.pruned) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 async function findContractCreationBlock(provider, address, confirmedBlock) {
   if (!hasCode(await provider.getCode(address, confirmedBlock))) {
     const error = new Error('По адресу нет кода DLE в подтверждённом блоке');
@@ -70,12 +118,27 @@ async function findContractCreationBlock(provider, address, confirmedBlock) {
     throw error;
   }
 
-  let low = 0;
+  const earliest = await findEarliestAvailableBlock(provider, address, confirmedBlock);
+  const earliestCode = await readCodeAt(provider, address, earliest);
+  if (earliestCode.pruned) {
+    const error = new Error('RPC не отдаёт историю блоков для поиска создания DLE');
+    error.code = 'DLE_HISTORY_PRUNED';
+    throw error;
+  }
+  // Публичный RPC часто хранит только хвост цепи. Если код уже есть на самом раннем доступном блоке,
+  // книга создана раньше окна истории: сканируем Transfer с этого окна.
+  if (hasCode(earliestCode.code)) return earliest;
+
+  let low = earliest;
   let high = confirmedBlock;
   while (low < high) {
     const middle = Math.floor((low + high) / 2);
-    const code = await provider.getCode(address, middle);
-    if (hasCode(code)) high = middle;
+    const probe = await readCodeAt(provider, address, middle);
+    if (probe.pruned) {
+      low = middle + 1;
+      continue;
+    }
+    if (hasCode(probe.code)) high = middle;
     else low = middle + 1;
   }
   return low;
@@ -89,7 +152,17 @@ async function collectTransferCandidates(contract, fromBlock, toBlock, candidate
 
   for (let start = fromBlock; start <= toBlock; start += chunkSize) {
     const end = Math.min(start + chunkSize - 1, toBlock);
-    const events = await contract.queryFilter(filter, start, end);
+    let events;
+    try {
+      events = await contract.queryFilter(filter, start, end);
+    } catch (error) {
+      if (!isPrunedHistoryError(error)) throw error;
+      const earliest = earliestFromPrunedError(error);
+      if (earliest != null && earliest > start && earliest <= toBlock) {
+        start = earliest - chunkSize;
+      }
+      continue;
+    }
     for (const event of events) {
       const from = event.args?.from;
       const to = event.args?.to;
@@ -179,6 +252,33 @@ async function buildSnapshot({ dleAddress, provider, chainId, previous }) {
     });
   }
 
+  if (!state) {
+    const creationBlock = await findContractCreationBlock(provider, address, confirmedBlock);
+    const bootstrapCandidates = new Set();
+    const bootstrapRows = await collectTransferCandidates(
+      contract,
+      creationBlock,
+      confirmedBlock,
+      bootstrapCandidates
+    );
+    await saveIndexProgress({
+      chainId,
+      dleAddress: address,
+      rows: bootstrapRows,
+      creationBlock,
+      lastScannedBlock: confirmedBlock,
+      lastScannedBlockHash: confirmed.hash,
+      source: 'blockchain',
+    });
+    state = await getStoredIndex(chainId, address);
+  }
+
+  if (!state) {
+    const error = new Error('Не удалось сохранить индекс держателей DLE');
+    error.code = 'HOLDER_INDEX_BOOTSTRAP_FAILED';
+    throw error;
+  }
+
   const creationBlock = state.creationBlock;
   const candidates = new Set(state?.candidates || []);
   const fromBlock = state?.lastScannedBlock != null
@@ -262,6 +362,7 @@ module.exports = {
   getTokenHoldersSnapshot,
   clearTokenHoldersCache,
   findContractCreationBlock,
+  isPrunedHistoryError,
   percentageString,
   configuredConfirmations,
 };

@@ -194,33 +194,33 @@ async function bootstrapStoredIndex({ chainId, dleAddress, confirmedBlock, confi
   const apiKey = String(
     deployment?.etherscan_api_key || deployment?.etherscanApiKey || ''
   ).trim();
-  if (!apiKey) {
-    const error = new Error('Для первичного построения индекса отсутствует ключ Etherscan');
-    error.code = 'HOLDER_INDEX_BOOTSTRAP_KEY_MISSING';
-    throw error;
-  }
+  // Ключ скана ускоряет первую выборку Transfer. Без ключа индекс строится с RPC.
+  if (!apiKey) return null;
 
-  const logs = await fetchEtherscanTransferLogs({ chainId, dleAddress, apiKey });
-  const rows = transferRows(logs, confirmedBlock);
-  if (rows.length === 0) {
-    const error = new Error('Etherscan не вернул адреса держателей DLE');
-    error.code = 'HOLDER_INDEX_BOOTSTRAP_EMPTY';
-    throw error;
+  try {
+    const logs = await fetchEtherscanTransferLogs({ chainId, dleAddress, apiKey });
+    const rows = transferRows(logs, confirmedBlock);
+    if (rows.length === 0) return null;
+    const creationBlock = rows.reduce(
+      (minimum, row) => Math.min(minimum, row.firstSeenBlock),
+      confirmedBlock
+    );
+    await saveIndexProgress({
+      chainId,
+      dleAddress,
+      rows,
+      creationBlock,
+      lastScannedBlock: confirmedBlock,
+      lastScannedBlockHash: confirmedBlockHash,
+      source: 'etherscan+blockchain',
+    });
+    return getStoredIndex(chainId, dleAddress);
+  } catch (error) {
+    console.log(
+      `[DLE Holders] Скан не собрал первую историю Transfer, дальше RPC: ${error.message}`
+    );
+    return null;
   }
-  const creationBlock = rows.reduce(
-    (minimum, row) => Math.min(minimum, row.firstSeenBlock),
-    confirmedBlock
-  );
-  await saveIndexProgress({
-    chainId,
-    dleAddress,
-    rows,
-    creationBlock,
-    lastScannedBlock: confirmedBlock,
-    lastScannedBlockHash: confirmedBlockHash,
-    source: 'etherscan+blockchain',
-  });
-  return getStoredIndex(chainId, dleAddress);
 }
 
 module.exports = {

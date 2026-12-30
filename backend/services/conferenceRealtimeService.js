@@ -422,7 +422,7 @@ async function createRealtimeSession(conferenceId, actorId) {
   const isPrimary = conf.contact_user_id === uid;
   if (!isHost && !isPrimary) {
     const err = new Error(
-      'Realtime доступен основному участнику (контакту). Остальные — видео/чат комнаты.'
+      'Realtime доступен основному участнику (клиенту). Остальные — видео/чат комнаты.'
     );
     err.status = 403;
     err.expose = true;

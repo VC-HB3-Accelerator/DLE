@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orchestrator/schemas/artifact.schema.json",
+  "title": "WorkerArtifact",
+  "type": "object",
+  "required": ["task_id", "status", "summary"],
+  "properties": {
+    "task_id": { "type": "string" },
+    "status": {
+      "type": "string",
+      "enum": ["ok", "partial", "failed", "need_input"]
+    },
+    "summary": { "type": "string", "maxLength": 2000 },
+    "data": { "type": "object" },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["type", "ref"],
+        "properties": {
+          "type": { "type": "string", "enum": ["url", "media_id", "path", "json"] },
+          "ref": { "type": "string" }
+        }
+      }
+    },
+    "errors": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "model": { "type": "string" },
+        "tokens_est": { "type": "number" }
+      }
+    }
+  },
+  "additionalProperties": true
+}

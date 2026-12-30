@@ -2175,8 +2175,8 @@ async function markManualReviewIfIdentityTaken(targetUserId, provider, value, wr
   }
   try {
     if (ownerUserId && ownerUserId !== target) {
-      const lineTarget = `[Ручная проверка] ${channel} ${displayValue} совпадает с контактом #${ownerUserId}`;
-      const lineOwner = `[Ручная проверка] ${channel} ${displayValue} совпадает с контактом #${target}`;
+      const lineTarget = `[Ручная проверка] ${channel} ${displayValue} совпадает с клиентом #${ownerUserId}`;
+      const lineOwner = `[Ручная проверка] ${channel} ${displayValue} совпадает с клиентом #${target}`;
       const a = await appendManualReviewCommentLine(target, lineTarget);
       const b = await appendManualReviewCommentLine(ownerUserId, lineOwner);
       noted = a || b;

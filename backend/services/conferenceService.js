@@ -543,7 +543,7 @@ async function removeParticipant(conferenceId, userId) {
 
   const uid = Number(userId);
   if (uid === session.contact_user_id) {
-    const err = new Error('Нельзя удалить основного участника (контакт конференции)');
+    const err = new Error('Нельзя удалить основного участника (клиент конференции)');
     err.status = 400;
     err.expose = true;
     err.code = 'PRIMARY_REQUIRED';

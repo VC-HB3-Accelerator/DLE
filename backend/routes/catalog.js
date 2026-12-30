@@ -167,48 +167,6 @@ router.get('/admin/taxonomy', requireAuth, async (req, res) => {
   }
 });
 
-router.get('/admin/brand-requests', requireAuth, async (req, res) => {
-  try {
-    if (!(await userIsEditor(req))) {
-      return res.status(403).json({ success: false, error: 'Нет прав' });
-    }
-    const requests = await catalogFilters.listBrandRequests();
-    res.json({ success: true, requests });
-  } catch (error) {
-    logger.error('[catalog] brand requests list:', error);
-    const status = errorStatus(error);
-    res.status(status).json({ success: false, error: status >= 500 ? 'Ошибка каталога' : error.message });
-  }
-});
-
-router.post('/admin/brand-requests/approve', requireAuth, async (req, res) => {
-  try {
-    if (!(await userIsEditor(req))) {
-      return res.status(403).json({ success: false, error: 'Нет прав' });
-    }
-    const result = await catalogFilters.approveBrandRequest(req.body || {});
-    res.json({ success: true, ...result });
-  } catch (error) {
-    logger.error('[catalog] brand request approve:', error);
-    const status = errorStatus(error);
-    res.status(status).json({ success: false, error: status >= 500 ? 'Ошибка каталога' : error.message });
-  }
-});
-
-router.post('/admin/brand-requests/reject', requireAuth, async (req, res) => {
-  try {
-    if (!(await userIsEditor(req))) {
-      return res.status(403).json({ success: false, error: 'Нет прав' });
-    }
-    const result = await catalogFilters.rejectBrandRequest(req.body || {});
-    res.json({ success: true, ...result });
-  } catch (error) {
-    logger.error('[catalog] brand request reject:', error);
-    const status = errorStatus(error);
-    res.status(status).json({ success: false, error: status >= 500 ? 'Ошибка каталога' : error.message });
-  }
-});
-
 router.post('/admin/sections', requireAuth, async (req, res) => {
   try {
     if (!(await userIsEditor(req))) {

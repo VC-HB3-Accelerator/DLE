@@ -54,7 +54,7 @@ import { fetchOrchCapabilities } from '@/services/mediaAgentService';
 const emit = defineEmits(['prices-saved']);
 const { t, te } = useI18n();
 
-const PROVIDERS = { qwencloud: 'Qwen Cloud', deepseek: 'DeepSeek', openai: 'OpenAI', ollama: 'Ollama' };
+const PROVIDERS = { qwencloud: 'Qwen Cloud', deepseek: 'DeepSeek', grok: 'Grok', openai: 'OpenAI', ollama: 'Ollama' };
 
 const caps = ref(null);
 const loading = ref(true);

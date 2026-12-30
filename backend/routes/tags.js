@@ -34,7 +34,7 @@ async function requireCanEditContactParam(req, res, contactId) {
   }
   const allowed = await accessResolver.canEditContact(access, contactId, viewerId);
   if (!allowed) {
-    return res.status(403).json({ error: 'Доступ к этому контакту запрещен' });
+    return res.status(403).json({ error: 'Доступ к этому клиенту запрещен' });
   }
   return null;
 }
@@ -83,7 +83,7 @@ router.get('/my/contact/:contactId', requireAuth, requirePermission(PERMISSIONS.
     const access = await accessResolver.resolveAccess(viewerId);
     const allowed = await accessResolver.canViewContact(access, contactId, viewerId);
     if (!allowed) {
-      return res.status(403).json({ error: 'Доступ к этому контакту запрещен' });
+      return res.status(403).json({ error: 'Доступ к этому клиенту запрещен' });
     }
     const my_tag_ids = await contactViewerTagsService.getMyTagIdsForContact(viewerId, contactId);
     res.json({ my_tag_ids });
@@ -165,7 +165,7 @@ router.post('/my/contacts/bulk-add', requireAuth, requireEditContactsScoped(), a
     }
     const scoped = await accessResolver.filterContactIdsToScope(access, uniqueUserIds, viewerId);
     if (!scoped.length) {
-      return res.status(403).json({ error: 'Нет доступных контактов в скоупе' });
+      return res.status(403).json({ error: 'Нет доступных клиентов в скоупе' });
     }
     const result = await contactViewerTagsService.addMyTagsToContacts(viewerId, scoped, tagIds);
     for (const uid of scoped) broadcastTagsUpdate(null, uid);
@@ -337,7 +337,7 @@ router.get('/user/:userId', requireAuth, requirePermission(PERMISSIONS.VIEW_CONT
     const accessResolver = require('../services/accessResolverService');
     const access = await accessResolver.resolveAccess(viewerId);
     if (!(await accessResolver.canViewContact(access, userId, viewerId))) {
-      return res.status(403).json({ error: 'Доступ к этому контакту запрещен' });
+      return res.status(403).json({ error: 'Доступ к этому клиенту запрещен' });
     }
     const result = await db.getQuery()(
       'SELECT tag_id FROM user_tag_links WHERE user_id = $1',

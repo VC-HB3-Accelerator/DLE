@@ -470,7 +470,7 @@ async function main() {
   const onSignal = (sig) => {
     if (stopping) return;
     stopping = true;
-    console.log(`\nПолучен ${sig}: завершаю текущий контакт и сохраняю state (resume)...`);
+    console.log(`\nПолучен ${sig}: завершаю текущего клиента и сохраняю state (resume)...`);
   };
   process.on('SIGINT', () => onSignal('SIGINT'));
   process.on('SIGTERM', () => onSignal('SIGTERM'));

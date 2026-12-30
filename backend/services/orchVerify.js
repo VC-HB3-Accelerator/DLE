@@ -82,7 +82,7 @@ async function checkContact(entry, hooks) {
     [entry.id, encryptionKey(hooks)]
   );
   const now = rows[0];
-  if (!now) return ['контакта нет в базе'];
+  if (!now) return ['клиента нет в базе'];
   const after = entry.after || {};
   const problems = [];
   if (`${now.first_name} ${now.last_name}`.trim() !== `${after.first_name || ''} ${after.last_name || ''}`.trim()) {
@@ -141,7 +141,7 @@ async function check({ toolId, args = {}, entry = null, result = {} } = {}, hook
     else if (target.kind === 'contact') problems = await checkContact(target, hooks);
     else if (target.kind === 'created_contact') {
       const found = await existing('SELECT id FROM users WHERE id = $1', [target.id], hooks);
-      problems = found.size ? [] : [`контакта #${target.id} нет в базе`];
+      problems = found.size ? [] : [`клиента #${target.id} нет в базе`];
     } else problems = await checkCreated(target, hooks);
     return { status: problems.length ? 'failed' : 'ok', problems: problems.slice(0, 5) };
   } catch (e) {

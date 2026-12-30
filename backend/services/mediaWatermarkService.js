@@ -87,7 +87,10 @@ async function resolveLogoAbs() {
   }
 
   let rel = String(notice.ogImageUrl || '').trim();
-  if (!rel) rel = '/og-default.png';
+  if (!rel || rel === '/og-default.png' || rel.endsWith('/og-default.png')) {
+    logoResolveCache = { at: now, abs: null };
+    return null;
+  }
 
   if (/^https?:\/\//i.test(rel)) {
     // Внешний URL — не кэшируем локально в v1

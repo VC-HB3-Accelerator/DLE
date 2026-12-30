@@ -151,12 +151,21 @@ function versionedLogoUrl(url, updatedAt) {
   return `${value}${value.includes('?') ? '&' : '?'}v=${encodeURIComponent(updatedAt)}`;
 }
 
+function isDefaultOgImage(url) {
+  const value = String(url || '').trim();
+  if (!value) return true;
+  return value === DEFAULT_OG_IMAGE || value.endsWith('/og-default.png');
+}
+
 function resolveOgImage({ ogImageUrl, hideOgImage }) {
   if (hideOgImage) {
     return { url: '', hidden: true };
   }
   const custom = String(ogImageUrl || '').trim();
-  return { url: custom || DEFAULT_OG_IMAGE, hidden: false };
+  if (isDefaultOgImage(custom)) {
+    return { url: '', hidden: false };
+  }
+  return { url: custom, hidden: false };
 }
 
 function patchIndexHtmlMeta({
@@ -192,7 +201,7 @@ function patchIndexHtmlMeta({
       html = replaceMetaContent(html, 'property', 'og:title', title);
       html = replaceMetaContent(html, 'name', 'twitter:title', title);
       html = replaceMetaContent(html, 'property', 'og:site_name', siteName);
-      if (og.hidden) {
+      if (og.hidden || !og.url) {
         html = removeMetaTag(html, 'property', 'og:image');
         html = removeMetaTag(html, 'name', 'twitter:image');
         html = replaceMetaContent(html, 'name', 'twitter:card', 'summary');
@@ -200,12 +209,7 @@ function patchIndexHtmlMeta({
       } else {
         html = replaceMetaContent(html, 'property', 'og:image', og.url);
         html = replaceMetaContent(html, 'name', 'twitter:image', og.url);
-        html = replaceMetaContent(
-          html,
-          'name',
-          'twitter:card',
-          og.url && og.url !== DEFAULT_OG_IMAGE ? 'summary_large_image' : 'summary'
-        );
+        html = replaceMetaContent(html, 'name', 'twitter:card', 'summary_large_image');
         html = replaceFavicon(html, versionedLogoUrl(og.url, updatedAt));
       }
       fs.writeFileSync(resolved, html);

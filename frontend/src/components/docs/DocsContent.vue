@@ -124,7 +124,6 @@
         </div>
         <div v-if="listingBoxShown" class="article-listing-box">
           <h1 v-if="titleInBox" class="article-listing-title">{{ titleParts.short }}<span v-if="titleParts.tail" class="visually-hidden">{{ titleParts.tail }}</span></h1>
-          <p v-if="listingPriceText" class="article-listing-price">{{ listingPriceText }}</p>
         </div>
         <div v-if="isBlogPage && page.summary" class="page-summary page-summary--body">
           {{ page.summary }}
@@ -136,16 +135,6 @@
         <UiGlyph name="file" :size="48" />
         <p>{{ $t('content.page.noContent') }}</p>
       </div>
-      <aside v-if="isBlogPage && !isAboutPage" class="listing-disclaimer">
-        <p>
-          <strong>{{ $t('content.docsContent.disclaimerTitle') }}</strong>
-          {{ $t('content.docsContent.disclaimerText') }}
-        </p>
-        <p>
-          <strong>{{ $t('content.docsContent.rightsTitle') }}</strong>
-          {{ $t('content.docsContent.rightsBefore') }}<router-link to="/">{{ $t('content.docsContent.rightsLink') }}</router-link>{{ $t('content.docsContent.rightsAfter') }}
-        </p>
-      </aside>
     </article>
 
     <!-- Engagement: лайки, комментарии, share, подписка (сразу после текста статьи) -->
@@ -378,7 +367,7 @@ const titleParts = computed(() => {
   return cut > 0 ? { short: full.slice(0, cut), tail: full.slice(cut) } : { short: full, tail: '' };
 });
 const listingBoxShown = computed(() => Boolean(
-  listingMediaForCarousel.value && (listingPriceText.value || page.value?.catalog_listing)
+  listingMediaForCarousel.value && page.value?.catalog_listing
 ));
 /** Объявление: h1 в плашке под фото, над ценой; без плашки — в шапке */
 const titleInBox = computed(() => isBlogPage.value && listingBoxShown.value);
@@ -486,7 +475,8 @@ function updateMetaTags(pageData) {
       : `${window.location.origin}${String(seoImage).startsWith('/') ? '' : '/'}${seoImage}`;
     updateOrCreateMeta('og:image', abs, 'property');
   } else if (!pageData.cover_url || pageData.cover_type === 'video') {
-    updateOrCreateMeta('og:image', `${window.location.origin}/og-default.png`, 'property');
+    const meta = document.querySelector('meta[property="og:image"]');
+    if (meta) meta.remove();
   }
   
   setRobotsMeta();
@@ -1261,30 +1251,6 @@ onUnmounted(() => {
 
 .page-article {
   margin-bottom: 48px;
-}
-
-.listing-disclaimer {
-  margin-top: 24px;
-  padding: 12px 16px;
-  border-left: 3px solid var(--color-border, #d1d5db);
-  border-radius: 4px;
-  background: #f9fafb;
-  color: var(--color-grey-dark, #6b7280);
-  font-size: 0.85rem;
-  line-height: 1.5;
-}
-
-.listing-disclaimer p {
-  margin: 0;
-}
-
-.listing-disclaimer p + p {
-  margin-top: 8px;
-}
-
-.listing-disclaimer a {
-  color: inherit;
-  text-decoration: underline;
 }
 
 .content-text {

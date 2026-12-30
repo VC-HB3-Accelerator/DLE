@@ -950,10 +950,10 @@ router.patch('/:id', requireAuth, requireEditContactsOrSelf(), async (req, res) 
     if (!String(userId).startsWith('guest_') && !isSelfContact(req, userId)) {
       const allowed = await accessResolver.canEditContact(req.viewerAccess, userId, viewerId);
       if (!allowed) {
-        return res.status(403).json({ success: false, error: 'Доступ к этому контакту запрещен' });
+        return res.status(403).json({ success: false, error: 'Доступ к этому клиенту запрещен' });
       }
     } else if (req.viewerAccess?.dataScope !== 'global') {
-      return res.status(403).json({ success: false, error: 'Доступ к гостевым контактам запрещен' });
+      return res.status(403).json({ success: false, error: 'Доступ к гостевым клиентам запрещен' });
     }
 
     const { first_name, last_name, name, preferred_language, language, is_blocked, email, phone, telegram, wallet, comment, link } = req.body;
@@ -967,7 +967,7 @@ router.patch('/:id', requireAuth, requireEditContactsOrSelf(), async (req, res) 
     // Обработка гостевых контактов (guest_123)
     if (userId.startsWith('guest_')) {
       if (!isEditor) {
-        return res.status(403).json({ success: false, error: 'Гостевые контакты доступны только редактору' });
+        return res.status(403).json({ success: false, error: 'Гостевые клиенты доступны только редактору' });
       }
       const guestId = parseInt(userId.replace('guest_', ''));
 
@@ -1086,7 +1086,7 @@ router.patch('/:id', requireAuth, requireEditContactsOrSelf(), async (req, res) 
     // Не редактор — только своё имя (TZ_CONTACTS_ACCESS_AND_MESSAGING §2)
     if (!isEditor) {
       if (!self || comment !== undefined) {
-        return res.status(403).json({ success: false, error: 'Правка контактов доступна только редактору' });
+        return res.status(403).json({ success: false, error: 'Правка клиентов доступна только редактору' });
       }
       if ([email, phone, telegram, wallet, link, is_blocked, preferred_language, language].some((v) => v !== undefined)) {
         return res.status(403).json({
@@ -1303,7 +1303,7 @@ router.post('/:id/files', requireAuth, requireEditContactsScoped(), (req, res, n
     const allowed = await accessResolver.canEditContact(req.viewerAccess, userId, viewerId);
     if (!allowed) {
       if (req.file?.path) fs.unlink(req.file.path, () => {});
-      return res.status(403).json({ success: false, error: 'Доступ к этому контакту запрещен' });
+      return res.status(403).json({ success: false, error: 'Доступ к этому клиенту запрещен' });
     }
     if (!req.file) {
       return res.status(400).json({ success: false, error: 'Файл не получен' });
@@ -1333,7 +1333,7 @@ router.get('/:id/files/:fileId', requireAuth, async (req, res) => {
     const viewerAccess = req.viewerAccess
       || await accessResolver.resolveAccess(viewerId);
     if (!await accessResolver.canViewContact(viewerAccess, userId, viewerId)) {
-      return res.status(403).json({ success: false, error: 'Доступ к этому контакту запрещен' });
+      return res.status(403).json({ success: false, error: 'Доступ к этому клиенту запрещен' });
     }
 
     const contactViewerFilesService = require('../services/contactViewerFilesService');
@@ -1382,7 +1382,7 @@ router.delete('/:id/files/:fileId', requireAuth, requireEditContactsScoped(), as
     const accessResolver = require('../services/accessResolverService');
     const allowed = await accessResolver.canEditContact(req.viewerAccess, userId, viewerId);
     if (!allowed) {
-      return res.status(403).json({ success: false, error: 'Доступ к этому контакту запрещен' });
+      return res.status(403).json({ success: false, error: 'Доступ к этому клиенту запрещен' });
     }
     const contactViewerFilesService = require('../services/contactViewerFilesService');
     const deleted = await contactViewerFilesService.deleteFile(viewerId, userId, fileId);
@@ -1412,19 +1412,19 @@ router.post('/:id/unlink', requireAuth, requireEditContactsScoped(), async (req,
     if (accessResolver.isPlatformEditor(req.viewerAccess)) {
       return res.status(400).json({
         success: false,
-        error: 'Редактору используйте полное удаление контакта; unlink — для своего списка'
+        error: 'Редактору используйте полное удаление клиента; unlink — для своего списка'
       });
     }
     const contactProvenanceService = require('../services/contactProvenanceService');
     const result = await contactProvenanceService.unlinkFromViewerList(userId, viewerId);
     if (!result.unlinked) {
-      return res.status(404).json({ success: false, error: 'Контакт не был в вашем списке' });
+      return res.status(404).json({ success: false, error: 'Клиент не был в вашем списке' });
     }
     broadcastContactsUpdate();
     return res.json({ success: true, unlinked: true });
   } catch (e) {
     logger.error('unlink contact:', e);
-    return res.status(500).json({ success: false, error: 'Ошибка отвязки контакта' });
+    return res.status(500).json({ success: false, error: 'Ошибка отвязки клиента' });
   }
 });
 
@@ -1437,7 +1437,7 @@ router.post(
     try {
       const userIdParam = req.params.id;
       if (String(userIdParam).startsWith('guest_')) {
-        return res.status(400).json({ success: false, error: 'Гостевой контакт не поддерживается' });
+        return res.status(400).json({ success: false, error: 'Гостевой клиент не поддерживается' });
       }
       const userId = Number(userIdParam);
       if (!Number.isFinite(userId)) {
@@ -1541,7 +1541,7 @@ router.post('/bulk-delete', requireAuth, requirePermission(PERMISSIONS.DELETE_US
     });
   } catch (e) {
     logger.error('[users/bulk-delete]', e);
-    return res.status(500).json({ success: false, error: 'Ошибка удаления контактов' });
+    return res.status(500).json({ success: false, error: 'Ошибка удаления клиентов' });
   }
 });
 
@@ -1825,8 +1825,8 @@ router.post('/create', requireAuth, requireEditContactsScoped(), async (req, res
     if (status < 500) {
       return res.status(status).json({ success: false, error: e.message });
     }
-    logger.error('Ошибка создания контакта:', e);
-    res.status(500).json({ success: false, error: 'Ошибка создания контакта' });
+    logger.error('Ошибка создания клиента:', e);
+    res.status(500).json({ success: false, error: 'Ошибка создания клиента' });
   }
 });
 
@@ -1975,7 +1975,7 @@ router.get('/:id', requireAuth, requireViewContactsOrSelf, async (req, res, next
     // Проверяем, это гостевой идентификатор (формат: guest_123)
     if (userId.startsWith('guest_')) {
       if (viewerAccess.dataScope !== 'global') {
-        return res.status(403).json({ error: 'Доступ к гостевым контактам запрещен' });
+        return res.status(403).json({ error: 'Доступ к гостевым клиентам запрещен' });
       }
       const guestId = parseInt(userId.replace('guest_', ''));
       
@@ -2077,7 +2077,7 @@ router.get('/:id', requireAuth, requireViewContactsOrSelf, async (req, res, next
     // public_chat / private peer — карточка без CRM-scope (консультация по объявлению)
     const chatPeerOnly = !allowed && await accessResolver.isCardChatPeer(viewerId, user.id);
     if (!allowed && !chatPeerOnly) {
-      return res.status(403).json({ error: 'Доступ к этому контакту запрещен' });
+      return res.status(403).json({ error: 'Доступ к этому клиенту запрещен' });
     }
     if (chatPeerOnly) {
       const cardsMap = await contactInboundLinkService.getCardsMap(viewerId, [user.id]);

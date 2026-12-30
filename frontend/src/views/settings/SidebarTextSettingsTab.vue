@@ -168,8 +168,6 @@ import { useFooterDle } from '@/composables/useFooterDle';
 import { formatDleDisplayTitle } from '@/utils/sitePageTitle';
 import { usePermissions } from '@/composables/usePermissions';
 
-const DEFAULT_OG = '/og-default.png';
-
 const props = defineProps({
   demoMode: { type: Boolean, default: false },
 });
@@ -198,7 +196,8 @@ const ogPreviewUrl = computed(() => {
   if (props.demoMode) return '';
   if (hideOgImage.value) return '';
   const custom = String(ogImageUrl.value || '').trim();
-  const url = custom || DEFAULT_OG;
+  if (!custom || custom === '/og-default.png' || custom.endsWith('/og-default.png')) return '';
+  const url = custom;
   let abs = url;
   if (!(url.startsWith('http') || url.startsWith('data:') || url.startsWith('/')) && typeof window !== 'undefined') {
     abs = `${window.location.origin}/${url.replace(/^\/+/, '')}`;
@@ -220,7 +219,10 @@ function applyLoaded(data) {
   domainDescription.value = data.domainDescription || '';
   headerTitle.value = data.headerTitle || '';
   headerDescription.value = data.headerDescription || '';
-  ogImageUrl.value = data.ogImageUrl || '';
+  const loadedImage = String(data.ogImageUrl || '').trim();
+  ogImageUrl.value = (!loadedImage || loadedImage === '/og-default.png' || loadedImage.endsWith('/og-default.png'))
+    ? ''
+    : loadedImage;
   ogImageVersion.value = data.updatedAt || '';
   hideOgImage.value = Boolean(data.hideOgImage);
 }
@@ -378,18 +380,19 @@ onMounted(initPage);
 }
 
 .sidebar-text-tab__og-preview {
-  max-width: 320px;
-  border: 1px solid var(--color-border, #e9ecef);
-  border-radius: var(--radius-sm, 6px);
+  width: clamp(22px, 4.2vw + 10px, 32px);
+  height: clamp(22px, 4.2vw + 10px, 32px);
+  border-radius: 6px;
   overflow: hidden;
-  background: #f8f9fa;
+  background: var(--color-white, #fff);
+  border: 2px solid var(--color-white, #fff);
+  box-shadow: 0 0 0 1px var(--color-border, #e9ecef);
 }
 
 .sidebar-text-tab__og-preview img {
   display: block;
   width: 100%;
-  height: auto;
-  max-height: 200px;
+  height: 100%;
   object-fit: contain;
 }
 

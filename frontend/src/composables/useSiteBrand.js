@@ -7,9 +7,7 @@
 
 import { ref, computed, provide, inject, watch } from 'vue';
 import { fetchSidebarNotice } from '@/services/sidebarNoticeService';
-import { applyFavicon, DEFAULT_OG_IMAGE } from '@/utils/siteMetaDescription';
-
-const DEFAULT_BRAND_IMAGE = DEFAULT_OG_IMAGE;
+import { applyFavicon, isDefaultOgImage } from '@/utils/siteMetaDescription';
 const SITE_BRAND_KEY = Symbol('siteBrand');
 
 const headerTitle = ref('');
@@ -34,9 +32,17 @@ function withBrandVersion(url) {
   return `${url}${url.includes('?') ? '&' : '?'}v=${encodeURIComponent(brandVersion.value)}`;
 }
 
+function customBrandImage() {
+  const url = String(brandImageUrl.value || '').trim();
+  if (!url || isDefaultOgImage(url)) return '';
+  return url;
+}
+
 const headerLogoUrl = computed(() => {
   if (hideBrandImage.value) return '';
-  return withBrandVersion(resolvePublicUrl(brandImageUrl.value || DEFAULT_BRAND_IMAGE));
+  const custom = customBrandImage();
+  if (!custom) return '';
+  return withBrandVersion(resolvePublicUrl(custom));
 });
 
 function syncFaviconFromBrand() {
@@ -44,13 +50,19 @@ function syncFaviconFromBrand() {
     applyFavicon('/favicon.ico');
     return;
   }
-  applyFavicon(withBrandVersion(resolvePublicUrl(brandImageUrl.value || DEFAULT_BRAND_IMAGE)));
+  const custom = customBrandImage();
+  if (!custom) {
+    applyFavicon('/favicon.ico');
+    return;
+  }
+  applyFavicon(withBrandVersion(resolvePublicUrl(custom)));
 }
 
 function applyBrand(data) {
   headerTitle.value = String(data?.headerTitle || '').trim();
   headerDescription.value = String(data?.headerDescription || '').trim();
-  brandImageUrl.value = String(data?.ogImageUrl || '').trim();
+  const loadedImage = String(data?.ogImageUrl || '').trim();
+  brandImageUrl.value = isDefaultOgImage(loadedImage) ? '' : loadedImage;
   brandVersion.value = String(data?.updatedAt || '').trim();
   hideBrandImage.value = Boolean(data?.hideOgImage);
   syncFaviconFromBrand();
@@ -86,7 +98,8 @@ function setSiteBrandLocal(partial = {}) {
     headerDescription.value = String(partial.headerDescription || '').trim();
   }
   if (partial.ogImageUrl !== undefined) {
-    brandImageUrl.value = String(partial.ogImageUrl || '').trim();
+    const nextImage = String(partial.ogImageUrl || '').trim();
+    brandImageUrl.value = isDefaultOgImage(nextImage) ? '' : nextImage;
   }
   if (partial.updatedAt !== undefined) {
     brandVersion.value = String(partial.updatedAt || '').trim();
@@ -110,7 +123,6 @@ const siteBrandApi = {
   isLoading,
   loadSiteBrand,
   setSiteBrandLocal,
-  DEFAULT_BRAND_IMAGE,
 };
 
 export function provideSiteBrand() {

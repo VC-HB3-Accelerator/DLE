@@ -75,7 +75,7 @@ async function ensureMyTagsDictionary(viewerUserId) {
       `INSERT INTO user_tables (name_encrypted, description_encrypted, is_rag_source_id, created_by)
        VALUES (encrypt_text($1, $3), encrypt_text($2, $3), 2, $4)
        RETURNING id`,
-      [DICT_NAMES[0], 'Личные маркеры для своих контактов', key, vid]
+      [DICT_NAMES[0], 'Личные маркеры для своих клиентов', key, vid]
     );
     tableId = Number(ins.rows[0].id);
     await q(

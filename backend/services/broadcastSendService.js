@@ -295,9 +295,9 @@ async function sendToRecipient({
         results.push({ channel: 'email', status: 'error', error: err.message });
       }
     } else if (identities.some(i => i.provider === 'email')) {
-      results.push({ channel: 'email', status: 'skipped', error: 'Нет основного email у контакта' });
+      results.push({ channel: 'email', status: 'skipped', error: 'Нет основного email у клиента' });
     } else {
-      results.push({ channel: 'email', status: 'skipped', error: 'У контакта нет email' });
+      results.push({ channel: 'email', status: 'skipped', error: 'У клиента нет email' });
     }
   } else {
     results.push({ channel: 'email', status: 'skipped', error: 'Канал отключён в кампании' });
@@ -337,7 +337,7 @@ async function sendToRecipient({
         results.push({ channel: 'telegram', status: 'error', error: err.message });
       }
     } else {
-      results.push({ channel: 'telegram', status: 'skipped', error: 'У контакта нет telegram' });
+      results.push({ channel: 'telegram', status: 'skipped', error: 'У клиента нет telegram' });
     }
   } else {
     results.push({ channel: 'telegram', status: 'skipped', error: 'Канал отключён в кампании' });

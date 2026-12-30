@@ -1,0 +1,10 @@
+workspace/*
+!workspace/.gitkeep
+*.tmp
+*.log
+.env
+.env.*
+!.env.example
+runtime/node_modules/
+runtime/package-lock.json
+runtime/.venv/

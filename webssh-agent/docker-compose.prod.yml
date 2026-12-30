@@ -212,8 +212,11 @@ services:
     environment:
       - LIVEKIT_RTC_USE_EXTERNAL_IP=${LIVEKIT_RTC_USE_EXTERNAL_IP:-true}
       - LIVEKIT_RTC_FORCE_TCP=${LIVEKIT_RTC_FORCE_TCP:-false}
+      # Те же ключ и секрет, что у backend; без них backend не выдаёт вход в комнату
+      - "LIVEKIT_KEYS=${LIVEKIT_API_KEY:-devkey}: ${LIVEKIT_API_SECRET:-secret}"
+      # Один UDP-порт, как в ports ниже; без него сервер ждёт 50000–60000
+      - UDP_PORT=7882
     command:
-      - --dev
       - --bind
       - "0.0.0.0"
     ports:

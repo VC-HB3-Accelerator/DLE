@@ -193,7 +193,7 @@ async function completeFromStart(token, telegramId) {
     });
   } catch (error) {
     const msg = error.message || '';
-    if (/already belongs|другим контактом|уже используется/i.test(msg)) {
+    if (/already belongs|другим контактом|другим клиентом|уже используется/i.test(msg)) {
       return { ok: false, message: 'Этот Telegram уже привязан к другому аккаунту.' };
     }
     logger.error('[telegramLogin] resolveUser error:', error);

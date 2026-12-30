@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orchestrator/schemas/card_brief.schema.json",
+  "title": "CardBrief",
+  "description": "Описание карточки ОС до медиа и до выкладки. Пустое обязательное поле — вопрос, не выдумка.",
+  "type": "object",
+  "required": ["version", "kind", "owner_user_id"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "type": "integer", "const": 1 },
+    "kind": { "type": "string", "enum": ["listing", "store", "table"] },
+    "owner_user_id": { "type": "integer", "minimum": 1 },
+    "title": { "type": "string" },
+    "excerpt": { "type": "string", "description": "Краткий текст объявления / summary" },
+    "description": { "type": "string" },
+    "features": { "type": "string" },
+    "benefit": { "type": "string" },
+    "catalog": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "section": { "type": ["string", "null"] },
+        "attrs": { "type": "object" }
+      }
+    },
+    "seo": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "keywords": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "media": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "photo_count": { "type": ["integer", "null"], "minimum": 0, "maximum": 10 },
+        "aspect": { "type": ["string", "null"] },
+        "video": { "type": "string", "enum": ["none", "ask", "yes"] },
+        "video_seconds": { "type": ["integer", "null"], "minimum": 1, "maximum": 60 },
+        "source": { "type": "string", "enum": ["search", "file", "upload", "unknown"] }
+      }
+    },
+    "store": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "item_kind": { "type": "string", "enum": ["product", "service"] },
+        "price_units": { "type": ["string", "null"] },
+        "pay_token_address": { "type": ["string", "null"] },
+        "pay_token_decimals": { "type": ["integer", "null"], "minimum": 0, "maximum": 18 },
+        "receipt_enabled": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["draft", "published"] }
+      }
+    },
+    "table": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "rag_source": { "type": "boolean" },
+        "columns": { "type": "array", "items": { "type": "object" } },
+        "rows": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["system"],
+        "properties": {
+          "system": { "type": "string" },
+          "url": { "type": ["string", "null"] },
+          "title": { "type": "string" },
+          "snippet": { "type": "string" },
+          "fetched_at": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "status": { "type": "string", "enum": ["draft", "ready", "published"] }
+  }
+}

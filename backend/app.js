@@ -194,7 +194,7 @@ app.use(
     origin: corsOrigins,
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'Cookie'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Cookie', 'X-Site-Publish-Token'],
   })
 );
 
@@ -275,6 +275,8 @@ app.use(async (req, res, next) => {
   
   next();
 });
+
+app.use(require('./middleware/sitePublishToken').attachSitePublishToken);
 
 // Логирование запросов (только для отладки)
 if (process.env.NODE_ENV === 'development') {
@@ -434,6 +436,8 @@ app.use('/api/geocoding', geocodingRoutes); // Добавленное испол
 app.use('/api/dle-v2', dleV2Routes); // Добавляем маршрут DLE v2
 // Применяем разные rate limiters к разным частям настроек
 app.use('/api/settings/integrations', strictLimiter, require('./routes/apiIntegrations'));
+app.use('/api/settings/scan-keys', strictLimiter, require('./routes/scanKeys'));
+app.use('/api/settings/publish-token', strictLimiter, require('./routes/sitePublishToken'));
 app.use('/api/settings/rpc', rpcSettingsLimiter, settingsRoutes); // Мягкий rate limiting для RPC
 app.use('/api/settings', strictLimiter, settingsRoutes); // Строгий rate limiting для остальных настроек
 app.use('/api/countries', countriesRoutes); // Добавляем маршрут стран

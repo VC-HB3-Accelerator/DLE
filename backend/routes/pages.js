@@ -240,17 +240,15 @@ async function ensurePageOwnerColumns() {
 const LISTING_CHECK_STATUSES = ['published', 'pending'];
 
 /** Публикация / отправка объявления ленты: раздел и все поля фильтров обязательны (черновик — без проверки). */
-async function listingCatalogMissingFromBody(body, settings) {
+async function listingCatalogMissingFromBody(body) {
   const catalogFilters = require('../services/catalogFiltersService');
   let attrs = body.catalog_attrs;
   if (typeof attrs === 'string') {
     try { attrs = JSON.parse(attrs); } catch { attrs = []; }
   }
-  const settingsObj = settings && typeof settings === 'object' ? settings : {};
   return catalogFilters.listingCatalogMissing({
     catalog_section_id: body.catalog_section_id || null,
     catalog_attrs: Array.isArray(attrs) ? attrs : [],
-    brandCustom: settingsObj.listing_brand_custom,
   });
 }
 
@@ -787,6 +785,15 @@ router.post('/', legalFileUpload, async (req, res) => {
 
     // Собираем данные страницы
     const bodyRaw = req.body || {};
+    if (req.sitePublishAuth) {
+      const showInBlog = bodyRaw.show_in_blog === true || bodyRaw.show_in_blog === 'true';
+      if (!showInBlog) {
+        return res.status(403).json({ error: 'Ключ публикации создаёт только новости ленты' });
+      }
+      bodyRaw.visibility = 'public';
+      bodyRaw.status = 'published';
+      bodyRaw.show_in_blog = true;
+    }
     
     // Проверяем, что body не пустой
     if (!bodyRaw || Object.keys(bodyRaw).length === 0) {
@@ -902,9 +909,11 @@ router.post('/', legalFileUpload, async (req, res) => {
     try {
       const termDays = infoSection
         ? listingTerm.LISTING_TERM_PERMANENT
-        : listingTerm.resolveListingTerm(bodyRaw.listing_term_days, {
-          canSetPermanent: blogContentAccess.canPublishDirectly(access),
-        });
+        : (req.sitePublishAuth && pageData.show_in_blog)
+          ? listingTerm.LISTING_TERM_PERMANENT
+          : listingTerm.resolveListingTerm(bodyRaw.listing_term_days, {
+            canSetPermanent: blogContentAccess.canPublishDirectly(access),
+          });
       if (termDays !== undefined) pageData.listing_term_days = termDays;
     } catch (termErr) {
       return sendListingInputError(res, termErr);
@@ -1797,6 +1806,23 @@ router.patch('/:id', legalFileUpload, async (req, res) => {
     const writeCtx = await assertPageWriteAccess(req, res, { pageId: req.params.id });
     if (!writeCtx) return;
     const { access, pageRow } = writeCtx;
+    if (req.sitePublishAuth && pageRow && pageRow.show_in_blog !== true && pageRow.show_in_blog !== 'true') {
+      return res.status(403).json({ error: 'Ключ публикации правит только новости ленты' });
+    }
+    if (req.sitePublishAuth) {
+      if (!req.body || typeof req.body !== 'object') req.body = {};
+      if ('show_in_blog' in req.body
+        && req.body.show_in_blog !== true
+        && req.body.show_in_blog !== 'true') {
+        return res.status(403).json({ error: 'Ключ публикации не снимает новость с ленты' });
+      }
+      if ('visibility' in req.body && req.body.visibility !== 'public') {
+        return res.status(403).json({ error: 'Ключ публикации оставляет новость публичной' });
+      }
+      req.body.status = 'published';
+      req.body.visibility = 'public';
+      req.body.show_in_blog = true;
+    }
     const blogContentAccess = require('../services/blogContentAccessService');
   
   const tableName = `admin_pages_simple`;
@@ -1846,6 +1872,8 @@ router.patch('/:id', legalFileUpload, async (req, res) => {
     if (Number(pageRow?.listing_term_days) !== listingTerm.LISTING_TERM_PERMANENT) {
       updateData.listing_term_days = listingTerm.LISTING_TERM_PERMANENT;
     }
+  } else if (req.sitePublishAuth && pageRow?.show_in_blog) {
+    updateData.listing_term_days = listingTerm.LISTING_TERM_PERMANENT;
   } else if ('listing_term_days' in incoming) {
     try {
       const termDays = listingTerm.resolveListingTerm(incoming.listing_term_days, {

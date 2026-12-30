@@ -748,6 +748,7 @@ async function startBatch({
     image_ready: caps?.image_ready || false,
     qwencloud: caps?.providers?.qwencloud || null,
     deepseek: caps?.providers?.deepseek || null,
+    grok: caps?.providers?.grok || null,
     routing: routing?.roles || null,
     quota: routing?.quota || null,
   };

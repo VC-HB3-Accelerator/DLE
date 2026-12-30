@@ -28,7 +28,7 @@ const {
 const { buildOllamaRequest } = require('../utils/ollamaRequestBuilder');
 const { sanitizeAssistantText } = require('../utils/assistantTextSanitizer');
 const { toOllamaToolMessage } = require('../utils/ollamaToolMessages');
-const { resolveChatLlmRoute, generateDeepseekChatResponse, generateQwenCloudChatResponse, generateOpenAiChatResponse } = require('./chatLlmRouter');
+const { resolveChatLlmRoute, generateDeepseekChatResponse, generateQwenCloudChatResponse, generateGrokChatResponse, generateOpenAiChatResponse } = require('./chatLlmRouter');
 const logger = require('../utils/logger');
 const db = require('../db');
 
@@ -610,7 +610,7 @@ function getFunctionDefinitions(userId) {
       type: "function",
       function: {
         name: "get_user_profile",
-        description: "Прочитать профиль текущего пользователя из базы: имя, теги, CRM-комментарий, ссылка, язык, роль. Используй когда пользователь или оператор спрашивает о профиле, имени, тегах, комментарии в карточке контакта.",
+        description: "Прочитать профиль текущего пользователя из базы: имя, теги, CRM-комментарий, ссылка, язык, роль. Используй когда пользователь или оператор спрашивает о профиле, имени, тегах, комментарии в карточке клиента.",
         parameters: {
           type: "object",
           properties: {},
@@ -965,10 +965,12 @@ async function generateLLMResponse({
       return { text: finalized, media: null, multimodalUsed, multimodalReason };
     }
 
-    if (chatRoute.provider === 'deepseek' || chatRoute.provider === 'qwencloud' || chatRoute.provider === 'openai') {
+    if (chatRoute.provider === 'deepseek' || chatRoute.provider === 'qwencloud' || chatRoute.provider === 'openai' || chatRoute.provider === 'grok') {
       const generateFn = chatRoute.provider === 'deepseek'
         ? generateDeepseekChatResponse
-        : (chatRoute.provider === 'qwencloud' ? generateQwenCloudChatResponse : generateOpenAiChatResponse);
+        : (chatRoute.provider === 'qwencloud'
+          ? generateQwenCloudChatResponse
+          : (chatRoute.provider === 'grok' ? generateGrokChatResponse : generateOpenAiChatResponse));
       try {
         if (!chatRoute.settings?.api_key) {
           throw new Error(`${chatRoute.provider} API key не настроен`);

@@ -270,7 +270,7 @@ async function backfillFromCompletedImportJobs() {
   }
 
   if (written) {
-    logger.info(`[contactProvenance] backfill: ${written} из ${orphans.length} контактов без provenance`);
+    logger.info(`[contactProvenance] backfill: ${written} из ${orphans.length} клиентов без provenance`);
   }
   return { orphans: orphans.length, written };
 }

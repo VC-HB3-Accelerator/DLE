@@ -68,7 +68,7 @@ async function createContact(input = {}, { creatorId = null, creatorAccess = nul
     if (existingUserId) existingIds.add(Number(existingUserId));
   }
   if (existingIds.size > 1) {
-    throw fail('Указанные идентификаторы принадлежат разным контактам');
+    throw fail('Указанные идентификаторы принадлежат разным клиентам');
   }
 
   const rememberCreator = async (userId) => {

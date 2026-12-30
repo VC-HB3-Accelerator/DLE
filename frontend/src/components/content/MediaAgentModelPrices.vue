@@ -53,7 +53,7 @@ const emit = defineEmits(['saved']);
 const { t } = useI18n();
 
 const CURRENCIES = ['RUB', 'USD', 'CNY'];
-const PROVIDER_TITLES = { qwencloud: 'Qwen', deepseek: 'DeepSeek' };
+const PROVIDER_TITLES = { qwencloud: 'Qwen', deepseek: 'DeepSeek', grok: 'Grok' };
 const rows = ref([]);
 const loaded = ref(false);
 const error = ref('');

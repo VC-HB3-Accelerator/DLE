@@ -34,7 +34,7 @@ async function ensureParserAccess(req, res, { settingsOnly = false } = {}) {
   }
 
   if (!accessResolver.canEditContacts(access)) {
-    res.status(403).json({ error: 'Недостаточно прав для парсера контактов' });
+    res.status(403).json({ error: 'Недостаточно прав для парсера клиентов' });
     return { allowed: false };
   }
   return { allowed: true, access };
@@ -110,7 +110,7 @@ router.post('/jobs', requireAuth, requirePermission(PERMISSIONS.EDIT_CONTACTS), 
       actorId
     );
     if (!scopedIds.length) {
-      return res.status(403).json({ error: 'Нет контактов в вашем скоупе для парсинга' });
+      return res.status(403).json({ error: 'Нет клиентов в вашем скоупе для парсинга' });
     }
     const force = req.body?.force !== false;
     const run = await contactSiteParserService.startJobForUserIds(scopedIds, {
@@ -173,7 +173,7 @@ router.post('/propose-runs', requireAuth, requirePermission(PERMISSIONS.EDIT_CON
     const accessResolver = require('../services/accessResolverService');
     const scopedIds = await accessResolver.filterContactIdsToScope(req.viewerAccess, userIds, actorId);
     if (!scopedIds.length) {
-      return res.status(403).json({ error: 'Нет контактов в вашем скоупе' });
+      return res.status(403).json({ error: 'Нет клиентов в вашем скоупе' });
     }
     const run = await contactParsePropose.startRunForUserIds(scopedIds, {
       requestedBy: actorId,

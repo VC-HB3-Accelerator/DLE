@@ -249,6 +249,7 @@ function operationBlurb(moduleType, operation) {
 const {
   address,
   isAuthenticated: authIsAuthenticated,
+  authReady,
   checkTokenBalances,
   checkAuth,
 } = useAuthContext();
@@ -258,8 +259,12 @@ const route = useRoute();
 const needsDelegation = ref(false);
 const isDelegating = ref(false);
 const connectedWallet = ref(null);
+const delegationCheckDone = ref(false);
+let delegationCheckSeq = 0;
 
-const showDelegationPrompt = computed(() => Boolean(!connectedWallet.value || needsDelegation.value));
+const showDelegationPrompt = computed(() =>
+  Boolean(delegationCheckDone.value && connectedWallet.value && needsDelegation.value)
+);
 
 const dleAddress = computed(() => {
   return route.query.address || props.dleAddress;
@@ -274,9 +279,12 @@ const {
 } = useVotingChains(dleAddress);
 
 const refreshDelegationStatus = async () => {
+  const seq = ++delegationCheckSeq;
   if (!dleAddress.value) {
+    if (seq !== delegationCheckSeq) return;
     needsDelegation.value = false;
     connectedWallet.value = null;
+    delegationCheckDone.value = Boolean(authReady.value);
     return;
   }
   try {
@@ -285,16 +293,28 @@ const refreshDelegationStatus = async () => {
       const accounts = await window.ethereum.request({ method: 'eth_accounts' });
       wallet = accounts?.[0] || null;
     }
+    if (seq !== delegationCheckSeq) return;
+    // Пока вход не проверен и кошелька нет — рано показывать предупреждение.
+    if (!wallet && !authReady.value) {
+      return;
+    }
     connectedWallet.value = wallet;
     if (!wallet) {
       needsDelegation.value = false;
       return;
     }
     const status = await getDelegationStatus(dleAddress.value, wallet);
-    needsDelegation.value = status.needsDelegation;
+    if (seq !== delegationCheckSeq) return;
+    needsDelegation.value = Boolean(status.needsDelegation);
   } catch (err) {
+    if (seq !== delegationCheckSeq) return;
     console.warn('[CreateProposal] delegation check failed:', err?.message || err);
     needsDelegation.value = false;
+  } finally {
+    if (seq !== delegationCheckSeq) return;
+    if (connectedWallet.value || authReady.value || !dleAddress.value) {
+      delegationCheckDone.value = true;
+    }
   }
 };
 
@@ -333,6 +353,7 @@ const clearApplicationData = () => {
 };
 const refreshApplicationData = () => {
   loadDleData();
+  loadModuleOperations();
 };
 
 onMounted(() => {
@@ -341,7 +362,7 @@ onMounted(() => {
   window.addEventListener('refresh-application-data', refreshApplicationData);
 });
 
-watch([address, dleAddress, authIsAuthenticated], () => {
+watch([address, dleAddress, authIsAuthenticated, authReady], () => {
   refreshDelegationStatus();
 });
 
@@ -492,7 +513,6 @@ async function loadDleData() {
       availableChains.value = [];
     }
 
-    await loadModuleOperations();
     resubscribeToModules();
 
   } catch (error) {
@@ -626,6 +646,7 @@ onMounted(async () => {
   
   if (dleAddress.value) {
     loadDleData();
+    loadModuleOperations();
   }
   
   connectModulesWebSocket();
@@ -681,6 +702,30 @@ function getChainName(chainId) {
 
 .auth-notice {
   margin-bottom: 2rem;
+}
+
+.delegation-notice {
+  margin-bottom: 1.5rem;
+}
+
+.delegation-notice .alert {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.delegation-notice-text {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.delegation-btn {
+  width: auto;
+  max-width: 100%;
+  align-self: flex-start;
+  margin-top: 0.25rem;
 }
 
 .alert {

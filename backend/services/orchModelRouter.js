@@ -19,13 +19,13 @@ const {
   discoverProviderCapabilities,
   parseModelList,
 } = require('./aiProviderSettingsService');
-const { applyLiveProvidersToEnv, resolveQwenBase, resolveDeepseekBase } = require('./orchProviderBridge');
+const { applyLiveProvidersToEnv, resolveQwenBase, resolveDeepseekBase, resolveGrokBase } = require('./orchProviderBridge');
 const orchQuota = require('./orchQuota');
 const { resolveAdapter } = require('./orchMediaAdapterRegistry');
 
 const ROLE_DEFAULTS = {
   brief_chat: {
-    prefer: ['qwencloud', 'deepseek'],
+    prefer: ['qwencloud', 'deepseek', 'grok'],
     modelEnv: 'ORCH_BRIEF_MODEL',
     // Только для chat, если /models пуст — не для image/video.
     fallbackModels: ['qwen-plus', 'qwen-turbo', 'qwen3.5-plus', 'deepseek-chat'],
@@ -57,11 +57,12 @@ const ROLE_DEFAULTS = {
   },
 };
 
-/** @type {{ at: number, qwen: object|null, deepseek: object|null, qwenIds: Set<string>|null, qwenLiveIds: string[]|null, qwenDiscovery: object|null }} */
+/** @type {{ at: number, qwen: object|null, deepseek: object|null, grok: object|null, qwenIds: Set<string>|null, qwenLiveIds: string[]|null, qwenDiscovery: object|null }} */
 let CREDS_CACHE = {
   at: 0,
   qwen: null,
   deepseek: null,
+  grok: null,
   qwenIds: null,
   qwenLiveIds: null,
   qwenDiscovery: null,
@@ -300,7 +301,7 @@ function scoreForCapability(id, capability) {
   if (kind === 'image' || kind === 'video') return -1;
   if (/qwen3\.8-max|qwen3-max/.test(s)) return 95;
   if (/qwen3\.5-plus|qwen-plus/.test(s)) return 80;
-  if (/qwen|deepseek/.test(s)) return 50;
+  if (/qwen|deepseek|grok/.test(s)) return 50;
   return 30;
 }
 
@@ -342,14 +343,16 @@ function candidatesFromLive(liveIds, roleCfg, { envModel, selected, preferred } 
 
 async function loadCachedSettings({ fetchModels = false, liveOnly = false } = {}) {
   const now = Date.now();
-  const fresh = now - CREDS_CACHE.at < CREDS_TTL_MS && (CREDS_CACHE.qwen || CREDS_CACHE.deepseek);
+  const fresh = now - CREDS_CACHE.at < CREDS_TTL_MS && (CREDS_CACHE.qwen || CREDS_CACHE.deepseek || CREDS_CACHE.grok);
   if (!fresh) {
     const qwen = await getProviderSettings('qwencloud').catch(() => null);
     const deepseek = await getProviderSettings('deepseek').catch(() => null);
+    const grok = await getProviderSettings('grok').catch(() => null);
     CREDS_CACHE = {
       at: now,
       qwen,
       deepseek,
+      grok,
       qwenIds: null,
       qwenLiveIds: null,
       qwenDiscovery: null,
@@ -452,6 +455,23 @@ async function loadCreds(providerKey, { needModelList = false, liveOnly = false 
       orchProviderName: 'deepseek',
     };
   }
+  if (providerKey === 'grok') {
+    const s = cache.grok;
+    if (!s?.api_key) return null;
+    const resolveBase = typeof resolveGrokBase === 'function'
+      ? resolveGrokBase
+      : (base) => String(base || '').trim() || 'https://api.x.ai/v1';
+    return {
+      provider: 'grok',
+      apiKey: s.api_key,
+      baseUrl: resolveBase(s.base_url),
+      selected_model: s.selected_model || null,
+      availableIds: new Set(),
+      liveIds: null,
+      orchProviderName: 'grok',
+      connectionId: `settings:grok:${s.id || 'default'}`,
+    };
+  }
   return null;
 }
 
@@ -480,6 +500,22 @@ function envCreds(role) {
       liveIds: null,
       orchProviderName: 'deepseek',
       source: 'env',
+    };
+  }
+  if (role === 'brief_chat' && process.env.XAI_API_KEY) {
+    const resolveBase = typeof resolveGrokBase === 'function'
+      ? resolveGrokBase
+      : (base) => String(base || '').trim() || 'https://api.x.ai/v1';
+    return {
+      provider: 'env:grok',
+      apiKey: process.env.XAI_API_KEY,
+      baseUrl: resolveBase(process.env.XAI_BASE_URL),
+      selected_model: process.env.XAI_MODEL || null,
+      availableIds: new Set(),
+      liveIds: null,
+      orchProviderName: 'grok',
+      source: 'env',
+      connectionId: 'env:grok',
     };
   }
   return null;
@@ -564,6 +600,16 @@ async function resolveRole(role, options = {}) {
       }
       model = candidates[0];
     }
+    if (creds.provider === 'grok' || creds.provider === 'env:grok') {
+      candidates = candidates.filter((id) => /^grok/i.test(id));
+      const selected = String(creds.selected_model || '').trim();
+      if (!candidates.length && /^grok/i.test(selected)) candidates.push(selected);
+      if (!candidates.length) {
+        chain.push({ provider: creds.provider, skipped: true, reason: 'no_grok_model' });
+        continue;
+      }
+      model = candidates[0];
+    }
     if (!candidates.length && model) candidates.push(model);
     const observations = await loadPersistedObservations(creds, options);
     let adapter;
@@ -621,7 +667,7 @@ async function resolveRole(role, options = {}) {
       chain.push({ ...route, skipped: true, reason: q.reason });
       continue;
     }
-    if (roleCfg.modelEnv && model && creds.provider !== 'deepseek') {
+    if (roleCfg.modelEnv && model && creds.provider !== 'deepseek' && creds.provider !== 'grok') {
       process.env[roleCfg.modelEnv] = model;
     }
     return route;
@@ -643,6 +689,18 @@ async function resolveRole(role, options = {}) {
       if (!model) {
         const err = new Error(e.message);
         err.code = e.code || 'ROUTE_UNAVAILABLE';
+        err.status = 400;
+        err.expose = true;
+        err.role = role;
+        throw err;
+      }
+    }
+    if ((fallback.provider === 'env:grok') && !/^grok/i.test(String(model || ''))) {
+      const selected = String(fallback.selected_model || '').trim();
+      if (/^grok/i.test(selected)) model = selected;
+      else {
+        const err = new Error('Grok: нет выбранной модели. Укажите её в Settings → AI → Grok.');
+        err.code = 'ROUTE_UNAVAILABLE';
         err.status = 400;
         err.expose = true;
         err.role = role;
@@ -768,8 +826,9 @@ async function listModelsForRole(role, options = {}) {
 }
 
 const NOT_TEXT_MODEL = /(audio|asr|tts|realtime|image|wan\d|i2v|t2v|r2v|video|happyhorse|[-.]vl\b|vl-|embed|rerank|ocr|omni)/i;
-const LEAD_PROVIDERS = { qwencloud: 'Qwen', deepseek: 'DeepSeek' };
+const LEAD_PROVIDERS = { qwencloud: 'Qwen', deepseek: 'DeepSeek', grok: 'Grok' };
 let DEEPSEEK_MODELS = { at: 0, ids: [] };
+let GROK_MODELS = { at: 0, ids: [] };
 
 async function deepseekModelIds(settings) {
   if (Date.now() - DEEPSEEK_MODELS.at < CREDS_TTL_MS) return DEEPSEEK_MODELS.ids;
@@ -786,6 +845,21 @@ async function deepseekModelIds(settings) {
   return ids;
 }
 
+async function grokModelIds(settings) {
+  if (Date.now() - GROK_MODELS.at < CREDS_TTL_MS) return GROK_MODELS.ids;
+  let ids = [];
+  try {
+    const models = await Promise.race([
+      getProviderModels('grok', settings, { liveOnly: true }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('models_list_timeout')), 8000)),
+    ]);
+    ids = (models || []).map((m) => String(m.id || m)).filter(Boolean);
+  } catch { /* ниже — выбранная в настройках */ }
+  if (!ids.length && settings?.selected_model) ids = [String(settings.selected_model)];
+  GROK_MODELS = { at: Date.now(), ids };
+  return ids;
+}
+
 /** Текстовые модели подключённых ключей для выбора в окне: id «провайдер:модель». */
 async function listLeadModels() {
   await applyLiveProvidersToEnv({ force: false });
@@ -797,6 +871,9 @@ async function listLeadModels() {
   const cache = await loadCachedSettings();
   if (cache.deepseek?.api_key) {
     for (const model of await deepseekModelIds(cache.deepseek)) out.push({ provider: 'deepseek', model });
+  }
+  if (cache.grok?.api_key) {
+    for (const model of await grokModelIds(cache.grok)) out.push({ provider: 'grok', model });
   }
   return out
     .filter((row) => !NOT_TEXT_MODEL.test(row.model))

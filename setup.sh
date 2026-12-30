@@ -197,10 +197,14 @@ download_repo() {
     fi
   fi
   
-  print_blue "Клонирование: ${CLONE_URL}"
-  git clone "${CLONE_URL}"
+  print_blue "Клонирование метки ${ARCHIVE_VERSION}: ${CLONE_URL}"
+  if ! git clone --branch "${ARCHIVE_VERSION}" "${CLONE_URL}"; then
+    print_red "❌ Не удалось клонировать метку ${ARCHIVE_VERSION}"
+    print_yellow "Проверьте, что метка релиза есть на зеркале ${DLE_BASE_URL}"
+    exit 1
+  fi
   cd DLE
-  print_green "✅ Репозиторий скачан"
+  print_green "✅ Репозиторий скачан с метки ${ARCHIVE_VERSION}"
 }
 
 # Загрузка частей архива docker-data
@@ -439,6 +443,8 @@ import_images() {
   align_compose_project_with_loaded_images
   # compose монтирует ./frontend/dist поверх образа — без файлов на хосте SPA пустой
   extract_frontend_dist_from_nginx_image
+  # compose монтирует ./backend поверх образа — в метке релиза часть файлов может отсутствовать
+  extract_missing_backend_from_image
 }
 
 # Имена образов в архиве = project name у автора (digital_legal_entitydle-*).
@@ -488,6 +494,62 @@ extract_frontend_dist_from_nginx_image() {
     docker rm -f "$tmp" >/dev/null 2>&1 || true
     print_yellow "⚠️  Не удалось извлечь dist из nginx — проверьте frontend/dist вручную"
   fi
+}
+
+# compose монтирует ./backend поверх образа. Если в метке нет файла, который есть в образе,
+# хост перекрывает образ и backend не стартует. Дописываем только отсутствующие файлы.
+extract_missing_backend_from_image() {
+  print_blue "📂 Дописываю в backend файлы из образа релиза…"
+  local image
+  image=$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^dle-backend:latest$' | head -1 || true)
+  if [ -z "$image" ]; then
+    image=$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E 'backend:latest$' | head -1 || true)
+  fi
+  if [ -z "$image" ]; then
+    print_red "❌ Образ backend релиза не найден"
+    exit 1
+  fi
+
+  local tmp="dle-backend-extract-$$"
+  local dump
+  dump=$(mktemp -d)
+  docker rm -f "$tmp" >/dev/null 2>&1 || true
+  if ! docker create --name "$tmp" "$image" >/dev/null; then
+    print_red "❌ Не удалось открыть образ ${image}"
+    rm -rf "$dump"
+    exit 1
+  fi
+  if ! docker cp "$tmp:/app/." "$dump/"; then
+    docker rm -f "$tmp" >/dev/null 2>&1 || true
+    rm -rf "$dump"
+    print_red "❌ Не удалось скопировать файлы из образа backend"
+    exit 1
+  fi
+  docker rm "$tmp" >/dev/null
+
+  local copied=0
+  local src rel dst
+  while IFS= read -r -d '' src; do
+    rel="${src#$dump/}"
+    case "$rel" in
+      node_modules/*|uploads/*|logs/*|frontend_dist/*|ssl/full_db_encryption.key)
+        continue
+        ;;
+    esac
+    dst="backend/${rel}"
+    if [ ! -e "$dst" ]; then
+      mkdir -p "$(dirname "$dst")"
+      cp -a "$src" "$dst"
+      copied=$((copied + 1))
+    fi
+  done < <(find "$dump" -type f -print0)
+  rm -rf "$dump"
+
+  if [ ! -f backend/services/tokenWhitelistBalanceCheck.js ] || [ ! -f backend/constants/dleReadAbi.js ]; then
+    print_red "❌ После копирования из образа всё ещё нет обязательных файлов backend"
+    exit 1
+  fi
+  print_green "✅ В backend дописано файлов из образа: ${copied}"
 }
 
 # Создание томов

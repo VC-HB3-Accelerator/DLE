@@ -24,7 +24,7 @@ const HOW = {
 const NAMES = {
   page: 'статья/объявление',
   table: 'таблица',
-  contact: 'контакт',
+  contact: 'клиент',
   media: 'файл медиатеки',
   chat: 'прошлый чат',
 };

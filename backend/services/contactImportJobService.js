@@ -163,13 +163,13 @@ async function resolveRequestedBy(requestedBy) {
 
 async function createJob({ contacts, requestedBy = null }) {
   if (!Array.isArray(contacts)) {
-    const err = new Error('Ожидается массив контактов');
+    const err = new Error('Ожидается массив клиентов');
     err.status = 400;
     err.expose = true;
     throw err;
   }
   if (!contacts.length) {
-    const err = new Error('Список контактов пуст');
+    const err = new Error('Список клиентов пуст');
     err.status = 400;
     err.expose = true;
     throw err;

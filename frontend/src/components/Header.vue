@@ -33,7 +33,7 @@
       <div class="header-center">
         <div v-if="headerBrandLine" class="footer-dle-info">
           <img
-            v-if="headerLogoUrl"
+            v-if="headerLogoUrl && !logoBroken"
             :src="headerLogoUrl"
             :alt="headerBrandLine"
             class="footer-dle-logo"
@@ -64,7 +64,7 @@
 </template>
 
 <script setup>
-import { defineProps, defineEmits, onMounted, onBeforeUnmount, watch, computed } from 'vue';
+import { defineProps, defineEmits, onMounted, onBeforeUnmount, watch, computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useAuthContext } from '../composables/useAuth';
 import { useFooterDle } from '../composables/useFooterDle';
@@ -131,15 +131,15 @@ const headerBrandLine = computed(() => {
   return blockchainDisplayTitle.value;
 });
 
+const logoBroken = ref(false);
+
+watch(headerLogoUrl, () => {
+  logoBroken.value = false;
+});
+
 const handleLogoError = (event) => {
-  const el = event.target;
-  const fallback = '/og-default.png';
-  console.log('[Header] Ошибка загрузки логотипа:', el?.src);
-  if (el && el.src && !String(el.src).includes('og-default.png')) {
-    el.src = fallback;
-    return;
-  }
-  if (el) el.style.display = 'none';
+  console.log('[Header] Ошибка загрузки логотипа:', event?.target?.src);
+  logoBroken.value = true;
 };
 
 let unwatch = null;

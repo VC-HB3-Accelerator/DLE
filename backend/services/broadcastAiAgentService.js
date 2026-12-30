@@ -177,7 +177,7 @@ async function getContactProfile(userId) {
   );
 
   if (!userResult.rows.length) {
-    throw httpError(404, 'Contact not found');
+    throw httpError(404, 'Client not found');
   }
 
   const user = userResult.rows[0];
@@ -305,7 +305,7 @@ function extractSafeCommentHints(comment, link, name) {
 function significantTemplateTokens(text) {
   const stop = new Set([
     'добрый', 'день', 'доброе', 'утро', 'вечер', 'здравствуйте',
-    'компания', 'компании', 'компанию', 'сайт', 'сайте', 'контакт',
+    'компания', 'компании', 'компанию', 'сайт', 'сайте', 'клиент',
     'найден', 'нашли', 'агентом', 'прошу', 'есть', 'ваши', 'ваших',
     'или', 'для', 'чтобы', 'этот', 'этого'
   ]);

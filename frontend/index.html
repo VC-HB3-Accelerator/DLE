@@ -14,7 +14,6 @@
     <meta property="og:type" content="website" />
     <meta property="og:title" content="" />
     <meta property="og:description" content="">
-    <meta property="og:image" content="/og-default.png" />
     <meta property="og:locale" content="ru_RU" />
     <meta property="og:locale:alternate" content="en_US" />
     <meta property="og:site_name" content="">
@@ -105,15 +104,19 @@
             setMeta('name', 'twitter:card', 'summary');
             setFavicon('/favicon.ico');
           } else {
-            var img = String((data && data.ogImageUrl) || '').trim() || '/og-default.png';
-            setMeta('property', 'og:image', img);
-            setMeta('name', 'twitter:image', img);
-            setMeta(
-              'name',
-              'twitter:card',
-              img !== '/og-default.png' ? 'summary_large_image' : 'summary'
-            );
-            setFavicon(img);
+            var img = String((data && data.ogImageUrl) || '').trim();
+            var isDefault = !img || img === '/og-default.png' || img.slice(-15) === '/og-default.png';
+            if (isDefault) {
+              removeMeta('property', 'og:image');
+              removeMeta('name', 'twitter:image');
+              setMeta('name', 'twitter:card', 'summary');
+              setFavicon('/favicon.ico');
+            } else {
+              setMeta('property', 'og:image', img);
+              setMeta('name', 'twitter:image', img);
+              setMeta('name', 'twitter:card', 'summary_large_image');
+              setFavicon(img);
+            }
           }
         }
         fetch('/api/settings/sidebar-notice')

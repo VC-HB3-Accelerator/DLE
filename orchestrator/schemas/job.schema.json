@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orchestrator/schemas/job.schema.json",
+  "title": "OrchestratorJob",
+  "type": "object",
+  "required": ["id", "kind", "status", "run_mode", "owner_user_id", "target_owner_user_id"],
+  "properties": {
+    "id": { "type": "string" },
+    "kind": { "type": "string" },
+    "status": {
+      "type": "string",
+      "enum": ["queued", "running", "waiting_human", "done", "failed", "cancelled", "partial"]
+    },
+    "run_mode": {
+      "type": "string",
+      "enum": ["ask", "plan", "execute"],
+      "description": "ask=no side effects; plan=wait approve; execute=full pipeline"
+    },
+    "owner_user_id": { "type": "integer" },
+    "target_owner_user_id": { "type": "integer" },
+    "skill_id": { "type": ["string", "null"] },
+    "plan": { "type": "object" },
+    "steps": { "type": "array" },
+    "inputs": { "type": "object" },
+    "soft_ask": {
+      "type": "object",
+      "description": "Optional soft human gate (see listing-batch-job.schema.json)"
+    },
+    "created_at": { "type": "string" },
+    "updated_at": { "type": "string" }
+  },
+  "additionalProperties": true
+}

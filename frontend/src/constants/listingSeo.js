@@ -5,8 +5,16 @@
  * Заголовок объявления ленты (ТЗ TZ_BLOG_LISTING_SEO).
  */
 
-/** Окончание Meta Title (<title>); в H1 на странице его нет. */
+/** Раньше добавлялось к Meta Title; снимаем при чтении старых записей. */
 export const LISTING_META_TITLE_SUFFIX = ' | Маркетплейс для бизнеса — B2-B4.COM';
+
+export function stripListingMetaTitleSuffix(text) {
+  const s = String(text || '').trim();
+  if (s.endsWith(LISTING_META_TITLE_SUFFIX)) {
+    return s.slice(0, -LISTING_META_TITLE_SUFFIX.length).trim();
+  }
+  return s;
+}
 
 /** Значение-заглушка фильтра «Бренд» — в заголовок не идёт. */
 const BRAND_PLACEHOLDER = 'другой бренд';
@@ -27,13 +35,9 @@ export function normalizeListingTitleBase(base) {
   return s;
 }
 
-/** Заголовок для предпросмотра = Meta Title без суффикса сайта. */
+/** Заголовок для предпросмотра (= Meta Title объявления). */
 export function buildListingPreviewTitle(base, entries) {
-  const meta = buildListingMetaTitle(base, entries);
-  if (!meta) return '';
-  return meta.endsWith(LISTING_META_TITLE_SUFFIX)
-    ? meta.slice(0, -LISTING_META_TITLE_SUFFIX.length).trim()
-    : meta.trim();
+  return buildListingMetaTitle(base, entries);
 }
 
 /**
@@ -66,19 +70,15 @@ export function buildListingTitle(base, sectionLabel, entries) {
   return parts.join(' · ');
 }
 
-/** <title> объявления: полное название + окончание сайта (seo.title из БД не используется). */
+/** <title> объявления в браузере (короткий meta из seo или полный title). */
 export function listingMetaTitle(title) {
-  const text = String(title || '').trim();
-  return text ? `${text}${LISTING_META_TITLE_SUFFIX}` : '';
+  return stripListingMetaTitleSuffix(title);
 }
 
-/** Видимый заголовок объявления (лента, H1): Meta Title без окончания; иначе полный title. */
+/** Видимый заголовок объявления (лента, H1). */
 export function listingDisplayTitle(title, seoTitle) {
-  const meta = String(seoTitle || '').trim();
-  if (meta.endsWith(LISTING_META_TITLE_SUFFIX)) {
-    const short = meta.slice(0, -LISTING_META_TITLE_SUFFIX.length).trim();
-    if (short) return short;
-  }
+  const meta = stripListingMetaTitleSuffix(seoTitle);
+  if (meta) return meta;
   return String(title || '').trim();
 }
 
@@ -97,7 +97,7 @@ function typeInName(nameLower, type) {
 }
 
 /**
- * Meta Title (<title>): «Бренд Модель · Тип · Состояние | …».
+ * Meta Title: «Бренд Модель · Тип · Состояние» (без суффикса сайта).
  * H1 остаётся полным (buildListingTitle); бренд — в начало, если его нет в названии.
  */
 export function buildListingMetaTitle(base, entries) {
@@ -118,6 +118,5 @@ export function buildListingMetaTitle(base, entries) {
     .filter(Boolean)
     .filter((tag, i, arr) => arr.findIndex((x) => x.toLowerCase() === tag.toLowerCase()) === i);
   const parts = [name, ...tags].filter(Boolean);
-  const text = parts.join(' · ');
-  return text ? `${text}${LISTING_META_TITLE_SUFFIX}` : '';
+  return parts.join(' · ').trim();
 }

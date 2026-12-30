@@ -27,6 +27,7 @@ const {
 } = require('../services/dleReaderResolveService');
 const {
   getTokenHoldersSnapshot,
+  configuredConfirmations,
 } = require('../services/dleTokenHoldersService');
 
 // Функция для получения списка сетей из БД для данного DLE
@@ -119,6 +120,7 @@ router.post('/read-dle-info', async (req, res) => {
     const dleAbi = [
       DLE_GET_DLE_INFO,
       "function quorumPercentage() external view returns (uint256)",
+      "function totalSupply() external view returns (uint256)",
       DLE_GET_CURRENT_CHAIN_ID,
       "function logoURI() external view returns (string memory)",
       "function getModuleAddress(bytes32 _moduleId) external view returns (address)",
@@ -141,11 +143,33 @@ router.post('/read-dle-info', async (req, res) => {
     }
 
     // Держатели строятся по полной истории Transfer, а балансы читаются на подтверждённом блоке.
-    const holdersSnapshot = await getTokenHoldersSnapshot({
-      dleAddress,
-      provider,
-      chainId: Number(targetChainId),
-    });
+    // Сбой списка держателей не должен ронять карточку книги: модули и сведения читаются отдельно.
+    let holdersSnapshot = {
+      holders: [],
+      holdersCount: 0,
+      totalSupply: '0',
+      blockNumber: null,
+      confirmations: configuredConfirmations(targetChainId),
+    };
+    try {
+      holdersSnapshot = await getTokenHoldersSnapshot({
+        dleAddress,
+        provider,
+        chainId: Number(targetChainId),
+      });
+    } catch (holdersError) {
+      console.error(
+        '[Blockchain] Список держателей не собран, карточка DLE всё равно читается:',
+        holdersError.message
+      );
+      try {
+        const supply = await dle.totalSupply();
+        holdersSnapshot.totalSupply = ethers.formatUnits(supply, 18);
+      } catch (_) {}
+      try {
+        holdersSnapshot.blockNumber = await provider.getBlockNumber();
+      } catch (_) {}
+    }
     const partnerBalances = holdersSnapshot.holders;
     const participantCount = holdersSnapshot.holdersCount;
 

@@ -123,7 +123,7 @@
             <span>{{ t('nav.chat') }}</span>
           </router-link>
           <router-link
-            v-if="canAccessPath(LISTINGS_PATH)"
+            v-if="showListings && canAccessPath(LISTINGS_PATH)"
             :to="LISTINGS_PATH"
             class="btn btn-ghost btn-block nav-link-btn"
             active-class="active"
@@ -335,6 +335,7 @@ const emit = defineEmits([
 const { t } = useI18n();
 const { deleteIdentity, updateIdentities, userId } = useAuthContext();
 const sidebarNoticeText = ref('');
+const showListings = ref(true);
 const showRepositories = ref(false);
 const showStore = ref(false);
 const privacyDocsUrl = getPrivacyDocsUrl();
@@ -427,12 +428,14 @@ async function loadSidebarNotice() {
 async function loadSidebarNav() {
   try {
     const data = await fetchSidebarNav();
+    showListings.value = data?.buttons?.listings !== false;
     showRepositories.value = Boolean(data?.buttons?.repositories);
     showStore.value = Boolean(data?.buttons?.store);
     // authMethods обновляет реактивный кеш в fetchSidebarNav
     syncAuthTypeWithSettings();
   } catch (error) {
     console.warn('[Sidebar] sidebar nav load failed:', error);
+    showListings.value = true;
     showRepositories.value = false;
     showStore.value = false;
   }
@@ -516,6 +519,7 @@ onMounted(() => {
   unsubscribe = eventBus.on('auth-state-changed', handleAuthEvent);
   unsubscribeNav = eventBus.on('sidebar-nav-saved', (data) => {
     if (data?.buttons) {
+      showListings.value = data.buttons.listings !== false;
       showRepositories.value = Boolean(data.buttons.repositories);
       showStore.value = Boolean(data.buttons.store);
     }

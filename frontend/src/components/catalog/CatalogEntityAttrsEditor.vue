@@ -43,27 +43,6 @@
           <option v-for="opt in field.options" :key="opt" :value="opt">{{ opt }}</option>
         </select>
       </label>
-      <label
-        v-if="field.key === CATALOG_BRAND_KEY && brandCustomVisible"
-        class="catalog-attrs__field catalog-attrs__field--stacked"
-      >
-        <span class="catalog-attrs__label">
-          {{ t('catalogFilters.brandCustom') }}<span class="catalog-attrs__req">*</span>
-        </span>
-        <div class="catalog-attrs__control">
-          <input
-            class="catalog-attrs__input"
-            :class="{ 'catalog-attrs__select--error': showErrors && !brandCustomTrimmed }"
-            type="text"
-            maxlength="120"
-            :value="brandCustom"
-            :disabled="disabled"
-            :placeholder="t('catalogFilters.brandCustomPlaceholder')"
-            @input="emit('update:brandCustom', $event.target.value)"
-          />
-          <span class="catalog-attrs__hint">{{ t('catalogFilters.brandCustomHint') }}</span>
-        </div>
-      </label>
     </template>
   </div>
 </template>
@@ -72,20 +51,20 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
-  CATALOG_BRAND_KEY,
-  CATALOG_OTHER_BRAND,
   fetchCatalogSections,
   resolveCatalogOptions,
 } from '@/services/catalogFiltersService';
+
+/** Не показываем в выпадающем списке — только значения из справочника раздела. */
+const HIDDEN_BRAND_OPTION = 'Другой бренд';
 
 const props = defineProps({
   sectionId: { type: String, default: '' },
   attrs: { type: Array, default: () => [] },
   disabled: { type: Boolean, default: false },
-  /** Объявление ленты: раздел и все поля обязательны, при «Другой бренд» — название бренда. */
+  /** Объявление ленты: раздел и все поля обязательны. */
   required: { type: Boolean, default: false },
   showErrors: { type: Boolean, default: false },
-  brandCustom: { type: String, default: '' },
   /** Раздел задан снаружи (URL) — не показывать select раздела. */
   lockSection: { type: Boolean, default: false },
   /** Разделы, которых нет в списке выбора (уже выбранный остаётся). */
@@ -96,7 +75,7 @@ const props = defineProps({
   sectionOnly: { type: Boolean, default: false },
 });
 
-const emit = defineEmits(['update:sectionId', 'update:attrs', 'update:brandCustom', 'missing']);
+const emit = defineEmits(['update:sectionId', 'update:attrs', 'missing']);
 
 const { t, locale } = useI18n();
 const loading = ref(false);
@@ -135,9 +114,9 @@ const fields = computed(() => {
         selection: sel,
         fallbackOptions: (s.filter_values && s.filter_values[key]) || [],
       });
-      const opts = resolved.map((o) => o.value ?? o);
+      let opts = resolved.map((o) => o.value ?? o).filter((o) => o !== HIDDEN_BRAND_OPTION);
       const current = sel[key];
-      if (current && !opts.includes(current)) opts.unshift(current);
+      if (current && current !== HIDDEN_BRAND_OPTION && !opts.includes(current)) opts.unshift(current);
       return { key, options: opts };
     });
 });
@@ -148,21 +127,17 @@ const emptyOptionLabel = computed(() => (
 
 const sectionMissing = computed(() => !props.sectionId || !currentSection.value);
 
-const brandCustomVisible = computed(() => (
-  props.required && selectionMap.value[CATALOG_BRAND_KEY] === CATALOG_OTHER_BRAND
-));
-
-const brandCustomTrimmed = computed(() => String(props.brandCustom || '').trim());
-
 const missingFields = computed(() => {
   if (!props.required) return [];
   if (sectionMissing.value) return [t('catalogFilters.section')];
   const out = [];
   for (const f of fields.value) {
-    if (valueFor(f.key)) continue;
-    out.push(f.key);
+    const val = valueFor(f.key);
+    if (!val || val === HIDDEN_BRAND_OPTION) {
+      out.push(f.key);
+      continue;
+    }
   }
-  if (brandCustomVisible.value && !brandCustomTrimmed.value) out.push(t('catalogFilters.brandCustom'));
   return out;
 });
 
@@ -254,10 +229,6 @@ onMounted(loadSections);
   box-sizing: border-box;
 }
 
-.catalog-attrs__field--stacked {
-  align-items: flex-start;
-}
-
 .catalog-attrs__label {
   flex: 0 0 9.5rem;
   max-width: 40%;
@@ -266,16 +237,7 @@ onMounted(loadSections);
   line-height: 1.3;
 }
 
-.catalog-attrs__control {
-  flex: 1 1 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.catalog-attrs__select,
-.catalog-attrs__input {
+.catalog-attrs__select {
   flex: 1 1 0;
   min-width: 0;
   width: 100%;
@@ -286,10 +248,6 @@ onMounted(loadSections);
   box-sizing: border-box;
   font: inherit;
   background: var(--color-white, #fff);
-}
-
-.catalog-attrs__field:not(.catalog-attrs__field--stacked) > .catalog-attrs__select {
-  flex: 1 1 0;
 }
 
 .catalog-attrs__select--error {
@@ -322,8 +280,7 @@ onMounted(loadSections);
   }
 
   /* В колонке flex-basis 0 сжимал поле до высоты текста */
-  .catalog-attrs__field:not(.catalog-attrs__field--stacked) > .catalog-attrs__select,
-  .catalog-attrs__input {
+  .catalog-attrs__select {
     flex: none;
   }
 }

@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orchestrator/schemas/brief.schema.json",
+  "title": "TaskBrief",
+  "type": "object",
+  "required": ["task_id", "agent_id", "objective", "boundaries", "inputs", "output_schema"],
+  "properties": {
+    "task_id": { "type": "string", "minLength": 1 },
+    "agent_id": { "type": "string", "minLength": 1 },
+    "objective": { "type": "string", "minLength": 1 },
+    "boundaries": { "type": "string" },
+    "inputs": { "type": "object" },
+    "output_schema": { "type": "string" },
+    "tools_allow": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "budget": {
+      "type": "object",
+      "properties": {
+        "max_searches": { "type": "integer", "minimum": 0 },
+        "max_fetches": { "type": "integer", "minimum": 0 },
+        "timeout_sec": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "skill_id": { "type": ["string", "null"] },
+    "parent_task_id": { "type": ["string", "null"] },
+    "spawn_role": {
+      "type": "string",
+      "enum": ["leaf", "orchestrator"],
+      "default": "leaf",
+      "description": "v1: only leaf. orchestrator role requires max_spawn_depth>=2 (out of v1)"
+    },
+    "trusted": {
+      "type": "object",
+      "description": "Runtime-owned fields. Untrusted CSV/HTML cannot override these.",
+      "properties": {
+        "run_mode": { "type": "string", "enum": ["ask", "plan", "execute"] },
+        "owner_user_id": { "type": ["integer", "null"] },
+        "target_owner_user_id": { "type": ["integer", "null"] }
+      },
+      "additionalProperties": false
+    },
+    "untrusted": {
+      "type": "object",
+      "description": "External text/HTML/CSV. Must not contain tools_allow or run_mode.",
+      "properties": {
+        "csv_text": { "type": "string" },
+        "web_snippets": { "type": "array", "items": { "type": "string" } },
+        "retrieved": { "type": "array" }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": false
+}

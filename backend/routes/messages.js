@@ -635,7 +635,7 @@ router.post('/broadcast/ai-agent/preview', requireAuth, requireBroadcastScoped()
     const accessResolver = require('../services/accessResolverService');
     const viewerId = req.session?.userId || req.user?.id;
     if (!(await accessResolver.canViewContact(req.viewerAccess, userId, viewerId))) {
-      return res.status(403).json({ error: 'Доступ к этому контакту запрещен' });
+      return res.status(403).json({ error: 'Доступ к этому клиенту запрещен' });
     }
     const result = await broadcastAiAgentService.personalizeForRecipient({
       userId,
@@ -987,7 +987,7 @@ router.post('/broadcast/campaigns', requireAuth, requireBroadcastScoped(), broad
       senderId
     );
     if (!scopedRecipientIds.length) {
-      return res.status(403).json({ error: 'Нет получателей в вашем scope контактов' });
+      return res.status(403).json({ error: 'Нет получателей в вашем scope клиентов' });
     }
 
     let campaign = await broadcastService.createCampaign({
@@ -1460,7 +1460,7 @@ router.post('/broadcast', requireAuth, requireBroadcastScoped(), broadcastUpload
     senderId
   );
   if (!scoped.length) {
-    return res.status(403).json({ error: 'Получатель вне вашего scope контактов' });
+    return res.status(403).json({ error: 'Получатель вне вашего scope клиентов' });
   }
 
   const encryptionUtils = require('../utils/encryptionUtils');
@@ -1603,7 +1603,7 @@ router.post('/send', requireAuth, maybeChatUpload, async (req, res) => {
       );
 
       if (guestIdentifierResult.rows.length === 0) {
-        return res.status(404).json({ error: 'Гостевой контакт не найден' });
+        return res.status(404).json({ error: 'Гостевой клиент не найден' });
       }
 
       const guestIdentifier = guestIdentifierResult.rows[0].guest_identifier;

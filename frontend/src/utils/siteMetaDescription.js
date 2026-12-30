@@ -11,6 +11,12 @@ import { buildPageTitle, siteNameFromHeaderTitle } from '@/utils/sitePageTitle';
 
 const DEFAULT_OG_IMAGE = '/og-default.png';
 
+function isDefaultOgImage(url) {
+  const value = String(url || '').trim();
+  if (!value) return true;
+  return value === DEFAULT_OG_IMAGE || value.endsWith('/og-default.png');
+}
+
 let cached = null;
 
 function updateOrCreateMeta(name, content, attribute = 'name') {
@@ -56,7 +62,10 @@ function resolveOgImage(state) {
     return { url: '', hidden: true };
   }
   const custom = String(state?.ogImageUrl || '').trim();
-  return { url: custom || DEFAULT_OG_IMAGE, hidden: false };
+  if (!custom || isDefaultOgImage(custom)) {
+    return { url: '', hidden: false };
+  }
+  return { url: custom, hidden: false };
 }
 
 function hasPageSpecificMeta(pathname) {
@@ -85,17 +94,14 @@ function applySiteMeta(state) {
   updateOrCreateMeta('og:site_name', siteName, 'property');
 
   // Фавикон ставит useSiteBrand — с ?v=, тем же адресом, что у логотипа шапки (иначе файл качается дважды)
-  if (!preservePageMeta && og.hidden) {
+  if (!preservePageMeta && (og.hidden || !og.url)) {
     removeMeta('og:image', 'property');
     removeMeta('twitter:image');
     updateOrCreateMeta('twitter:card', 'summary');
   } else if (!preservePageMeta) {
     updateOrCreateMeta('og:image', og.url, 'property');
     updateOrCreateMeta('twitter:image', og.url);
-    updateOrCreateMeta(
-      'twitter:card',
-      og.url && og.url !== DEFAULT_OG_IMAGE ? 'summary_large_image' : 'summary'
-    );
+    updateOrCreateMeta('twitter:card', 'summary_large_image');
   }
 
   if (window.location.pathname === '/' || window.location.pathname === '') {
@@ -171,4 +177,4 @@ export function setCachedSiteMetaDescription(text, extras = {}) {
   return applySiteMetaDescription(text, extras);
 }
 
-export { applyFavicon, hasPageSpecificMeta, DEFAULT_OG_IMAGE };
+export { applyFavicon, hasPageSpecificMeta, DEFAULT_OG_IMAGE, isDefaultOgImage };

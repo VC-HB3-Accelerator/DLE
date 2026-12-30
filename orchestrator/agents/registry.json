@@ -1,0 +1,263 @@
+{
+  "version": 1,
+  "scope": "local-lab",
+  "note": "Lead тонкий: план/ask/память/delegate(+lab spawn). Пишущее и домен — у workers с delegate.",
+  "agents": [
+    {
+      "id": "orchestrator",
+      "title": "Orchestrator",
+      "kind": "orchestrator",
+      "description": "Диспетчер: план, вопросы, память, delegate/spawn. Сам не пишет доменные объекты.",
+      "model_policy": "chat",
+      "tools": [
+        "ask_user",
+        "spawn_agent",
+        "await_steps",
+        "cancel_step",
+        "cancel_job",
+        "plan.update",
+        "user.ask",
+        "memory.save",
+        "chats.search",
+        "chats.read",
+        "schedule.create",
+        "agents.delegate"
+      ],
+      "skills": [
+        "listing-package-8plus1"
+      ],
+      "system_prompt_file": "orchestrator/SYSTEM.md",
+      "enabled": true,
+      "created_by": "system"
+    },
+    {
+      "id": "parser",
+      "title": "Parser (CSV)",
+      "kind": "worker",
+      "description": "Детерминированный разбор CSV → targets[]. Без LLM. Сайты CRM — crm.site_parser через агента crm.",
+      "model_policy": "none",
+      "tools": [],
+      "skills": [],
+      "system_prompt_file": "parser/SYSTEM.md",
+      "enabled": true,
+      "created_by": "system"
+    },
+    {
+      "id": "research",
+      "title": "Research",
+      "kind": "worker",
+      "description": "Lab: исходники website + веб.",
+      "model_policy": "chat",
+      "tools": [
+        "search_web",
+        "fetch_url"
+      ],
+      "skills": [],
+      "system_prompt_file": "research/SYSTEM.md",
+      "enabled": true,
+      "created_by": "system"
+    },
+    {
+      "id": "fetcher",
+      "title": "Fetcher",
+      "kind": "worker",
+      "description": "Lab: скачивание MIME.",
+      "model_policy": "chat",
+      "tools": [
+        "fetch_url"
+      ],
+      "skills": [],
+      "system_prompt_file": "fetcher/SYSTEM.md",
+      "enabled": true,
+      "created_by": "system"
+    },
+    {
+      "id": "image",
+      "title": "Image",
+      "kind": "worker",
+      "description": "Медиа: медиатека, план, gen, attach, пакет, образцы.",
+      "model_policy": "image",
+      "delegate": true,
+      "delegate_writes": true,
+      "tools": [
+        "image.find_reference",
+        "card.models",
+        "card.plan_media",
+        "card.generate_slot",
+        "media.generate",
+        "listing.batch_start",
+        "listing.attach_media",
+        "store.attach_media",
+        "media.list"
+      ],
+      "skills": [
+        "listing-photo",
+        "background-swap"
+      ],
+      "system_prompt_file": "image/SYSTEM.md",
+      "enabled": true,
+      "created_by": "system"
+    },
+    {
+      "id": "video",
+      "title": "Video",
+      "kind": "worker",
+      "description": "Lab: видео слоты.",
+      "model_policy": "video",
+      "tools": [],
+      "skills": [
+        "listing-video"
+      ],
+      "system_prompt_file": "video/SYSTEM.md",
+      "enabled": true,
+      "created_by": "system"
+    },
+    {
+      "id": "form_fill",
+      "title": "Form fill",
+      "kind": "worker",
+      "description": "Черновики и правка контента: listing/store/blog/broadcast, page, publish карточки.",
+      "model_policy": "chat",
+      "delegate": true,
+      "delegate_writes": true,
+      "tools": [
+        "listing.create_draft",
+        "store.create_draft",
+        "card.publish",
+        "blog.list",
+        "blog.create_draft",
+        "page.read",
+        "page.update",
+        "broadcast.list",
+        "broadcast.create_draft",
+        "broadcast.personalize",
+        "broadcast.get_settings"
+      ],
+      "skills": [],
+      "system_prompt_file": "form_fill/SYSTEM.md",
+      "enabled": true,
+      "created_by": "system"
+    },
+    {
+      "id": "crm",
+      "title": "CRM",
+      "kind": "worker",
+      "description": "Контакты, теги, enrich_contact propose (не CSV-parser).",
+      "model_policy": "chat",
+      "delegate": true,
+      "delegate_writes": true,
+      "tools": [
+        "crm.contacts.search",
+        "crm.contacts.get",
+        "crm.contacts.create",
+        "crm.contacts.update",
+        "crm.tags.list",
+        "crm.tags.assign",
+        "propose.start",
+        "propose.status",
+        "site_parser.start_job",
+        "site_parser.get_job"
+      ],
+      "skills": [],
+      "system_prompt_file": "crm/SYSTEM.md",
+      "enabled": true,
+      "created_by": "system"
+    },
+    {
+      "id": "critic",
+      "title": "Critic",
+      "kind": "critic",
+      "description": "Lab: vision/текст QA.",
+      "model_policy": "vision",
+      "tools": [],
+      "skills": [],
+      "system_prompt_file": "critic/SYSTEM.md",
+      "enabled": true,
+      "created_by": "system"
+    },
+    {
+      "id": "ingest",
+      "title": "Ingest",
+      "kind": "worker",
+      "description": "Lab: ingest в album.",
+      "model_policy": "none",
+      "tools": [
+        "media.ingest_to_album"
+      ],
+      "skills": [],
+      "enabled": true,
+      "created_by": "system"
+    },
+    {
+      "id": "acceptor",
+      "title": "Acceptor",
+      "kind": "acceptor",
+      "description": "Lab: финальное решение ingest.",
+      "model_policy": "chat",
+      "tools": [],
+      "skills": [],
+      "system_prompt_file": "acceptor/SYSTEM.md",
+      "enabled": true,
+      "created_by": "system"
+    },
+    {
+      "id": "web_research",
+      "title": "Исследователь",
+      "kind": "worker",
+      "description": "Поиск в интернете, страницы, RAG. Только чтение.",
+      "model_policy": "chat",
+      "delegate": true,
+      "tools": [
+        "search_web",
+        "search.pages",
+        "fetch_url",
+        "rag.answer"
+      ],
+      "skills": [],
+      "system_prompt_file": "web_research/SYSTEM.md",
+      "enabled": true,
+      "created_by": "system"
+    },
+    {
+      "id": "analyst",
+      "title": "Аналитик",
+      "kind": "worker",
+      "description": "Таблицы и файлы: чтение и запись, RAG.",
+      "model_policy": "chat",
+      "delegate": true,
+      "delegate_writes": true,
+      "tools": [
+        "tables.list",
+        "tables.read",
+        "tables.create",
+        "tables.add_columns",
+        "tables.add_rows",
+        "tables.enrich",
+        "tables.update_cells",
+        "tables.delete_rows",
+        "file.parse",
+        "rag.answer"
+      ],
+      "skills": [],
+      "system_prompt_file": "analyst/SYSTEM.md",
+      "enabled": true,
+      "created_by": "system"
+    },
+    {
+      "id": "reviewer",
+      "title": "Проверяющий",
+      "kind": "critic",
+      "description": "Проверка текста по источникам. Только чтение.",
+      "model_policy": "chat",
+      "delegate": true,
+      "tools": [
+        "fetch_url",
+        "search_web"
+      ],
+      "skills": [],
+      "system_prompt_file": "reviewer/SYSTEM.md",
+      "enabled": true,
+      "created_by": "system"
+    }
+  ]
+}

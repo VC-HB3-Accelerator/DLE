@@ -465,7 +465,7 @@ function applyAudienceTagUpdate({ isGuest = false, currentNames = [], requested 
   }
   const tagNames = Array.isArray(requested) ? requested : [];
   if (tagNames.some((n) => isModeSlug(n))) {
-    return { error: 'Теги слоя (sales, support, dle-setup) ставит оператор в карточке контакта.' };
+    return { error: 'Теги слоя (sales, support, dle-setup) ставит оператор в карточке клиента.' };
   }
   const audienceRequested = [...new Set(
     tagNames.map((n) => canonicalAudience(n)).filter((n) => isAudienceSlug(n))

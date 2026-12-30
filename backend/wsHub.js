@@ -313,7 +313,7 @@ function sendToGuestSockets(guestId, payload) {
 }
 
 function broadcastContactsUpdate() {
-  // console.log('📢 [WebSocket] Отправка обновления контактов всем клиентам');
+  // console.log('📢 [WebSocket] Отправка обновления клиентов всем клиентам');
   broadcastToAuthenticatedClients(JSON.stringify({ type: 'contacts-updated' }));
 }
 

@@ -140,7 +140,7 @@ async function loadSnapshot(userId) {
        FROM users WHERE id = $1`,
     [uid, key]
   )).rows[0];
-  if (!nameRow) throw Object.assign(new Error(`Контакт ${uid} не найден`), { status: 404 });
+  if (!nameRow) throw Object.assign(new Error(`Клиент ${uid} не найден`), { status: 404 });
 
   const idRows = (await q(
     `SELECT decrypt_text(provider_encrypted, $2) AS provider,
@@ -459,7 +459,7 @@ async function runModel(ctx, snapshot, hooks = {}) {
   const route = hooks.route || await router.routeForModel(ctx.model);
   const messages = [
     { role: 'system', content: SYSTEM_PROMPT },
-    { role: 'user', content: `Карточка контакта:\n${JSON.stringify(snapshot, null, 2)}` },
+    { role: 'user', content: `Карточка клиента:\n${JSON.stringify(snapshot, null, 2)}` },
   ];
   const deadline = ctx.startedAt + ctx.limits.timeMs;
   const tools = TOOL_DEFS;

@@ -65,50 +65,18 @@
                     class="feed-carousels__menu-icon"
                   />
                   <span class="feed-carousels__count-title">{{ item.label }}</span>
-                  <template v-if="!item.hideCount">
-                    <div
-                      v-if="item.sectionStats"
-                      class="feed-carousels__section-metrics"
-                    >
-                      <p
-                        v-if="item.sectionStats.showListings"
-                        class="feed-carousels__metric feed-carousels__metric--listings"
-                        :class="{
-                          'feed-carousels__metric--listings-wide': sectionListingWide(item),
-                        }"
-                      >
-                        <span class="feed-carousels__metric-value">{{
-                          formatCount(item.sectionStats.listingCount)
-                        }}</span>
-                        <span class="feed-carousels__metric-label">{{
-                          countWord(item.sectionStats.listingCount, item.wordKey)
-                        }}</span>
-                      </p>
-                      <p
-                        v-if="item.sectionStats.showKinds"
-                        class="feed-carousels__metric feed-carousels__metric--kinds"
-                      >
-                        <span class="feed-carousels__metric-value">{{
-                          formatCount(item.sectionStats.kindCount)
-                        }}</span>
-                        <span class="feed-carousels__metric-label">{{
-                          countWord(item.sectionStats.kindCount, 'blog.carousels.sectionWord')
-                        }}</span>
-                      </p>
-                    </div>
-                    <p
-                      v-else
-                      class="feed-carousels__metric feed-carousels__metric--listings"
-                      :class="{
-                        'feed-carousels__metric--listings-wide': sectionListingWideCount(item.count),
-                      }"
-                    >
-                      <span class="feed-carousels__metric-value">{{ formatCount(item.count) }}</span>
-                      <span class="feed-carousels__metric-label">{{
-                        countWord(item.count, item.wordKey)
-                      }}</span>
-                    </p>
-                  </template>
+                  <p
+                    v-if="!item.hideCount"
+                    class="feed-carousels__metric feed-carousels__metric--listings"
+                    :class="{
+                      'feed-carousels__metric--listings-wide': sectionListingWideCount(item.count),
+                    }"
+                  >
+                    <span class="feed-carousels__metric-value">{{ formatCount(item.count) }}</span>
+                    <span class="feed-carousels__metric-label">{{
+                      countWord(item.count, item.wordKey)
+                    }}</span>
+                  </p>
                 </span>
                 <picture v-else-if="item.cover && coverSrcset(item.cover)">
                   <source
@@ -216,7 +184,6 @@
     fetchCatalogFilters,
     fetchFeedCarousels,
   } from '@/services/catalogFiltersService';
-  import { isInfoSection } from '@/constants/infoSections';
   import { listingPath } from '@/constants/listingsPath';
   import { listingImageSrcset, listingVariantUrl } from '@/utils/cmsMediaUrl';
   import eventBus from '@/utils/eventBus';
@@ -448,58 +415,8 @@
     };
   }
 
-  /** Число «разделов» на плитке: в данных — типы каталога, в UI — «раздел». */
-  function sectionKindCount(slug, d) {
-    if (!d) return 0;
-    const fromApi = d.typeKindCounts?.[slug];
-    if (fromApi != null) return Number(fromApi) || 0;
-    const row = (d.types || []).find((r) => r.section === slug);
-    return row?.items?.length || 0;
-  }
-
-  function buildSectionTileStats(listingCount, kindCount) {
-    const listings = Number(listingCount) || 0;
-    const kinds = Number(kindCount) || 0;
-    if (listings === 0) {
-      return {
-        showKinds: true,
-        showListings: true,
-        kindCount: kinds,
-        listingCount: 0,
-      };
-    }
-    if (kinds === 0) {
-      return {
-        showKinds: false,
-        showListings: true,
-        kindCount: 0,
-        listingCount: listings,
-      };
-    }
-    return {
-      showKinds: true,
-      showListings: true,
-      kindCount: kinds,
-      listingCount: listings,
-    };
-  }
-
   function sectionTileAriaLabel(item) {
     if (item.hideCount) return item.label;
-    if (item.sectionStats) {
-      const parts = [item.label];
-      if (item.sectionStats.showListings) {
-        parts.push(
-          `${formatCount(item.sectionStats.listingCount)} ${countWord(item.sectionStats.listingCount, item.wordKey)}`,
-        );
-      }
-      if (item.sectionStats.showKinds) {
-        parts.push(
-          `${formatCount(item.sectionStats.kindCount)} ${countWord(item.sectionStats.kindCount, 'blog.carousels.sectionWord')}`,
-        );
-      }
-      return parts.join(' — ');
-    }
     return `${item.label} — ${formatCount(item.count)} ${countWord(item.count, item.wordKey)}`;
   }
 
@@ -512,20 +429,11 @@
       items: [
         ...(menu ? [menuItem()] : []),
         ...d.sections.map((s) => {
-          const info = isInfoSection(s.slug);
           const count = s.count;
-          const kindCount = sectionKindCount(s.slug, d);
-          /* О компании — без счётчика. */
-          const hideCount = info;
-          let sectionStats = null;
-          if (!hideCount && menu) {
-            sectionStats = buildSectionTileStats(count, kindCount);
-          }
           return {
             ...makeItem(`s-${s.slug}`, labelOf(s) || s.slug, count, null, { section: s.slug }),
             countTile: true,
-            hideCount,
-            sectionStats,
+            hideCount: true,
           };
         }),
       ],
@@ -648,10 +556,6 @@
   }
 
   /** Длинное число объявлений — уменьшаем кегль, подпись всегда под цифрой. */
-  function sectionListingWide(item) {
-    return listingDigitLength(item?.sectionStats?.listingCount) > 2;
-  }
-
   function sectionListingWideCount(n) {
     return listingDigitLength(n) > 2;
   }
@@ -1001,15 +905,6 @@
     text-align: center;
   }
 
-  .feed-carousels__section-metrics {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    max-width: 100%;
-  }
-
   .feed-carousels__metric {
     margin: 0;
     display: flex;
@@ -1018,23 +913,6 @@
     max-width: 100%;
     line-height: 1.2;
     text-align: center;
-  }
-
-  .feed-carousels__metric--kinds {
-    flex-flow: row wrap;
-    justify-content: center;
-    gap: 0.3em;
-    font-size: 13px;
-  }
-
-  .feed-carousels__metric--kinds .feed-carousels__metric-value {
-    font-weight: 700;
-    color: var(--color-dark);
-  }
-
-  .feed-carousels__metric--kinds .feed-carousels__metric-label {
-    font-weight: 500;
-    color: var(--color-grey, #6b7280);
   }
 
   .feed-carousels__metric--listings {

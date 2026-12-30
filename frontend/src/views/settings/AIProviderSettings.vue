@@ -75,7 +75,7 @@
           type="text"
           v-model="selectedModel"
           class="form-control"
-          :placeholder="provider === 'qwencloud' ? 'qwen-plus' : (provider === 'deepseek' ? 'deepseek-chat' : 'model-id')"
+          :placeholder="provider === 'qwencloud' ? 'qwen-plus' : (provider === 'deepseek' ? 'deepseek-chat' : (provider === 'grok' ? 'grok-4' : 'model-id'))"
           autocomplete="off"
         />
       </div>
